@@ -11,6 +11,6 @@ pub struct Coord {
     pub name: String,
 }
 
-fn default_coord_name() -> String {
+pub fn default_coord_name() -> String {
     "unknown".to_string()
 }

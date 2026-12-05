@@ -41,15 +41,16 @@ mod tests {
     }
 
     #[test]
-    fn test_user_exception() {
+    fn test_user_exception() -> Result<(), rt::PyError> {
         rt::assert_raises(&BOOM, || 'try1: {
             add(1, 1);
             Ok(())
         });
+        Ok(())
     }
 
     #[test]
-    fn test_match_is_weaker() {
+    fn test_match_is_weaker() -> Result<(), rt::PyError> {
         rt::assert_raises(&rt::kinds::ZERO_DIVISION_ERROR, || 'try1: {
             match rt::try_floordiv(add(1, 1), 0) {
                 Ok(v) => v,
@@ -57,21 +58,24 @@ mod tests {
             };
             Ok(())
         });
+        Ok(())
     }
 
     #[test]
-    fn test_approx_list() {
+    fn test_approx_list() -> Result<(), rt::PyError> {
         todo!(
             "python2rust t3486b182 PY2RS052: pytest.approx of a non-scalar value at pytest_dropped.py:40"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_needs_conn() {
+    fn test_needs_conn() -> Result<(), rt::PyError> {
         todo!(
             "python2rust t2b6bdeb2 PY2RS019: call to unknown function open() at pytest_dropped.py:45"
         );
         assert_eq!(add(1, 1), 2, "assert add(1, 1) == 2 (pytest_dropped.py:49)");
+        Ok(())
     }
 
     fn py2rs_todo_tef90b235() {
@@ -81,11 +85,12 @@ mod tests {
     }
 
     #[test]
-    fn test_partial() {
+    fn test_partial() -> Result<(), rt::PyError> {
         assert_eq!(add(1, 1), 2, "assert add(1, 1) == 2 (pytest_dropped.py:57)");
         todo!(
             "python2rust t9552c1e3 PY2RS004: unresolved name unknown_thing at pytest_dropped.py:58"
         );
         assert_eq!(add(2, 2), 4, "assert add(2, 2) == 4 (pytest_dropped.py:59)");
+        Ok(())
     }
 }

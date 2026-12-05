@@ -14,7 +14,7 @@ pub struct Point {
     pub history: Vec<f64>,
 }
 
-fn default_point_label() -> String {
+pub fn default_point_label() -> String {
     "origin".to_string()
 }
 

@@ -19,6 +19,6 @@ pub struct Ticket {
     pub tags: Vec<String>,
 }
 
-fn default_ticket_priority() -> i64 {
+pub fn default_ticket_priority() -> i64 {
     3
 }

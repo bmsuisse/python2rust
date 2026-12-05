@@ -16,6 +16,7 @@ from .context import Ctx
 from .diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
 from .emit import SourceMapEntry, extract_markers, render_module
 from .module import build_module
+from .symbols import ProjectContext, export_symbols
 from .tests import TestEntry
 from .types import TypeMapper
 
@@ -144,9 +145,17 @@ def _failure(
 
 
 def translate_source(
-    source: str, path: str = "<string>", config: Config | None = None
+    source: str,
+    path: str = "<string>",
+    config: Config | None = None,
+    *,
+    project: ProjectContext | None = None,
 ) -> TranslateResult:
-    """Translate Python `source` to Rust. Never raises, never runs the source (`ast.parse` only)."""
+    """Translate Python `source` to Rust. Never raises, never runs the source (`ast.parse` only).
+
+    `project` is set by `translate_project`: imports of other project modules then resolve, and
+    this module's exports are recorded in the project's symbol table.
+    """
     cfg = config or Config()
     if len(source.encode("utf-8", errors="replace")) > cfg.max_source_bytes:
         return _failure(
@@ -154,12 +163,14 @@ def translate_source(
         )
     with _deep_recursion():
         try:
-            return _translate(source, path, cfg)
+            return _translate(source, path, cfg, project)
         except Exception as exc:
             return _failure(path, "PY2RS002", f"internal error: {type(exc).__name__}: {exc}"[:200])
 
 
-def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
+def _translate(
+    source: str, path: str, cfg: Config, project: ProjectContext | None
+) -> TranslateResult:
     try:
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
@@ -175,7 +186,10 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
             construct="int_overflow",
         )
     ctx.load_comments()
+    ctx.project = project
     build = build_module(tree, ctx, TypeMapper(ctx))
+    if project is not None:
+        project.index.modules[project.module] = export_symbols(ctx, build.module, project)
     runtime = runtime_source() if cfg.vendor_runtime else None
     text = render_module(build.module, path, runtime, cfg.set_type)
     if cfg.format:
@@ -199,6 +213,8 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
         count,
     ) in ctx.imports_unmapped.items():  # the histogram that drives the import/library map
         stats[f"import.{root}"] = count
+    for missing, n in ctx.unresolved.items():  # project imports that did not resolve
+        stats[f"unresolved.{missing}"] = n
     stats["escape_hatch.template"] = ctx.templates  # user-supplied Rust text in the IR
     for status in ("translated", "partial", "dropped"):
         count = sum(1 for t in ctx.tests if t["status"] == status)

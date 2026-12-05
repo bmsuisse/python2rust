@@ -17,7 +17,7 @@ pub struct ListQuery {
     pub cursor: Option<String>,
 }
 
-fn default_list_query_top() -> i64 {
+pub fn default_list_query_top() -> i64 {
     25
 }
 

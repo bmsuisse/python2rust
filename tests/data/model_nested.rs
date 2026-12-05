@@ -24,6 +24,6 @@ pub struct Person {
     pub seen: IndexSet<i64>,
 }
 
-fn default_person_pair() -> (i64, String) {
+pub fn default_person_pair() -> (i64, String) {
     (0, "".to_string())
 }

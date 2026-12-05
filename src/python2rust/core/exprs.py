@@ -98,6 +98,8 @@ class ExprLowerer(Lowerer):
             if enum and node.attr in enum.members:
                 return ir.Path(path=f"{enum.rust}::{enum.members[node.attr]}", ty=T(enum.rust))
         name = dotted(node)
+        if not self.lookup(name.split(".")[0]) and (value := self._project_value(name)) is not None:
+            return value
         entry = self.ctx.library_entry(name)
         if entry and not self.lookup(name.split(".")[0]):
             self.ctx.templates += 1
@@ -109,6 +111,23 @@ class ExprLowerer(Lowerer):
             if info:
                 return ir.Attr(base=base, name=info.rust, ty=info.ty)
         raise Unsupported("PY2RS029", f"attribute .{node.attr} of {peel(base.ty).rust()}", node)
+
+    def _project_value(self, name: str) -> ir.RExpr | None:
+        """`m.CONST`, `m.Enum.MEMBER` through an imported project module."""
+        member = self.ctx.project_member(name)
+        if member is not None and member[0].kind == "const":
+            sym, prefix = member
+            rust = sym.obj.rust
+            path = f"&*{prefix}::{rust[2:]}" if rust.startswith("&*") else f"{prefix}::{rust}"
+            return ir.Path(path=path, ty=sym.obj.ty, borrowed=sym.obj.borrowed)
+        head, _, attr = name.rpartition(".")
+        enum_member = self.ctx.project_member(head) if "." in head else None
+        if enum_member is not None and enum_member[0].kind == "enum":
+            sym, prefix = enum_member
+            if attr in sym.obj.members:
+                path = f"{prefix}::{sym.obj.rust}::{sym.obj.members[attr]}"
+                return ir.Path(path=path, ty=T(sym.obj.rust))
+        return None
 
     # -- operators ------------------------------------------------------------------------
     def expr_UnaryOp(self, node: ast.UnaryOp) -> ir.RExpr:

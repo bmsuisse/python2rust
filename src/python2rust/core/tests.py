@@ -35,7 +35,7 @@ from .context import Ctx
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
 from .names import fn_name, snake
-from .rtypes import FLOAT, INT, UNIT
+from .rtypes import FLOAT, INT, UNIT, T
 from .stmts import StmtLowerer
 from .types import TypeMapper, dotted
 
@@ -474,6 +474,7 @@ def _build(
     before = len(ctx.col.todos)
     ana = analyze(fn, {p for p, _ in lets})
     lw = TestLowerer(ctx, mapper, UNIT)
+    lw.fallible = True  # a raising callee fails the test (`#[test]` fns may return Result)
     lw.mutated, lw.hoist, lw.leaky = (
         ana.mutated | {p for p, _ in lets if p in ana.reassigned},
         ana.hoist,
@@ -494,11 +495,12 @@ def _build(
         ir.Let(ir.PVar(v.rust, True), v.ty if v.ty.name != "?" else None, None)
         for v in lw.hoisted.values()
     ]
+    ok_unit = ir.Call(func=ir.Path(path="Ok"), args=[ir.Lit(kind="unit")])
     func = ir.Function(
         rust,
         [],
-        UNIT,
-        decls + stmts,
+        T("Result", UNIT, T("rt::PyError")),
+        decls + stmts + [ir.Return(ok_unit, tail=True)],
         doc,
         "",
         attrs=[ir.Attribute("test")],

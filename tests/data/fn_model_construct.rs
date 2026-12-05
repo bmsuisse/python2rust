@@ -13,7 +13,7 @@ pub struct Item {
     pub tags: Vec<String>,
 }
 
-fn default_item_qty() -> i64 {
+pub fn default_item_qty() -> i64 {
     1
 }
 
@@ -34,7 +34,7 @@ pub enum OrderStatus {
     Paid,
 }
 
-fn default_order_status() -> OrderStatus {
+pub fn default_order_status() -> OrderStatus {
     OrderStatus::New
 }
 

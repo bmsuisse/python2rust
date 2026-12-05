@@ -26,18 +26,18 @@ pub struct Style {
     pub note: String,
 }
 
-fn default_style_opacity() -> i64 {
+pub fn default_style_opacity() -> i64 {
     100
 }
 
-fn default_style_rank() -> i64 {
+pub fn default_style_rank() -> i64 {
     1
 }
 
-fn default_style_word() -> String {
+pub fn default_style_word() -> String {
     "word".to_string()
 }
 
-fn default_style_note() -> String {
+pub fn default_style_note() -> String {
     "n".to_string()
 }

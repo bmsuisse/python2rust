@@ -512,7 +512,7 @@ def _default(
             )
         )
     helper = ir.Function(
-        fn, [], ty, [ir.Return(value, True)], vis="", span=ir.span_of(source, ctx.col.file)
+        fn, [], ty, [ir.Return(value, True)], vis="pub ", span=ir.span_of(source, ctx.col.file)
     )
     ownership.apply(helper)
     return ("default", fn), ir.Call(func=ir.Path(path=fn), ty=ty), [helper]

@@ -22,14 +22,14 @@ pub struct Profile {
     pub greeting: String,
 }
 
-fn default_profile_level() -> i64 {
+pub fn default_profile_level() -> i64 {
     7
 }
 
-fn default_profile_ratio() -> f64 {
+pub fn default_profile_ratio() -> f64 {
     0.5
 }
 
-fn default_profile_greeting() -> String {
+pub fn default_profile_greeting() -> String {
     "hello".to_string()
 }

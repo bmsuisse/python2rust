@@ -30,11 +30,11 @@ pub enum JobKind {
     B,
 }
 
-fn default_job_status() -> JobStatus {
+pub fn default_job_status() -> JobStatus {
     JobStatus::Queued
 }
 
-fn default_job_retries() -> i64 {
+pub fn default_job_retries() -> i64 {
     1
 }
 

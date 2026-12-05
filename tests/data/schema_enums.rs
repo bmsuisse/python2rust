@@ -48,10 +48,10 @@ pub enum IntOrStr {
     Str(String),
 }
 
-fn default_thing_kind() -> Kind {
+pub fn default_thing_kind() -> Kind {
     Kind::Alpha
 }
 
-fn default_thing_state() -> ThingState {
+pub fn default_thing_state() -> ThingState {
     ThingState::On
 }

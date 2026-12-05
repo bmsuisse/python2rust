@@ -6,10 +6,16 @@ import ast
 import io
 import tokenize
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from . import ir
 from .config import Config
 from .diagnostics import Collector
+
+if TYPE_CHECKING:
+    from .symbols import ProjectContext, Symbol
+
+from .names import mangle
 from .rtypes import BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, RType, T
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
@@ -89,6 +95,11 @@ class Ctx:
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
     tests: list = field(default_factory=list)  # tests.TestEntry rows
     exceptions: dict[str, str | None] = field(default_factory=dict)  # exception class -> parent
+    project: ProjectContext | None = None  # set in project mode
+    module_aliases: dict[str, str] = field(default_factory=dict)  # local name -> project module
+    imported_names: set[str] = field(default_factory=set)  # names that came from project imports
+    reexports: dict[str, tuple[str, str]] = field(default_factory=dict)  # local -> (module, name)
+    unresolved: dict[str, int] = field(default_factory=dict)  # missing project module -> count
     imports_unmapped: dict[str, int] = field(
         default_factory=dict
     )  # root module -> unmapped imports
@@ -127,6 +138,18 @@ class Ctx:
 
     def model_by_rust(self, rust: str) -> ModelInfo | None:
         return next((m for m in self.models.values() if m.rust == rust), None)
+
+    def project_member(self, dotted_name: str) -> tuple[Symbol, str] | None:
+        """`m.func` / `a.b.c.func` through an imported project module: (symbol, Rust path prefix)."""
+        parts = dotted_name.split(".")
+        target = self.module_aliases.get(parts[0])
+        if self.project is None or target is None or len(parts) < 2:
+            return None
+        middle = parts[1:-1]
+        sym = self.project.index.lookup(".".join([target, *middle]), parts[-1])
+        if sym is None:
+            return None
+        return sym, "::".join(mangle(p) for p in [parts[0], *middle])
 
     def import_consumed(self, module: str, name: str = "") -> bool:
         """Does the type system, a mapped type or the library map consume this import?"""

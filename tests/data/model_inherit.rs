@@ -19,7 +19,7 @@ pub struct Child {
     pub extra: f64,
 }
 
-fn default_child_extra() -> f64 {
+pub fn default_child_extra() -> f64 {
     1.5
 }
 

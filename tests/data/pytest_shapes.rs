@@ -42,7 +42,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn doctest_double() {
+    fn doctest_double() -> Result<(), rt::PyError> {
         assert_eq!(double(2), 4, "assert double(2) == 4 (pytest_shapes.py:24)");
         assert_eq!(
             double(-1),
@@ -51,10 +51,11 @@ mod tests {
         );
         let y: i64 = double(3);
         assert_eq!(y, 6, "assert y == 6 (pytest_shapes.py:24)");
+        Ok(())
     }
 
     #[test]
-    fn test_add() {
+    fn test_add() -> Result<(), rt::PyError> {
         assert_eq!(add(1, 2), 3, "assert add(1, 2) == 3 (pytest_shapes.py:44)");
         assert_ne!(
             add(-1, 1),
@@ -62,10 +63,11 @@ mod tests {
             "assert add(-1, 1) != 5 (pytest_shapes.py:45)"
         );
         assert!(add(2, 2) != 0, "assert add(2, 2) (pytest_shapes.py:46)");
+        Ok(())
     }
 
     #[test]
-    fn test_half() {
+    fn test_half() -> Result<(), rt::PyError> {
         assert!(
             rt::approx_eq(half(5.0), 2.5, 1e-06, 1e-12),
             "assert half(5.0) == pytest.approx(2.5) (pytest_shapes.py:50)"
@@ -78,10 +80,11 @@ mod tests {
             !rt::approx_eq(half(3.0), 2.0, 1e-06, 1e-12),
             "assert half(3.0) != pytest.approx(2.0) (pytest_shapes.py:52)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_none_and_in() {
+    fn test_none_and_in() -> Result<(), rt::PyError> {
         assert!(
             maybe(IndexMap::from([("a".to_string(), 1)]), "z".to_string()).is_none(),
             "assert maybe({{'a': 1}}, 'z') is None (pytest_shapes.py:56)"
@@ -104,10 +107,11 @@ mod tests {
             !maybe(IndexMap::new(), "k".to_string()).is_some_and(|v| v != 0),
             "assert not maybe({{}}, 'k') (pytest_shapes.py:60)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_raises() {
+    fn test_raises() -> Result<(), rt::PyError> {
         rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try1: {
             first(Vec::new());
             Ok(())
@@ -119,10 +123,11 @@ mod tests {
             };
             Ok(())
         });
+        Ok(())
     }
 
     #[test]
-    fn test_add_table_case_0() {
+    fn test_add_table_case_0() -> Result<(), rt::PyError> {
         let a: i64 = 1;
         let b: i64 = 2;
         let expected: i64 = 3;
@@ -131,10 +136,11 @@ mod tests {
             expected,
             "assert add(a, b) == expected (pytest_shapes.py:72)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_add_table_case_1() {
+    fn test_add_table_case_1() -> Result<(), rt::PyError> {
         let a: i64 = 0;
         let b: i64 = 0;
         let expected: i64 = 0;
@@ -143,10 +149,11 @@ mod tests {
             expected,
             "assert add(a, b) == expected (pytest_shapes.py:72)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_add_table_case_2() {
+    fn test_add_table_case_2() -> Result<(), rt::PyError> {
         let a: i64 = -1;
         let b: i64 = 1;
         let expected: i64 = 0;
@@ -155,38 +162,43 @@ mod tests {
             expected,
             "assert add(a, b) == expected (pytest_shapes.py:72)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_product_case_0() {
+    fn test_product_case_0() -> Result<(), rt::PyError> {
         let n: i64 = 1;
         let m: i64 = 10;
         assert!(add(n, m) > 0, "assert add(n, m) > 0 (pytest_shapes.py:78)");
+        Ok(())
     }
 
     #[test]
-    fn test_product_case_1() {
+    fn test_product_case_1() -> Result<(), rt::PyError> {
         let n: i64 = 1;
         let m: i64 = 20;
         assert!(add(n, m) > 0, "assert add(n, m) > 0 (pytest_shapes.py:78)");
+        Ok(())
     }
 
     #[test]
-    fn test_product_case_2() {
+    fn test_product_case_2() -> Result<(), rt::PyError> {
         let n: i64 = 2;
         let m: i64 = 10;
         assert!(add(n, m) > 0, "assert add(n, m) > 0 (pytest_shapes.py:78)");
+        Ok(())
     }
 
     #[test]
-    fn test_product_case_3() {
+    fn test_product_case_3() -> Result<(), rt::PyError> {
         let n: i64 = 2;
         let m: i64 = 20;
         assert!(add(n, m) > 0, "assert add(n, m) > 0 (pytest_shapes.py:78)");
+        Ok(())
     }
 
     #[test]
-    fn test_fixture() {
+    fn test_fixture() -> Result<(), rt::PyError> {
         let numbers: Vec<i64> = vec![1, 2, 3];
         assert_eq!(
             first(numbers.clone()),
@@ -198,10 +210,12 @@ mod tests {
             3,
             "assert len(numbers) == 3 (pytest_shapes.py:83)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_math_test_add() {
+    fn test_math_test_add() -> Result<(), rt::PyError> {
         assert_eq!(add(1, 1), 2, "assert add(1, 1) == 2 (pytest_shapes.py:88)");
+        Ok(())
     }
 }

@@ -128,3 +128,22 @@ def run_cargo_tests(
     cmd = ["cargo", "test", "--color=never", "--lib", *(["--release"] if release else [])]
     done = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, check=False)
     return done.returncode == 0, done.stdout + done.stderr
+
+
+def check_layout(
+    layout: dict[str, str], workdir: Path, target_dir: Path, test: bool = False
+) -> tuple[bool, str]:
+    """Write a project layout under `src/` of a scratch crate and `cargo check` (or `test`) it."""
+    import shutil as _shutil
+
+    _shutil.rmtree(workdir / "src", ignore_errors=True)
+    for rel, text in layout.items():
+        target = workdir / "src" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
+    (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
+    cmd = ["cargo", "test" if test else "check", "--color=never", "--lib"]
+    done = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, check=False)
+    return done.returncode == 0, done.stdout + done.stderr

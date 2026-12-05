@@ -3,6 +3,7 @@
 from .config import Config, load_config
 from .constructs import CONSTRUCTS, Construct
 from .diagnostics import DIAGNOSTIC_CODES, Diagnostic, Todo
+from .project import ModuleInfo, ProjectResult, translate_project
 from .schema import render_api_docs
 from .tests import TestEntry
 from .translate import (
@@ -20,6 +21,8 @@ __all__ = [
     "Construct",
     "Diagnostic",
     "DriftEntry",
+    "ModuleInfo",
+    "ProjectResult",
     "TestEntry",
     "Todo",
     "TranslateResult",
@@ -27,5 +30,6 @@ __all__ = [
     "load_config",
     "render_api_docs",
     "runtime_source",
+    "translate_project",
     "translate_source",
 ]
