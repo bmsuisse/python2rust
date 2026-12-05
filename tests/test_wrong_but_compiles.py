@@ -143,6 +143,30 @@ needs_equiv = pytest.mark.skipif(
     reason="needs the real translator core and cargo: nothing to compare otherwise",
 )
 
+
+@needs_equiv
+@pytest.mark.skipif(shutil.which("cargo-clippy") is None, reason="needs clippy")
+def test_nested_container_signatures_pass_clippy_and_equivalence(tmp_path, target_dir):
+    source = tmp_path / "pairs.py"
+    source.write_text(
+        "def pair(left: list[str], right: list[int]) -> tuple[list[str], list[int]]:\n"
+        "    return left, right\n\n"
+        "def length(pair: tuple[list[str], list[int]]) -> int:\n"
+        "    return len(pair[0])\n",
+        encoding="utf-8",
+    )
+    result = run_cli(
+        "verify", str(source), "--level", "equiv", "--run-python",
+        "--equiv-inputs", "15", "--project", str(tmp_path), "--target-dir", target_dir, "--json",
+    )  # fmt: skip
+    functions = result.json["files"][0]["functions"]
+    assert result.code == 0, functions
+    assert {fn["function"] for fn in functions} == {"pair", "length"}
+    for fn in functions:
+        assert fn["rungs"]["clippy"] == "pass", fn
+        assert fn["equiv"] == "passed" and fn["equiv_inputs"] >= 15, fn
+
+
 PASSED, FAILED, NA = "passed", "failed", "not-applicable"
 # A sample of the corpus, pinned exactly. The Rust harness compares exceptions and
 # observable argument mutations, including shared list arguments.

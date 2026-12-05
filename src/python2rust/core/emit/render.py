@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import replace
 from typing import TypedDict
 
 from ..diagnostics import rust_escape
 from ..ir import nodes as ir
+from ..ir.rtypes import RType
 from .schema import operation_attr
 
 MARK = "//@py "
@@ -501,12 +503,51 @@ def _auto_uses(body: str) -> list[str]:
 SET_TYPES = {"indexset": "IndexSet", "btreeset": "BTreeSet", "hashset": "HashSet"}
 
 
+def _type_complexity(ty: RType, depth: int = 1) -> int:
+    if ty.name in ("&", "&mut"):
+        return 1 + _type_complexity(ty.args[0], depth)
+    return 10 * depth + sum(_type_complexity(arg, depth + 1) for arg in ty.args)
+
+
+def _alias_signatures(module: ir.Module) -> list[ir.Item]:
+    used = {getattr(item, "name", "") for item in module.items}
+    used.update(re.findall(r"\w+", "\n".join(module.uses)))
+    aliases: dict[RType, str] = {}
+    items: list[ir.Item] = []
+    index = 0
+
+    def shorten(ty: RType) -> RType:
+        nonlocal index
+        # Clippy's default threshold for owned paths and tuples is 250.
+        if _type_complexity(ty) <= 250 or not ty.known or "&" in ty.rust():
+            return ty
+        if ty not in aliases:
+            while True:
+                index += 1
+                name = f"Py2rsSignature{index}"
+                if name not in used:
+                    break
+            aliases[ty] = name
+            items.append(ir.TypeAlias(name, ty))
+        return RType(aliases[ty])
+
+    for item in module.items:
+        if isinstance(item, ir.Function):
+            item = replace(
+                item,
+                params=[replace(param, ty=shorten(param.ty)) for param in item.params],
+                ret=shorten(item.ret),
+            )
+        items.append(item)
+    return items
+
+
 def render_module(
     module: ir.Module, path: str, runtime: str | None = None, set_type: str = "indexset"
 ) -> str:
     """Render `module` (with source-map markers); `use` lines come from the names the body mentions."""
     body: list[str] = []
-    for item in module.items:
+    for item in _alias_signatures(module):
         if body:
             body.append("")
         body += item_lines(item)
