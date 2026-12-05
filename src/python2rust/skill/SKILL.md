@@ -33,7 +33,9 @@ Run this flow from the project root; every command takes `--json`, nothing is in
 5. Loop until `status` says `complete`:
    - `python2rust next --json`: one unit as a brief (`unit`, `decisions`, `mapping_notes`,
      `open_questions`, `commands`, `acceptance`, `markdown`); it also refreshes `PORTING.md`.
-   - Port the unit with the commands in the brief (`port`, `todos`, `apply`, `verify`).
+   - Port the unit with the commands in the brief (`port`, `todos`, `apply`, `verify`). They work on the
+     whole planned project and narrow to the unit with `--unit UNIT`: imports between units resolve and the
+     crate keeps every unit.
    - `python2rust done UNIT --json`: records the unit only if the rungs of the chosen output tier pass
      (`draft` compiles; `verified` adds equivalence, which needs `done UNIT --run-python` once the human
      answered `run_python: yes`; `production` adds clippy and tests). The recorded `tier` is what ran

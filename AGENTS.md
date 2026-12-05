@@ -21,7 +21,8 @@ To port a project, follow this flow from the project root. Every command takes `
    `.python2rust/plan.json`.
 5. Loop until `status` says `complete`: `uvx python2rust next --json` returns one unit as a brief (files, tests,
    decisions, exact commands, acceptance criteria) and refreshes `PORTING.md`; port the unit with the commands in the
-   brief (`port`, `todos`, `apply`, `verify`); then `uvx python2rust done UNIT --json`. Exit 1 lists exactly what is
+   brief (`port`, `todos`, `apply`, `verify`; they work on the whole project and narrow to the unit
+   with `--unit UNIT`, so imports between units resolve and the crate keeps every unit); then `uvx python2rust done UNIT --json`. Exit 1 lists exactly what is
    missing: fix it and run `done` again.
 6. Report: units done, what `done` could not verify, and the `review_queue` from `status`.
 

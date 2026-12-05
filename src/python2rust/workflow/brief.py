@@ -131,7 +131,10 @@ def _path(p: str) -> str:
 
 
 def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str, str]]:
-    files = [_path(f) for f in u["files"]]
+    # every command works on the whole planned project and narrows to this unit with --unit: the
+    # unit's imports of other units resolve, the crate lists every module, the tests that import the
+    # unit run (a unit translated alone would flatten its paths and orphan the units done before it)
+    unit = [f"--unit={u['id']}"] if u["id"].startswith("-") else ["--unit", u["id"]]
     crate = f"rust/{a['crate_name']}"
     cfg = ["--project", ".", "--config", CONFIG]
     flags = agent_flags(a)
@@ -152,17 +155,17 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         vflags += flags if a["equivalence"] == "functional-judge" else []
     deps = ["--deps-from", f"{crate}/Cargo.toml"] if (root / crate / "Cargo.toml").is_file() else []
     patch_flag = ["--run-python"] if a["run_python"] == "yes" else []
-    sources = [x for f in files for x in ("--source", f)]
+    sources = [x for f in u["files"] for x in ("--source", _path(f))]
     return [
-        {"step": "port", "purpose": "translate, compile and repair into the crate"
+        {"step": "port", "purpose": "translate the project, compile and repair this unit into the crate"
          + ("" if flags else " (no backend: a dry run that lists the repair tasks for you)"),
-         "command": sh("python2rust", "port", *files, "-o", crate, *cfg, *flags, "--json")},
+         "command": sh("python2rust", "port", *unit, "-o", crate, *cfg, *flags, "--json")},
         {"step": "todos", "purpose": "the work list; needs_review ones are for a human",
-         "command": sh("python2rust", "todos", *files, *cfg, "--json")},
+         "command": sh("python2rust", "todos", *unit, *cfg, "--json")},
         {"step": "apply", "purpose": "store the fix for one todo (never edit generated Rust)",
          "command": sh("python2rust", "apply", "TODO_ID", "--patch", "FILE", *sources, *cfg, *deps, *patch_flag, "--json")},
         {"step": "verify", "purpose": f"run the ladder up to `{level}`",
-         "command": sh("python2rust", "verify", *files, "--level", level, *cfg, *deps, *vflags, "--json")},
+         "command": sh("python2rust", "verify", *unit, "--level", level, *cfg, *deps, *vflags, "--json")},
         {"step": "done", "purpose": "record the unit as done if the required rungs pass",
          "command": done_command(u["id"], a)},
     ]  # fmt: skip

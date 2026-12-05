@@ -63,7 +63,11 @@ Repeat 4 and 5 until `status` says `complete`.
   units are ordered leaves first, easy first. Per unit it reports size, async code, exception classes, tests
   found, an estimate of what translates mechanically, risk flags and a difficulty score with reasons.
 - **`next`** hands over the next unit as a self-contained brief (JSON, or markdown without `--json`) and keeps
-  `PORTING.md` current: decisions from your answers, type and crate mapping notes, open questions.
+  `PORTING.md` current: decisions from your answers, type and crate mapping notes, open questions. The brief's
+  commands (`port`, `todos`, `verify`, `apply`, `done`) all work on the whole planned project and narrow to the
+  unit with `--unit UNIT`: imports between units resolve, every unit stays in the one crate (`lib.rs` lists
+  them all, modules named from the project root: `shop/__init__.py` is `mod shop`) and the tests that import
+  the unit run.
 - **`done UNIT`** runs the checks your output tier needs (`draft`: compiles; `verified`: plus the same output as
   the Python, which executes your code and so needs `done UNIT --run-python` on that run, after you answered
   `run_python: yes`; `production`: plus clippy and tests) and records the unit only if they pass. The recorded

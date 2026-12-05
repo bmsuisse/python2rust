@@ -1,13 +1,13 @@
 """`python2rust done UNIT`: run the ladder rungs the chosen output tier needs and judge one unit.
 
-The unit's files are translated again (with the stored patch overlay), compiled together with the
-units they depend on, and only the unit's own files are judged. Nothing is recorded here: the
+The whole project is translated again (with the stored patch overlay, so imports between units
+resolve); the unit is compiled with the units it imports and the tests that import it, and only the
+unit's own files are judged. Nothing is recorded here: the
 caller stores the result in state.json when `missing` is empty.
 """
 
 from __future__ import annotations
 
-import ast
 import re
 import shlex
 import sys
@@ -15,31 +15,16 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from python2rust.cli import inputs, ops
-from python2rust.errors import UsageError
+from python2rust.cli import ops
 from python2rust.verify import ladder
 from python2rust.verify.check import CheckModule, map_line
+from python2rust.workflow import project as scoping
 
 TIER_RUNGS = {
     "draft": ("check",),
     "verified": ("check", "equiv"),
     "production": ("check", "clippy", "test", "equiv"),
 }
-
-
-def closure(plan: dict[str, Any], unit: dict[str, Any]) -> list[dict[str, Any]]:
-    """The unit plus every unit it depends on, dependencies first."""
-    by_id = {u["id"]: u for u in plan["units"]}
-    seen: dict[str, dict[str, Any]] = {}
-
-    def visit(u: dict[str, Any]) -> None:
-        for d in u["depends_on"]:
-            if d not in seen and d in by_id:
-                visit(by_id[d])
-        seen[u["id"]] = u
-
-    visit(unit)
-    return list(seen.values())
 
 
 def rungs_for(
@@ -96,15 +81,6 @@ def _equiv_options(a: dict[str, Any], config: str | None, root: Path) -> Any:
         accept_judged=True,  # judged passes count, and are queued for a human (see review_pending)
         judge_cache=root / ".python2rust" / "cache" / "judge",
     )
-
-
-def _blank(text: str) -> bool:
-    """True for a module with no code: empty, comments only, or just a docstring."""
-    try:
-        body = ast.parse(text).body
-    except SyntaxError:
-        return False
-    return all(isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) for n in body)
 
 
 _STUB_CALL = re.compile(r"\b(?:todo|unimplemented)!\s*\(")
@@ -191,17 +167,15 @@ def verify_unit(
     level, required, not_verified = rungs_for(a, run_python=run_python, unit_id=unit["id"])
     config = root / "python2rust.toml"
     config_path = str(config) if config.is_file() else None
-    sources = []
-    for u in closure(plan, unit):
-        for rel in u["files"]:
-            file = root / rel
-            if not file.is_file():
-                raise UsageError(f"{rel} no longer exists; re-run `python2rust plan`")
-            sources.append(inputs.Source(rel, Path(rel).name, file.read_text(encoding="utf-8")))
-    entries = ops.run_translate(
-        sources, config_path, project=str(root), builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS
-    )
-    modules = ops.modules_for(sources, entries)
+    # the whole project is translated together (imports between units resolve, tests are found);
+    # what is compiled and run is the unit, what it imports and the tests that import it
+    with scoping.open_unit(root, plan, unit) as scope:
+        sources = scope.sources
+        entries = ops.run_translate(
+            sources, config_path, project=str(root), builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS
+        )
+    keep = scoping.compile_scope(sources, entries, scope.own)
+    modules = ops.modules_for([sources[i] for i in keep], [entries[i] for i in keep])
     manifest = root / "rust" / a["crate_name"] / "Cargo.toml"
     cargo.setdefault("deps_from", str(manifest) if manifest.is_file() else None)
     equiv = None
@@ -267,7 +241,7 @@ def verify_unit(
     judged_files = {f["file"] for f in result["files"]}
     texts = {s.display: s.text or "" for s in sources}
     for f in sorted(own - judged_files - {m["file"] for m in missing}):
-        if _blank(texts[f]):
+        if scoping.is_blank(texts[f]):
             caveats.append(f"{f}: empty module, nothing to translate")
         else:
             missing.append(

@@ -21,6 +21,7 @@ from python2rust.agent import finish
 from python2rust.cli.ops import envelope
 from python2rust.errors import EXIT_FINDINGS, EXIT_OK, UsageError
 from python2rust.workflow import brief, interview, planner
+from python2rust.workflow import project as scoping
 
 STATE_DIR = ".python2rust"
 TOML = "python2rust.toml"
@@ -225,6 +226,14 @@ def next_unit(project: str) -> tuple[dict[str, Any], int]:
 # --- done ---------------------------------------------------------------------------------------
 
 
+def unit_scope_args(project: str, unit_id: str) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """(project root, plan, unit) for `--unit UNIT` on the commands that work on the whole project."""
+    root = project_root(project)
+    _need_state(root)
+    plan = _need_plan(root)
+    return root, plan, scoping.unit_of(plan, unit_id)
+
+
 def done_unit(
     project: str,
     unit_id: str,
@@ -238,10 +247,7 @@ def done_unit(
     the CLI's `--run-python` sets, and only if the user's answers also allow it."""
     root = project_root(project)
     state, plan = _need_state(root), _need_plan(root)
-    unit = next((u for u in plan["units"] if u["id"] == unit_id), None)
-    if unit is None:
-        known = ", ".join(plan["order"][:8]) + (" ..." if len(plan["order"]) > 8 else "")
-        raise UsageError(f"unknown unit {unit_id!r}; units in the plan: {known or 'none'}")
+    unit = scoping.unit_of(plan, unit_id)
     a = state["answers"]
     r = finish.verify_unit(
         root, plan, unit, a, run_python=run_python, accept_not_clean=accept_not_clean, **cargo

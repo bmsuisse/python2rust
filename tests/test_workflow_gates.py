@@ -342,10 +342,10 @@ def test_every_command_in_the_brief_survives_a_hostile_project(tmp_path):
                  "--budget-tokens", "7", "--budget-seconds", "9"]  # fmt: skip
         cfg = ["--project", ".", "--config", "python2rust.toml"]
         want = {
-            "port": ["port", file, "-o", "rust/ported", *cfg, *agent, "--json"],
-            "todos": ["todos", file, *cfg, "--json"],
+            "port": ["port", "--unit", u["id"], "-o", "rust/ported", *cfg, *agent, "--json"],
+            "todos": ["todos", "--unit", u["id"], *cfg, "--json"],
             "apply": ["apply", "TODO_ID", "--patch", "FILE", "--source", file, *cfg, "--run-python", "--json"],
-            "verify": ["verify", file, "--level", "equiv", *cfg, "--run-python", "--compare", "functional", "--json"],
+            "verify": ["verify", "--unit", u["id"], "--level", "equiv", *cfg, "--run-python", "--compare", "functional", "--json"],
             "done": ["done", u["id"], "--project", ".", "--run-python", "--json"],
         }  # fmt: skip
         for step, argv in want.items():
@@ -400,7 +400,9 @@ def test_a_flag_looking_file_name_is_not_read_as_an_option(tmp_path):
         c["step"]: c["command"]
         for c in brief.commands(plan["units"][0], state(proj)["answers"], proj)
     }
-    assert shlex_split(cmds["todos"])[2] == "./-rf.py"
+    # a unit id that looks like a flag is joined to --unit, never read as an option of its own
+    assert shlex_split(cmds["todos"])[2] == "--unit=-rf"
+    assert "--source" in shlex_split(cmds["apply"]) and "./-rf.py" in shlex_split(cmds["apply"])
 
 
 # --- (9b) floats are compared exactly unless the user chose a tolerance -------------------------------

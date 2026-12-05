@@ -502,6 +502,32 @@ def run_brief(proj: Path, argv: list[str]) -> tuple[int, dict[str, Any]]:
     }
 
 
+def crate_file(unit: dict[str, Any], rel: str) -> str:
+    """Where a unit's module lives in the crate: src/shop/cart.py -> shop/cart.rs, __init__ -> mod.rs."""
+    p = Path(rel).relative_to("src")
+    return (p.parent / ("mod.rs" if p.stem == "__init__" else p.stem + ".rs")).as_posix()
+
+
+def assert_the_crate_is_the_project(proj: Path, plan: dict[str, Any], target_dir: str) -> None:
+    crate = proj / "rust" / "ported"
+    lib = (crate / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert "pub mod shop;" in lib  # shop/__init__.py is `mod shop`, not src/mod.rs
+    assert not (crate / "src" / "mod.rs").exists() and not (crate / "src" / "pricing.rs").exists()
+    package = (crate / "src" / "shop" / "mod.rs").read_text(encoding="utf-8")
+    for name in ("a", "b", "cart", "errors", "pricing", "secure"):
+        assert f"pub mod {name};" in package, name  # every done unit, orphaned by none
+    cart = (crate / "src" / "shop" / "cart.rs").read_text(encoding="utf-8")
+    assert "use crate::shop::pricing::add;" in cart  # the cross-unit import resolves
+    assert (
+        "unknown function add" not in cart and "PY2RS019: call to unknown function add" not in cart
+    )
+    check = subprocess.run(
+        ["cargo", "check", "--offline", "--target-dir", target_dir],
+        cwd=crate, capture_output=True, text=True, timeout=600,
+    )  # fmt: skip
+    assert check.returncode == 0, check.stderr[-2000:]  # the whole crate compiles
+
+
 @needs_cargo
 def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema_check):
     """init -> plan -> next -> port -> verify -> done, running the brief's own commands, real cargo."""
@@ -510,7 +536,7 @@ def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema
     init(proj, backend="cmd", agent_cmd=f"{sys.executable} {agent}", budget_tokens=100000,
          budget_seconds=600)  # fmt: skip
     assert p2r(proj, "status").json["phase"] == "plan needed"
-    assert p2r(proj, "plan").code == 0
+    plan = p2r(proj, "plan").json
     assert p2r(proj, "status").json["phase"] == "porting"
     seen = []
     with_todos = {"shop.cart", "shop.secure"}  # getattr and try/except; hashlib (needs a human)
@@ -544,7 +570,13 @@ def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema
         assert code == 0 and done["recorded"] is True, (uid, done["missing"])
         assert done["rungs"] == {"check": "pass"} and done["not_verified"] == []
         assert done["tier"] == "compiled" and done["requested_tier"] == "draft"
+        # the crate is the whole project: every unit done so far is still in it, under its own path
+        crate = proj / "rust" / "ported" / "src"
+        for finished in seen:
+            for rel in unit_of(plan, finished)["files"]:
+                assert (crate / crate_file(unit_of(plan, finished), rel)).is_file(), (uid, finished)
     assert seen == p2r(proj, "plan").json["order"]  # units were worked leaves first
+    assert_the_crate_is_the_project(proj, plan, target_dir)
     final = p2r(proj, "status").json
     schema_check("status", final)
     assert final["phase"] == "complete" and final["next_command"] is None
@@ -561,6 +593,10 @@ def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema
 @needs_cargo
 def test_flow_with_the_equivalence_tier_records_what_ran(proj, target_dir, schema_check):
     """A verified-tier unit is `verified` only when the equivalence rung really ran."""
+    # a comparison cannot overflow, so the (default) bigint rule has nothing to fail on
+    (proj / "src/shop/pricing.py").write_text(
+        "def add(a: int, b: int) -> bool:\n    return a < b\n", encoding="utf-8"
+    )
     ready(proj, output_tier="verified", run_python="yes")
     brief = p2r(proj, "next").json
     assert brief["unit"]["id"] == "shop"  # the empty package module comes first

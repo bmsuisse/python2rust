@@ -15,7 +15,7 @@ import os
 import sys
 import traceback
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -78,10 +78,24 @@ def _common() -> _Parser:
     return p
 
 
-def _translate_opts(p: argparse.ArgumentParser) -> None:
+def _unit_opt(p: argparse.ArgumentParser) -> None:
     p.add_argument(
-        "paths", nargs="+", metavar="PATH", help="python files, directories, or - for stdin"
+        "--unit",
+        metavar="UNIT",
+        help="a unit of the workflow plan: translate the WHOLE planned project (every module and test, "
+        "imports between units resolved) and work on / report only this unit's files; takes no PATH",
     )
+
+
+def _translate_opts(p: argparse.ArgumentParser, *, unit: bool = False) -> None:
+    p.add_argument(
+        "paths",
+        nargs="*" if unit else "+",
+        metavar="PATH",
+        help="python files, directories, or - for stdin" + (" (none with --unit)" if unit else ""),
+    )
+    if unit:
+        _unit_opt(p)
     p.add_argument(
         "--config",
         metavar="TOML",
@@ -295,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keep", action="store_true", help="keep the scratch crate and print its path")
 
     p = add("verify", cmd_verify, "run the verification ladder; a verdict per function")
-    _translate_opts(p)
+    _translate_opts(p, unit=True)
     _cargo_opts(p)
     _equiv_opts(p)
     p.add_argument(
@@ -303,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     p = add("todos", cmd_todos, "list open TODOs as the agent hand-off contract")
-    _translate_opts(p)
+    _translate_opts(p, unit=True)
     p.add_argument(
         "-o", "--out", metavar="DIR", help="also write the Rust files so each todo has a rust_file"
     )
@@ -403,7 +417,10 @@ def build_parser() -> argparse.ArgumentParser:
         cmd_port,
         "translate, compile and repair a Python tree into a Rust crate (agent loop; --agent none = dry run)",
     )
-    p.add_argument("paths", nargs="+", metavar="PATH", help="python files or directories")
+    p.add_argument(
+        "paths", nargs="*", metavar="PATH", help="python files or directories (none with --unit)"
+    )
+    _unit_opt(p)
     p.add_argument(
         "-o",
         "--out",
@@ -592,17 +609,51 @@ def _project(args: argparse.Namespace) -> str | None:
     return None if args.no_patches else args.project
 
 
-def _translate_entries(args: argparse.Namespace) -> tuple[list[Any], list[dict[str, Any]]]:
+def _need_paths(args: argparse.Namespace) -> None:
+    unit = getattr(args, "unit", None)
+    if unit and args.paths:
+        raise UsageError(
+            "--unit translates the whole planned project: give it no PATH (use `python2rust plan` "
+            "to change what the project is)"
+        )
+    if not unit and not args.paths:
+        raise UsageError(
+            "no input paths given (use a file, a directory, or - for stdin), or --unit"
+        )
+
+
+def _translate_entries(
+    args: argparse.Namespace,
+) -> tuple[list[Any], list[dict[str, Any]], frozenset[str] | None]:
+    """(sources, entries, the unit's own files). With `--unit` every module of the plan and every
+    test is translated together; without it, exactly the given paths."""
     from python2rust.cli import inputs, ops
 
+    _need_paths(args)
+    if getattr(args, "unit", None):
+        from python2rust.workflow import project, state
+
+        if getattr(args, "out", None) is not None:
+            raise UsageError("--unit does not write a crate here: `python2rust port --unit` does")
+        root, plan, unit = state.unit_scope_args(args.project, args.unit)
+        with project.open_unit(root, plan, unit) as scope:
+            entries = ops.run_translate(
+                scope.sources, args.config, fmt=not args.no_fmt, vendor_runtime=args.vendor_runtime,
+                project=_project(args), builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
+            )  # fmt: skip
+        return scope.sources, entries, scope.own
     sources = inputs.collect(args.paths, stdin_filename=args.stdin_filename)
-    return sources, ops.run_translate(
+    return (
         sources,
-        args.config,
-        fmt=not args.no_fmt,
-        vendor_runtime=args.vendor_runtime,
-        project=_project(args),
-        per_file=args.per_file,
+        ops.run_translate(
+            sources,
+            args.config,
+            fmt=not args.no_fmt,
+            vendor_runtime=args.vendor_runtime,
+            project=_project(args),
+            per_file=args.per_file,
+        ),
+        None,
     )
 
 
@@ -645,7 +696,7 @@ def cmd_translate(args: argparse.Namespace) -> Outcome:
         raise UsageError(
             "--stdout and --json both claim stdout; --json already includes the Rust inline"
         )
-    sources, entries = _translate_entries(args)
+    sources, entries, _ = _translate_entries(args)
     if len(sources) > 1 and args.out is None and not args.json:
         raise UsageError("several inputs need -o DIR (or --json, which returns the Rust inline)")
     # Rust goes to stdout for one input unless it is being written to -o (then only with --stdout).
@@ -664,9 +715,11 @@ def cmd_translate(args: argparse.Namespace) -> Outcome:
 def cmd_todos(args: argparse.Namespace) -> Outcome:
     from python2rust.cli import ops
 
-    sources, entries = _translate_entries(args)
+    sources, entries, own = _translate_entries(args)
     if args.out is not None:
         _write_all(args, sources, entries)
+    if own is not None:  # the project was translated whole; the work list is the unit's
+        entries = [e for e in entries if e["file"] in own]
     doc, code = ops.todos_doc(entries, only_review=args.only_review, include_patched=args.all)
     lines = [json.dumps(t, ensure_ascii=False) for t in doc["todos"]]
     human = "\n".join(lines) + ("\n" if lines else "")
@@ -683,11 +736,25 @@ def cmd_todos(args: argparse.Namespace) -> Outcome:
     return Outcome(doc, code, human, note)
 
 
-def _modules(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[Any]]:
-    """Entries and Rust modules for check/verify: .py is translated first, .rs is taken as it is."""
+def _modules(
+    args: argparse.Namespace,
+) -> tuple[list[dict[str, Any]], list[Any], frozenset[str] | None]:
+    """Entries, Rust modules and (with --unit) the unit's own files for check/verify: .py is
+    translated first, .rs is taken as it is. With --unit the modules are what the unit needs to
+    compile and test: itself, what it imports and the tests that import it."""
     from python2rust.cli import inputs, ops
     from python2rust.verify import check
 
+    if getattr(args, "unit", None):
+        from python2rust.workflow import project
+
+        sources, entries, own = _translate_entries(args)
+        if own is None:
+            raise InternalError("--unit gave no unit scope")
+        keep = project.compile_scope(sources, entries, own)
+        entries = [entries[i] for i in keep]
+        return entries, ops.modules_for([sources[i] for i in keep], entries), own
+    _need_paths(args)
     sources = inputs.collect(
         args.paths, suffixes=(".py", ".rs"), stdin_filename=args.stdin_filename
     )
@@ -718,14 +785,14 @@ def _modules(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[Any]]
                 smap = None
         modules.append(check.CheckModule(s.display, s.text, source_map=smap))
     modules.sort(key=lambda m: m.name)
-    return entries, modules
+    return entries, modules, None
 
 
 def cmd_check(args: argparse.Namespace) -> Outcome:
     from python2rust.cli import ops
     from python2rust.verify import check
 
-    entries, modules = _modules(args)
+    entries, modules, _ = _modules(args)
     cargo = check.run_check(modules, keep=args.keep, **_cargo_kwargs(args))
     doc, code = ops.check_doc(entries, cargo)
     cats = ", ".join(f"{k}={v}" for k, v in cargo["errors_by_category"].items()) or "none"
@@ -753,8 +820,18 @@ def cmd_verify(args: argparse.Namespace) -> Outcome:
             )
         print(RUN_PYTHON_WARNING, file=sys.stderr)  # a safety notice: shown even with --quiet
         equiv_opts = _equiv_options(args)
-    entries, modules = _modules(args)
+    entries, modules, own = _modules(args)
+    if own is not None and equiv_opts is not None:
+        # the equivalence rung loads the Python by path: absolute names resolve from any directory
+        root = Path(args.project).resolve()
+        modules = [replace(m, name=str(root / m.name)) for m in modules]
     result = ladder.verify_units(modules, args.level, equiv=equiv_opts, **_cargo_kwargs(args))
+    if own is not None:  # compiled together with what it needs; judged: the unit's files
+        for fl in result["files"]:
+            if equiv_opts is not None:
+                fl["file"] = Path(fl["file"]).relative_to(Path(args.project).resolve()).as_posix()
+        result["files"] = [fl for fl in result["files"] if fl["file"] in own]
+        entries = [e for e in entries if e["file"] in own]
     doc, code = ops.verify_doc(entries, result)
     s = doc["summary"]
     lines = []
@@ -842,13 +919,26 @@ def cmd_port(args: argparse.Namespace) -> Outcome:
             "(nothing else from the project). Use --agent none for a dry run that prints the tasks instead.",
             file=sys.stderr,
         )
-    doc, code = port.port_project(
-        args.paths, args.out, config_path=args.config, project=args.project, backend=backend,
-        strong_backend=strong, budget=loop.Budget(args.budget_iters, args.budget_tokens, args.budget_seconds),
-        escalate_after=args.escalate_after, patience=args.patience, workers=args.workers,
-        offline=args.offline, timeout=args.timeout, target_dir=args.target_dir,
-        stdin_filename=args.stdin_filename, fmt=not args.no_fmt, vendor_runtime=args.vendor_runtime,
-    )  # fmt: skip
+
+    def run(**scope: Any) -> tuple[dict[str, Any], int]:
+        return port.port_project(
+            args.paths, args.out, config_path=args.config, project=args.project, backend=backend,
+            strong_backend=strong, budget=loop.Budget(args.budget_iters, args.budget_tokens, args.budget_seconds),
+            escalate_after=args.escalate_after, patience=args.patience, workers=args.workers,
+            offline=args.offline, timeout=args.timeout, target_dir=args.target_dir,
+            stdin_filename=args.stdin_filename, fmt=not args.no_fmt, vendor_runtime=args.vendor_runtime,
+            **scope,
+        )  # fmt: skip
+
+    _need_paths(args)
+    if args.unit:
+        from python2rust.workflow import project, state
+
+        root, plan, unit = state.unit_scope_args(args.project, args.unit)
+        with project.open_unit(root, plan, unit) as scope:
+            doc, code = run(sources=scope.sources, only=scope.own)
+    else:
+        doc, code = run()
     t = doc["totals"]
     lines = []
     for r in doc["rounds"]:
@@ -878,7 +968,7 @@ def cmd_coverage(args: argparse.Namespace) -> Outcome:
     from python2rust.cli import ops
     from python2rust.verify import ladder
 
-    sources, entries = _translate_entries(args)
+    sources, entries, _ = _translate_entries(args)
     result = None
     if args.level != "none":
         modules = ops.modules_for(sources, entries)

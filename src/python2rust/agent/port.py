@@ -38,6 +38,7 @@ from python2rust.agent.patches import (
 from python2rust.cli import inputs, ops
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK, UsageError
 from python2rust.verify import check, ladder
+from python2rust.workflow import project as scoping
 
 MARKER = check.TREE_MARKER
 
@@ -71,8 +72,12 @@ class CrateWorkspace:
     def __init__(
         self, crate: Path, files: list[FileState], store: PatchStore, *,
         offline: bool = False, timeout: float = 300, target_dir: str | None = None,
+        only: frozenset[str] | None = None,
     ):  # fmt: skip
         self.crate, self.files, self.store = crate, files, store
+        # with `only`, the whole project is in the crate but only these files are repaired
+        self.only = only
+        self.foreign_errors = 0
         self.offline, self.timeout, self.target_dir = offline, timeout, target_dir
         self.by_name = {f.display: f for f in files}
         self.checks = 0
@@ -157,8 +162,12 @@ class CrateWorkspace:
             )
         by_rust = {f"src/{n}.rs": i for i, n in enumerate(names)}
         errors: dict[str, list[loop.Err]] = {}
+        self.foreign_errors = 0
         for d in diags:
             i = by_rust.get(d["rust_file"] or "")
+            if i is not None and not self._mine(self.files[i]):
+                self.foreign_errors += 1  # another unit's: its own port repairs it
+                continue
             err = loop.Err(
                 d["code"], d["message"], d["rust_line"], d["python_line"],
                 tuple(d.get("suggestions", ())),
@@ -170,6 +179,8 @@ class CrateWorkspace:
                 errors.setdefault(f"{self.files[i].display}::{fn}", []).append(err)
         todos: Counter[str] = Counter()
         for f, u in zip(self.files, units, strict=True):
+            if not self._mine(f):
+                continue
             clean = ladder._strip(u.module.rust).splitlines()
             for n, line in enumerate(clean, 1):
                 if not ladder._STUB_CALL.search(line):
@@ -186,6 +197,9 @@ class CrateWorkspace:
             else:  # cannot locate the function in the Rust: nothing a body fixer can do
                 report.unattributed += errors.get(key, [])
         return report
+
+    def _mine(self, f: FileState) -> bool:
+        return self.only is None or f.display in self.only
 
     def _failure(self, key: str, errs: list[loop.Err], todos: int) -> loop.Failure | None:
         display, name = key.split("::", 1)
@@ -337,11 +351,14 @@ def translate_all(
         if entry is None:
             stats["cache_misses"] += 1
             entry = fresh.get(src.display) or ops.translate_one(src, config, store=None)
-            if entry["status"] in ("error", "internal_error") or not entry["rust"]:
+            blank = not entry["rust"] and scoping.is_blank(src.text or "")
+            if entry["status"] in ("error", "internal_error") or (not entry["rust"] and not blank):
                 files.append(_broken(src, entry))
                 continue
             cache_dir.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(entry), encoding="utf-8")
+        if not entry["rust"]:  # a module with no code (an empty `__init__.py`): nothing to port
+            continue
         rust, smap, todos, report = apply_overlay(
             entry["rust"],
             entry["source_map"],
@@ -413,9 +430,17 @@ def port_project(
     fmt: bool = True,
     vendor_runtime: bool = False,
     extra_fixers: Sequence[loop.Fixer] = (),
+    sources: list[inputs.Source] | None = None,
+    only: frozenset[str] | None = None,
 ) -> tuple[dict[str, Any], int]:
+    """Port `paths` (or the prepared `sources`: a whole workflow project) into the crate `crate`.
+
+    `only` names the files to repair (a unit's); the other sources are still translated, written into
+    the crate and compiled with it, so imports between units resolve and `lib.rs` lists every module.
+    """
     get_core()
-    sources = inputs.collect(paths, stdin_filename=stdin_filename)
+    if sources is None:
+        sources = inputs.collect(paths, stdin_filename=stdin_filename)
     config = ops.load_config(
         config_path, fmt=fmt, vendor_runtime=vendor_runtime,
         builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
@@ -430,14 +455,15 @@ def port_project(
         else []
     )
     files, stats = translate_all(sources, config, store, Path(project))
-    broken = [f for f in files if f.broken is not None]
+    broken = [f for f in files if f.broken is not None and (only is None or f.display in only)]
     good = [f for f in files if f.broken is None]
     if not good:
         raise UsageError(
-            "nothing could be translated: " + "; ".join(f"{f.display}: {f.broken}" for f in broken)
-        )  # type: ignore[attr-defined]
+            "nothing could be translated: "
+            + ("; ".join(f"{f.display}: {f.broken}" for f in broken) or "no module has any code")
+        )
     ws = CrateWorkspace(
-        Path(crate), good, store, offline=offline, timeout=timeout, target_dir=target_dir
+        Path(crate), good, store, offline=offline, timeout=timeout, target_dir=target_dir, only=only
     )
     notes = [*relaxed, *ws.scaffold()]
     fixers: list[loop.Fixer] = [AutofixFixer(), *extra_fixers]
@@ -522,6 +548,14 @@ def port_doc(
             for f in broken
         ],
         tasks=result.tasks,
-        notes=notes + ([ws.cargo_note] if ws.cargo_note else []),
+        notes=notes
+        + ([ws.cargo_note] if ws.cargo_note else [])
+        + (
+            [
+                f"{ws.foreign_errors} compile error(s) in other files of the project are not part of this port"
+            ]
+            if ws.foreign_errors
+            else []
+        ),
     )
     return doc, code
