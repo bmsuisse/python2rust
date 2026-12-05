@@ -181,6 +181,8 @@ class _Sites:
         match node:
             case ast.Subscript(ctx=ast.Load(), slice=sl) if not isinstance(sl, ast.Slice):
                 self.add(("KeyError", "IndexError"), caught)
+            case ast.Subscript(ctx=ast.Store(), slice=sl) if not isinstance(sl, ast.Slice):
+                self.add(("IndexError",), caught)
             case ast.BinOp(op=ast.FloorDiv() | ast.Mod() | ast.Div(), right=r) if not (
                 isinstance(r, ast.Constant) and isinstance(r.value, int | float) and r.value
             ):
