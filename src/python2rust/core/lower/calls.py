@@ -1013,7 +1013,11 @@ class CallLowerer(ExprLowerer):
     def m_list_copy(
         self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        return xs
+        return self._copy(xs)
+
+    def _copy(self, x: ir.RExpr) -> ir.RExpr:
+        """A new container with the same elements (handles are shared, like Python's copy())."""
+        return ir.method(x, "clone", ty=peel(x.ty)) if self.shared else x
 
     # -- dict methods ---------------------------------------------------------------------
     def m_dict_get(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1074,7 +1078,7 @@ class CallLowerer(ExprLowerer):
         return ir.method(d, "clear", ty=UNIT)
 
     def m_dict_copy(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return d
+        return self._copy(d)
 
     # -- set methods ----------------------------------------------------------------------
     def m_set_add(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1100,4 +1104,4 @@ class CallLowerer(ExprLowerer):
         return ir.method(s, "clear", ty=UNIT)
 
     def m_set_copy(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return s
+        return self._copy(s)
