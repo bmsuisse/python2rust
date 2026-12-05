@@ -211,9 +211,11 @@ _DEFS: dict[str, Any] = {
             "has_todo": {"type": "boolean"},
             "rungs": {
                 "type": "object",
-                "additionalProperties": {"enum": ["pass", "fail", "skipped", "unverified"]},
+                "additionalProperties": {
+                    "enum": ["pass", "fail", "skipped", "unverified", "judged"]
+                },
             },
-            "highest_rung": {"enum": ["parse", "fmt", "check", "clippy", "test", None]},
+            "highest_rung": {"enum": ["parse", "fmt", "check", "clippy", "test", "equiv", None]},
             "check_clean": {
                 "type": "boolean",
                 "description": "Rust output exists, no todo!() left, and cargo check passes.",
@@ -268,7 +270,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "coverage",
         {
             "ok": {"type": "boolean"},
-            "level": {"enum": ["parse", "fmt", "check", "clippy", "test", None]},
+            "level": {"enum": ["parse", "fmt", "check", "clippy", "test", "equiv", None]},
             "totals": {
                 **_DEFS["summary"],
                 "properties": {**_DEFS["summary"]["properties"], **_VERIFY_TOTALS},
@@ -374,7 +376,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "verify",
         {
             "ok": {"type": "boolean"},
-            "level": {"enum": ["parse", "fmt", "check", "clippy", "test"]},
+            "level": {"enum": ["parse", "fmt", "check", "clippy", "test", "equiv"]},
             "rungs": {"type": "array", "items": {"type": "string"}},
             "tools": {
                 "type": "object",
@@ -667,3 +669,88 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         ),
     },
 }
+
+
+# --- the equiv rung: fields that only exist from `verify --level equiv` (all optional) ----------
+
+_EQUIV = {
+    "enum": ["passed", "passed-judged", "failed", "needs-judgement", "not-applicable"],
+    "description": "passed = same output by rules; passed-judged = only a judge says so (never "
+    "counted as passed); needs-judgement = presentation-level differences nobody ruled on.",
+}
+_EQUIV_FIELDS: dict[str, Any] = {
+    "equiv": _EQUIV,
+    "equiv_reason": _STR_OR_NULL,
+    "equiv_inputs": _INT,
+    "equiv_counterexample": {
+        "type": ["object", "null"],
+        "description": "{args, python, rust, diff, shrunk}: the (shrunk) input that differs.",
+    },
+    "equiv_skipped": {
+        "type": "object",
+        "additionalProperties": _INT,
+        "description": "inputs not compared, by reason (e.g. the Python timed out)",
+    },
+    "equiv_drift": {
+        "type": "array",
+        "items": {"type": "object"},
+        "description": "ints outside i64 (or inputs Rust cannot take): reported, not silently equal.",
+    },
+}
+_DEFS["function_verdict"]["properties"].update(_EQUIV_FIELDS)
+_DEFS["model_verdict"] = {
+    "type": "object",
+    "properties": {"model": {"type": "string"}, **_EQUIV_FIELDS},
+    "required": ["model", "equiv"],
+}
+_V = SCHEMAS["verify"]["properties"]
+_V["files"]["items"]["properties"]["models"] = {
+    "type": "array",
+    "items": {"$ref": "#/$defs/model_verdict"},
+}
+_V["summary"]["properties"].update(
+    {
+        k: _NULL_INT
+        for k in (
+            "equivalent_by_rules",
+            "functionally_equivalent",
+            "functions_equiv_applicable",
+            "functions_equiv_failed",
+            "functions_equiv_needs_judgement",
+            "functions_equiv_not_applicable",
+            "equiv_drift_findings",
+            "models_equiv_passed",
+            "models_equiv_total",
+        )
+    }
+)
+_V["equiv"] = {"type": "object", "description": "settings and judge accounting of the equiv rung"}
+_V["judged"] = {
+    "type": "array",
+    "items": {"type": "object"},
+    "description": "judged passes with the judge's reasons, for human review",
+}
+_V["spot_check"] = _obj(
+    {
+        "requested": _INT,
+        "sampled": _INT,
+        "disagreements": _INT,
+        "estimated_false_pass_rate": {"type": ["number", "null"]},
+        "reason": _STR_OR_NULL,
+    }
+)
+_A = SCHEMAS["apply"]
+_A["properties"]["equiv"] = {
+    "type": "object",
+    "properties": {
+        "status": {"enum": ["not-run", *_EQUIV["enum"]]},
+        "decision": {"enum": ["accepted", "failed", "unverified"]},
+        "reason": _STR_OR_NULL,
+        "inputs": _INT,
+        "counterexample": {"type": ["object", "null"]},
+        "drift": {"type": "array"},
+        "judged": {"type": "array"},
+    },
+    "required": ["status"],
+}
+_A["required"].append("equiv")

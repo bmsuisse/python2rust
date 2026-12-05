@@ -22,7 +22,7 @@ from typing import Any
 from python2rust import check as chk
 from python2rust.check import CheckModule
 
-LEVELS = ("parse", "fmt", "check", "clippy", "test")
+LEVELS = ("parse", "fmt", "check", "clippy", "test", "equiv")
 MODULE = "<module>"  # pseudo-function for errors outside any Python function
 _STUB_CALL = re.compile(r"\b(?:todo|unimplemented)!\s*\(")
 _RUSTFMT_LOC = re.compile(r"-->\s*\S+:(\d+):\d+")
@@ -170,8 +170,13 @@ def verify_units(
     offline: bool = False,
     timeout: float = 300,
     target_dir: str | None = None,
+    equiv: Any = None,
 ) -> dict[str, Any]:
-    """Run the ladder up to `level` over `modules`; returns the `files` part of the verify document."""
+    """Run the ladder up to `level` over `modules`; returns the `files` part of the verify document.
+
+    `equiv` (an `equiv.EquivOptions`) is what lets the `equiv` rung execute the module's Python;
+    without it that rung is reported `unverified` and nothing runs.
+    """
     wanted = LEVELS[: LEVELS.index(level) + 1]
     units = [Unit(m) for m in modules]
     # per module: {rung: {"result": rung-dict, "fails": {function-or-MODULE: [messages]}}}
@@ -268,7 +273,12 @@ def verify_units(
     files = []
     for u, res in zip(units, results, strict=True):
         files.append(_file_verdict(u, res, wanted))
-    return {"level": level, "tools": tools, "files": files}
+    doc: dict[str, Any] = {"level": level, "tools": tools, "files": files}
+    if "equiv" in wanted and equiv is not None:
+        from python2rust import equiv as eq
+
+        doc.update(eq.run_equiv(units, files, equiv))
+    return doc
 
 
 def _record_tests(
@@ -378,4 +388,8 @@ def verify_summary(files: list[dict[str, Any]], wanted_level: str) -> dict[str, 
     out["functions_check_clean_pct"] = (
         round(100.0 * clean / len(funcs), 1) if has_check and funcs else None
     )
+    if wanted_level == "equiv":
+        from python2rust.equiv import summary_fields
+
+        out.update(summary_fields(files))
     return out

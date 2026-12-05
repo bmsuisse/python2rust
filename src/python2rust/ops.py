@@ -297,6 +297,7 @@ def verify_doc(entries: list[dict[str, Any]], ladder: dict[str, Any]) -> tuple[d
         summary=summary,
         files=files,
     )
+    doc.update({k: ladder[k] for k in ("equiv", "judged", "spot_check") if k in ladder})
     return doc, code
 
 

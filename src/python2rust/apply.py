@@ -29,10 +29,22 @@ def _doc(todo_id: str, status: str, code: int, **fields: Any) -> tuple[dict[str,
         "verification": None,
         "patch_path": None,
         "reason": None,
+        "equiv": {"status": "not-run"},
     }
     return ops.envelope(
         "apply", ok=code == EXIT_OK, todo_id=todo_id, status=status, **{**base, **fields}
     ), code
+
+
+def _meta(todo: dict[str, Any], src: Any, author: str, rungs: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "python_snippet_sha256": sha(todo["python_snippet"]),
+        "file": src.display,
+        "code": todo["code"],
+        "author": author,
+        "verified_level": "check",
+        "fmt": rungs.get("fmt"),
+    }
 
 
 def apply_patch(
@@ -47,9 +59,16 @@ def apply_patch(
     offline: bool = False,
     timeout: float = 300,
     target_dir: str | None = None,
+    equiv: Any = None,
+    ack_review: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Gate, splice, verify (parse, fmt, check) and store one fix. Exit: 0 accepted, 1 rejected by
-    the gate or unverified, 2 unknown TODO, 4 the Rust does not compile."""
+    the gate or unverified, 2 unknown TODO, 4 the Rust does not compile.
+
+    With `equiv` (an `EquivOptions`, i.e. `--run-python`) the patched function must also give the
+    Python's output (see `equiv.apply_decision`); without it only `check` runs and the document
+    says `equiv: not-run`.
+    """
     check_id(todo_id)
     if not patch.strip():
         raise UsageError("the patch is empty")
@@ -144,13 +163,34 @@ def apply_patch(
             todo_id, "failed", EXIT_COMPILE, **common,
             reason="the patched function does not pass the ladder; nothing was stored",
         )  # fmt: skip
+    equiv_meta = None
+    if equiv is not None and rungs.get("check") == "pass" and function != ladder.MODULE:
+        from python2rust import equiv as eqv
+
+        # the spliced TODO is fixed now: only other todo!() calls would still block the comparison
+        patched = [{**t, "state": "patched"} if t["id"] == todo_id else t for t in todos]
+        eq_module = CheckModule(src.display, rust, patched, src.text, smap)
+        if fn is not None:
+            fn["has_todo"] = function in ladder.Unit(eq_module).stubbed()
+        eq = eqv.equiv_for_function(eq_module, fl, function, equiv)
+        decision, why = eqv.apply_decision(
+            eq, needs_review=bool(todo["needs_review"]), acked=ack_review == todo_id
+        )
+        common["equiv"] = {**eq, "decision": decision}
+        equiv_meta = eq["status"]
+        if decision == "failed":
+            return _doc(todo_id, "failed", EXIT_COMPILE, **common, reason=why)
+        if decision == "unverified":
+            path = PatchStore(root).save(
+                todo_id, patch, {**_meta(todo, src, author, rungs), "status": "unverified"}
+            )
+            return _doc(
+                todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
+                reason=f"{why}; stored but NOT accepted and NOT applied by translate",
+            )  # fmt: skip
     meta = {
-        "python_snippet_sha256": sha(todo["python_snippet"]),
-        "file": src.display,
-        "code": todo["code"],
-        "author": author,
-        "verified_level": "check",
-        "fmt": rungs.get("fmt"),
+        **_meta(todo, src, author, rungs),
+        **({"equiv": equiv_meta} if equiv_meta else {}),
     }
     store = PatchStore(root)
     if rungs.get("check") != "pass":

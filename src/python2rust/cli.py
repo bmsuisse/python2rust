@@ -109,6 +109,107 @@ def _cargo_opts(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
+    """Flags of the `equiv` rung (verify --level equiv, apply --run-python)."""
+    g = p.add_argument_group("equivalence (--level equiv): compiles AND gives the same output")
+    g.add_argument(
+        "--run-python",
+        action="store_true",
+        help="allow EXECUTING the Python module in a sandboxed child process (required for equiv)",
+    )
+    g.add_argument(
+        "--equiv-timeout", type=float, default=5.0, metavar="SECONDS",
+        help="per-call timeout for the Python and the Rust side (default 5)",
+    )  # fmt: skip
+    g.add_argument(
+        "--equiv-memory", type=int, default=1024, metavar="MIB",
+        help="memory limit of the Python runner (default 1024)",
+    )  # fmt: skip
+    g.add_argument(
+        "--equiv-inputs", type=int, default=50, metavar="N",
+        help="generated inputs per function (default 50; doctests and test-file cases come on top)",
+    )  # fmt: skip
+    g.add_argument("--equiv-seed", type=int, default=0, metavar="N", help="seed of the generator")
+    g.add_argument(
+        "--compare",
+        choices=("functional", "strict", "canonical"),
+        default="functional",
+        help="strict: byte equality; functional (default): canonical JSON + [equivalence] profile "
+        "rules, then the optional judge; canonical: functional without the judge",
+    )
+    g.add_argument(
+        "--python-path", action="append", default=[], metavar="DIR",
+        help="extra sys.path entry for the Python runner (repeatable)",
+    )  # fmt: skip
+    g.add_argument("--no-judge", action="store_true", help="never ask a judge, even with --agent")
+    g.add_argument(
+        "--judge-budget", type=int, default=20, metavar="N", help="max judge calls (default 20)"
+    )
+    g.add_argument(
+        "--spot-check", type=int, default=0, metavar="N",
+        help="re-judge N random judged passes with a third prompt; report the disagreement rate",
+    )  # fmt: skip
+    g.add_argument(
+        "--accept-judged", action="store_true",
+        help="count judged passes as verified for the exit code (they stay listed separately)",
+    )  # fmt: skip
+    g.add_argument(
+        "--agent", choices=BACKENDS, default="none",
+        help="judge backend for outputs the rules cannot settle; none (default) sends nothing",
+    )  # fmt: skip
+    g.add_argument("--agent-cmd", metavar="CMD", help='command for --agent cmd (e.g. "claude -p")')
+    g.add_argument("--model", metavar="NAME", help="model for anthropic/openai/azure")
+    g.add_argument(
+        "--base-url", metavar="URL", help="endpoint override (azure: full deployment URL)"
+    )
+    g.add_argument(
+        "--openai-api", choices=("chat", "responses"), default="chat",
+        help="OpenAI-compatible API flavour",
+    )  # fmt: skip
+    g.add_argument("--verbose", action="store_true", help="print judge prompts on stderr")
+    if for_apply:
+        g.add_argument(
+            "--ack-review", metavar="TODO_ID",
+            help="accept a judged-only equivalence pass for this needs_review TODO",
+        )  # fmt: skip
+
+
+RUN_PYTHON_WARNING = (
+    "python2rust: WARNING: --run-python EXECUTES the Python module (top-level code included) in a "
+    "child process with a timeout, memory limit, scrubbed environment and no network. Only use it "
+    "on code you trust."
+)
+
+
+def _equiv_options(args: argparse.Namespace) -> Any:
+    """`EquivOptions` from the flags; builds the judge backend (None = nothing is ever sent)."""
+    from python2rust import agents
+    from python2rust.equiv import EquivOptions
+    from python2rust.equiv_compare import load_profile
+
+    judge_off = args.no_judge or args.compare in ("strict", "canonical")
+    backend = None if judge_off else agents.make_backend(
+        args.agent, command=args.agent_cmd, model=args.model, base_url=args.base_url,
+        openai_api=args.openai_api, timeout=120, verbose=args.verbose,
+    )  # fmt: skip
+    if backend is not None:  # always shown, even with --quiet: this is what leaves the machine
+        print(
+            f"python2rust: --agent {args.agent}: outputs the rules cannot settle are judged by the "
+            "agent; it is SENT the function's Python and Rust source and the input and output "
+            "values of that case (nothing else). --no-judge or --agent none sends nothing.",
+            file=sys.stderr,
+        )
+    return EquivOptions(
+        call_timeout=args.equiv_timeout, memory_mb=args.equiv_memory, inputs=args.equiv_inputs,
+        compare="strict" if args.compare == "strict" else "functional", seed=args.equiv_seed,
+        profile=load_profile(args.config), backend=backend, judge_budget=args.judge_budget,
+        spot_check=args.spot_check, accept_judged=args.accept_judged,
+        judge_cache=Path(args.project) / ".python2rust" / "cache" / "judge",
+        python_path=args.python_path, deps_from=args.deps_from, offline=args.offline,
+        timeout=args.timeout, target_dir=args.target_dir,
+    )  # fmt: skip
+
+
 def build_parser() -> argparse.ArgumentParser:
     from python2rust.ladder import LEVELS
 
@@ -159,6 +260,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("verify", cmd_verify, "run the verification ladder; a verdict per function")
     _translate_opts(p)
     _cargo_opts(p)
+    _equiv_opts(p)
     p.add_argument(
         "--level", choices=LEVELS, default="check", help="highest rung to run (default: check)"
     )
@@ -210,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="project root holding .python2rust/ (default: .)",
     )
     _cargo_opts(p)
+    _equiv_opts(p, for_apply=True)
 
     p = add(
         "contract",
@@ -543,8 +646,17 @@ def cmd_check(args: argparse.Namespace) -> Outcome:
 def cmd_verify(args: argparse.Namespace) -> Outcome:
     from python2rust import ladder, ops
 
+    equiv_opts = None
+    if args.level == "equiv":
+        if not args.run_python:
+            raise UsageError(
+                "--level equiv EXECUTES your Python module to compare its output with the Rust; "
+                "pass --run-python to allow it (nothing is run otherwise)"
+            )
+        print(RUN_PYTHON_WARNING, file=sys.stderr)  # a safety notice: shown even with --quiet
+        equiv_opts = _equiv_options(args)
     entries, modules = _modules(args)
-    result = ladder.verify_units(modules, args.level, **_cargo_kwargs(args))
+    result = ladder.verify_units(modules, args.level, equiv=equiv_opts, **_cargo_kwargs(args))
     doc, code = ops.verify_doc(entries, result)
     s = doc["summary"]
     lines = []
@@ -555,6 +667,11 @@ def cmd_verify(args: argparse.Namespace) -> Outcome:
                 + " ".join(f"{k}={v}" for k, v in fn["rungs"].items())
             )
     note = f"verify --level {args.level}: {s['functions_total']} function(s), check-clean {s['functions_check_clean']}, failing {s['failing_functions']}"
+    if args.level == "equiv" and s.get("equivalent_by_rules") is not None:
+        note += (
+            f"; equivalent by rules {s['equivalent_by_rules']}, "
+            f"functionally equivalent (rules + judge) {s['functionally_equivalent']}"
+        )
     return Outcome(doc, code, "\n".join(lines) + ("\n" if lines else ""), note)
 
 
@@ -568,9 +685,13 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
             patch = Path(args.patch).read_text(encoding="utf-8")
         except OSError as exc:
             raise UsageError(f"cannot read patch {args.patch}: {exc}") from exc
+    equiv_opts = None
+    if args.run_python:
+        print(RUN_PYTHON_WARNING, file=sys.stderr)
+        equiv_opts = _equiv_options(args)
     doc, code = apply.apply_patch(
         args.todo_id, patch, paths=args.source, config_path=args.config, project=args.project,
-        author=args.author, **_cargo_kwargs(args),
+        author=args.author, equiv=equiv_opts, ack_review=args.ack_review, **_cargo_kwargs(args),
     )  # fmt: skip
     text = (
         f"{doc['status']}: {args.todo_id}" + (f" ({doc['reason']})" if doc["reason"] else "") + "\n"
