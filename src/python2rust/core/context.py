@@ -122,6 +122,7 @@ class Ctx:
     )  # root module -> unmapped imports
     features: set[str] = field(default_factory=set)  # python2rust-rt features the output needs
     loggers: set[str] = field(default_factory=set)  # module-level names bound to a logger
+    mutated_globals: set[str] = field(default_factory=set)  # module names that functions mutate
     templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
     alias_meta: dict[str, list[ast.expr]] = field(

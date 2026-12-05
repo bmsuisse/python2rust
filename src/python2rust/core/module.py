@@ -8,8 +8,8 @@ from dataclasses import dataclass
 
 from . import ir, ownership
 from .analysis import Analysis, analyze
+from .calls import CallLowerer
 from .context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig
-from .exprs import ExprLowerer
 from .funcs import build_sig, convention, docstring, lower_function, todo_item
 from .lowerer import Unsupported
 from .models import lower_class, lower_newtype, register_class
@@ -122,7 +122,7 @@ def lower_const(
     ctx: Ctx, mapper: TypeMapper, name: str, ann: ast.expr | None, value: ast.expr, stmt: ast.stmt
 ) -> list[ir.Item]:
     rust = const_name(name)
-    lw = ExprLowerer(ctx, mapper)
+    lw = CallLowerer(ctx, mapper)  # constants may call builtins and library functions
     span = ir.span_of(stmt, ctx.col.file)
     declared = mapper.map(ann, rust) if ann is not None else None
     try:
@@ -131,17 +131,25 @@ def lower_const(
             and value.elts
             and len({_literal_kind(e) for e in value.elts}) == 1
             and _literal_kind(value.elts[0])
+            not in (None, str)  # str lists are `Vec<String>` statics
         ):
             elems = [lw.expr(e) for e in value.elts]
             ety = peel(elems[0].ty)
-            elem_rust = T("&", T("str")) if ety == STR else ety
             arr = ir.Ref(operand=ir.ArrayX(elems=elems))
             ctx.consts[name] = ConstInfo(rust, T("Vec", ety), True)
-            return [ir.Const(rust, T("&", T("[]", elem_rust)), arr, "const", "pub ", span=span)]
+            return [ir.Const(rust, T("&", T("[]", ety)), arr, "const", "pub ", span=span)]
         e = lw.expr(value)
         ty = peel(e.ty)
-        if isinstance(value, (ast.Dict, ast.Set)) and ty.known:
-            ctx.consts[name] = ConstInfo(f"&*{rust}", ty, True)
+        if declared is not None and not ty.known:
+            ty = declared
+        if ty.name in ("Iter", "Fn", "Future"):
+            raise Unsupported("PY2RS032", f"module value {name} is a lazy {ty.name}", stmt)
+        if ty.known and not (_const_evaluable(e) and ty in (INT, FLOAT, BOOL, STR)):
+            if name in ctx.mutated_globals:
+                raise Unsupported(
+                    "PY2RS032", f"module value {name} is mutated by functions (shared state)", stmt
+                )
+            ctx.consts[name] = ConstInfo(f"&*{rust}", ty, True)  # computed once, on first use
             return [ir.Const(rust, ty, ownership.expr(e, True), "static", "pub ", span=span)]
         if _const_evaluable(e) and ty in (INT, FLOAT, BOOL, STR):
             ty = declared or ty
@@ -230,6 +238,10 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             register_class(ctx, stmt)
     slots: list[ir.Item | Deferred] = []
     test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
+    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
+        params = {a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
+        found = analyze(fn, params)
+        ctx.mutated_globals |= (found.method_mut | found.attr_mut) - params
     prev = body[0].lineno - 1 if body else 0
     for stmt in body:
         comments = ctx.take_comments(prev, stmt.lineno)

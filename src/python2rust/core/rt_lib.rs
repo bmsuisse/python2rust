@@ -653,6 +653,53 @@ pub mod re {
     pub fn split(pattern: &str, text: &str) -> Result<Vec<String>, PyError> {
         Ok(compiled(pattern)?.split(text).map(String::from).collect())
     }
+
+    /// `re.compile(pattern, flags)`: an invalid pattern panics (Python raises at import time).
+    /// Flags: re.I = 2, re.M = 8, re.S = 16, re.X = 64.
+    #[derive(Debug, Clone)]
+    pub struct Pattern {
+        source: String,
+    }
+
+    impl Pattern {
+        pub fn new(pattern: &str, flags: i64) -> Pattern {
+            let mut prefix = String::new();
+            for (bit, letter) in [(2, 'i'), (8, 'm'), (16, 's'), (64, 'x')] {
+                if flags & bit != 0 {
+                    prefix.push(letter);
+                }
+            }
+            let source = if prefix.is_empty() { pattern.to_string() } else { format!("(?{prefix}){pattern}") };
+            if let Err(e) = compiled(&source) {
+                panic!("error: {}", e.message);
+            }
+            Pattern { source }
+        }
+
+        pub fn search(&self, text: &str) -> Option<Match> {
+            search(&self.source, text).unwrap()
+        }
+
+        pub fn match_(&self, text: &str) -> Option<Match> {
+            match_(&self.source, text).unwrap()
+        }
+
+        pub fn fullmatch(&self, text: &str) -> Option<Match> {
+            fullmatch(&self.source, text).unwrap()
+        }
+
+        pub fn sub(&self, repl: &str, text: &str) -> String {
+            sub(&self.source, repl, text).unwrap()
+        }
+
+        pub fn findall(&self, text: &str) -> Vec<String> {
+            findall(&self.source, text).unwrap()
+        }
+
+        pub fn split(&self, text: &str) -> Vec<String> {
+            split(&self.source, text).unwrap()
+        }
+    }
 }
 
 /// `hashlib.sha256(data)` / `md5(data)`: an immutable digest (`update()` is not supported).
@@ -785,6 +832,11 @@ mod re_tests {
         assert_eq!(re::split(r"\s*,\s*", "a , b,c").unwrap(), vec!["a", "b", "c"]);
         assert!(re::search("(", "x").unwrap_err().is_a(&kinds::RE_ERROR));
         assert_eq!(re::search("é+", "caféé").unwrap().unwrap().start(), 3);
+        let p = re::Pattern::new(r"^hello\s+(\w+)$", 2 | 8);
+        assert_eq!(p.search("x\nHELLO  World").unwrap().group(1), "World");
+        assert_eq!(p.sub("<\\1>", "Hello a"), "<a>");
+        assert!(p.match_("nope").is_none() && p.fullmatch("hello b").is_some());
+        assert!(std::panic::catch_unwind(|| re::Pattern::new("(", 0)).is_err());
     }
 }
 

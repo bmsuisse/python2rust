@@ -4,8 +4,10 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-fn py2rs_todo_t11cc39ac() {
-    todo!("python2rust t11cc39ac PY2RS032: Call expression at schema_recursive.py:5")
+fn py2rs_todo_tb18cdb54() {
+    todo!(
+        "python2rust tb18cdb54 PY2RS032: call to unknown function TypeVar() at schema_recursive.py:5"
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
