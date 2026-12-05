@@ -3,9 +3,9 @@
 
 pub const GR_ÖSSE: i64 = 3;
 
-pub fn stra_ße(gr_öße: i64) -> String {
+pub fn straße(größe_: i64) -> String {
     let 名前: String = "名前".to_string();
-    format!("{}{}ß", 名前, gr_öße)
+    format!("{}{}ß", 名前, größe_)
 }
 
 // todo!("python2rust PY2RS013: class Größe at hostile_unicode.py:9")

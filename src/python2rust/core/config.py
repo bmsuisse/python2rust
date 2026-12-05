@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_REVIEW_PATTERNS: tuple[str, ...] = (
-    r"(?i)\b(auth\w*|token\w*|password\w*|secret\w*|credential\w*)\b",
+    r"(?i)(auth|token|password|secret|credential)",
     r"(?i)\b(insert|update|delete)\b.*\b(into|from|set)\b",
     r"(?i)\b(requests|httpx|urllib|aiohttp)\b",
 )
@@ -22,17 +22,35 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
 }
 
 
+# Rust types for common stdlib types (needs the chrono and uuid crates; Decimal stays a string, as in JSON).
+DEFAULT_TYPE_MAP: dict[str, str] = {
+    "datetime": "chrono::DateTime<chrono::Utc>",
+    "date": "chrono::NaiveDate",
+    "UUID": "uuid::Uuid",
+    "Decimal": "String",
+}
+
+
 @dataclass(frozen=True)
 class Config:
     """Translation settings. Every field has a safe default."""
 
     import_map: dict[str, str] = field(default_factory=dict)
     library_map: dict[str, dict[str, str]] = field(default_factory=lambda: dict(DEFAULT_LIBRARY_MAP))
-    type_map: dict[str, str] = field(default_factory=dict)
+    type_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TYPE_MAP))
     review_patterns: tuple[str, ...] = DEFAULT_REVIEW_PATTERNS
-    utoipa: bool = False
+    profile: str | None = None  # "fastapi" turns schema generation on by default
+    schema: str | None = None  # "utoipa" | "none"; None = by profile
+    query_models: tuple[str, ...] = ()  # models used as query parameters: IntoParams instead of ToSchema
     format: bool = True
     vendor_runtime: bool = False
+    int_overflow: str = "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
+    max_source_bytes: int = 4_000_000
+    max_depth: int = 250  # AST nesting depth per top-level statement
+
+    @property
+    def schema_enabled(self) -> bool:
+        return (self.schema or ("utoipa" if self.profile == "fastapi" else "none")) == "utoipa"
 
 
 def _library_entry(value: object) -> dict[str, str]:
@@ -54,9 +72,14 @@ def load_config(path: str | None) -> Config:
     return Config(
         import_map={str(k): str(v) for k, v in data.get("import_map", {}).items()},
         library_map=library,
-        type_map={str(k): str(v) for k, v in data.get("type_map", {}).items()},
+        type_map={**DEFAULT_TYPE_MAP, **{str(k): str(v) for k, v in data.get("type_map", {}).items()}},
         review_patterns=patterns,
-        utoipa=bool(data.get("utoipa", False)),
+        profile=data.get("profile"),
+        schema=data.get("schema"),
+        query_models=tuple(data.get("query_models", ())),
         format=bool(data.get("format", True)),
         vendor_runtime=bool(data.get("vendor_runtime", False)),
+        int_overflow=str(data.get("int_overflow", "checked")),
+        max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),
+        max_depth=int(data.get("max_depth", 250)),
     )

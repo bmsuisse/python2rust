@@ -2,6 +2,7 @@
 
 from .config import Config, load_config
 from .diagnostics import DIAGNOSTIC_CODES, Diagnostic, Todo
+from .schema import render_api_docs
 from .translate import TranslateResult, format_rust, runtime_source, translate_source
 
 __all__ = [
@@ -12,6 +13,7 @@ __all__ = [
     "TranslateResult",
     "format_rust",
     "load_config",
+    "render_api_docs",
     "runtime_source",
     "translate_source",
 ]

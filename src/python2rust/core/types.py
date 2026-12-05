@@ -47,6 +47,10 @@ class TypeMapper:
             return self.map(items[0], hint), items[1:]
         return self._map(node, hint), []
 
+    def _register(self, name: str) -> None:
+        if self.ctx.cfg.schema_enabled:
+            self.ctx.schemas.append(name)
+
     def flush(self) -> list[ir.Item]:
         items, self.generated = self.generated, []
         return items
@@ -84,6 +88,8 @@ class TypeMapper:
         resolved = self.ctx.resolve(name)
         for key in (name, resolved, last):
             if key in cfg:
+                if last == "Decimal" and cfg[key] == "String":
+                    self.ctx.col.diag("PY2RS009", node, "Decimal is kept as a String (JSON form)", severity="info")
                 return T(cfg[key])
         if last in self.ctx.aliases and "." not in name:
             return self.ctx.aliases[last]
@@ -174,7 +180,8 @@ class TypeMapper:
                 variants.append(ir.Variant(vname, attrs=attrs))
             self.ctx.lit_enums[name] = table
             self._enum_names[key] = name
-            self.generated.append(ir.EnumDef(name, variants, ENUM_DERIVES))
+            self.generated.append(ir.EnumDef(name, variants, self.ctx.derives(*ENUM_DERIVES)))
+            self._register(name)
         return T(self._enum_names[key])
 
     def _fresh(self, base: str) -> str:
@@ -213,8 +220,9 @@ class TypeMapper:
                 taken.add(vname)
                 variants.append(ir.Variant(vname, payload=ty))
             self.ctx.unions[enum_name] = [(v.name, t) for v, t in zip(variants, types)]
-            derives = ["Debug", "Clone", "Serialize", "Deserialize"]
+            derives = self.ctx.derives("Debug", "Clone", "Serialize", "Deserialize")
             self.generated.append(ir.EnumDef(enum_name, variants, derives, attrs=["#[serde(untagged)]"]))
+            self._register(enum_name)
             self.ctx.col.diag("PY2RS008", node, f"union -> untagged enum {enum_name}", severity="info")
         return T(enum_name)
 

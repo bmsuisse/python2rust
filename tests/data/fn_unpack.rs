@@ -10,8 +10,8 @@ pub fn swap(mut a: i64, mut b: i64) -> (i64, i64) {
     (a, b)
 }
 
-pub fn divmod_2(a: i64, b: i64) -> (i64, i64) {
-    let (q, r) = (rt::floordiv(a, b), rt::floormod(a, b));
+pub fn divmod2(a: i64, b: i64) -> (i64, i64) {
+    let (q, r): (i64, i64) = (rt::floordiv(a, b), rt::floormod(a, b));
     (q, r)
 }
 
@@ -27,6 +27,6 @@ pub fn first_pair(pairs: Vec<(i64, String)>) -> String {
 pub fn triple() -> i64 {
     let mut x: i64 = 0;
     let y: i64 = 0;
-    x += 1;
-    x + y
+    x = rt::add(x, 1);
+    rt::add(x, y)
 }

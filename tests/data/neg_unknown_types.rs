@@ -3,11 +3,12 @@
 
 use serde::{Deserialize, Serialize};
 
-// todo!("python2rust PY2RS010: import datetime.datetime at neg_unknown_types.py:1")
+// todo!("python2rust PY2RS010: import pathlib.Path at neg_unknown_types.py:1")
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
-    pub when: Py2rsUnmapped_datetime, /* python2rust PY2RS005: type datetime at neg_unknown_types.py:7 */
+    #[serde(rename = "where")]
+    pub where_: Py2rsUnmapped_Path, /* python2rust PY2RS005: type Path at neg_unknown_types.py:7 */
     pub name: String,
 }
 

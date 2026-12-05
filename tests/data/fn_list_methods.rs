@@ -6,7 +6,7 @@ use python2rust_rt as rt;
 pub fn fill(n: i64) -> Vec<i64> {
     let mut xs: Vec<_> = Vec::new();
     for i in 0..n {
-        xs.push(i * i);
+        xs.push(rt::mul(i, i));
     }
     xs.extend(vec![1, 2].into_iter());
     xs.reverse();
@@ -14,13 +14,13 @@ pub fn fill(n: i64) -> Vec<i64> {
 }
 
 pub fn last(xs: Vec<i64>) -> i64 {
-    xs[rt::idx(-1, xs.len())] + xs[0]
+    rt::add(xs[rt::idx(-1, xs.len())], xs[0])
 }
 
 pub fn pop_two(xs: &mut Vec<i64>) -> i64 {
     let a: i64 = xs.pop().expect("IndexError: pop from empty list");
     let b: i64 = xs.remove(rt::idx(0, xs.len()));
-    a + b
+    rt::add(a, b)
 }
 
 pub fn order(xs: &mut Vec<i64>) -> Vec<i64> {
@@ -38,8 +38,8 @@ pub fn sort_in_place(words: &mut Vec<String>) {
 
 pub fn setitem(xs: &mut Vec<i64>, i: i64) {
     let tmp1 = rt::idx(i, xs.len());
-    xs[tmp1] = xs[rt::idx(i, xs.len())] + 1;
-    xs[0] += 5;
+    xs[tmp1] = rt::add(xs[rt::idx(i, xs.len())], 1);
+    xs[0] = rt::add(xs[0], 5);
 }
 
 pub fn concat(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {

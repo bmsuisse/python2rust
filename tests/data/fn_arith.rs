@@ -4,7 +4,7 @@
 use python2rust_rt as rt;
 
 pub fn add(a: i64, b: i64) -> i64 {
-    a + b
+    rt::add(a, b)
 }
 
 pub fn mixed(a: i64, b: f64) -> f64 {
@@ -16,11 +16,11 @@ pub fn divide(a: i64, b: i64) -> f64 {
 }
 
 pub fn power(a: i64) -> i64 {
-    a.pow(2) + 2_i64.pow(3)
+    rt::add(rt::pow(a, 2), rt::pow(2, 3))
 }
 
 pub fn negate(x: i64) -> i64 {
-    -x
+    rt::neg(x)
 }
 
 pub fn bits(a: i64, b: i64) -> i64 {

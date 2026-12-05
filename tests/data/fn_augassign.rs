@@ -6,9 +6,9 @@ use python2rust_rt as rt;
 
 pub fn run(n: i64) -> i64 {
     let mut total: i64 = 0;
-    total += n;
-    total -= 1;
-    total *= 2;
+    total = rt::add(total, n);
+    total = rt::sub(total, 1);
+    total = rt::mul(total, 2);
     total = rt::floordiv(total, 3);
     total = rt::floormod(total, 5);
     let mut ratio: f64 = 1.5;
@@ -20,6 +20,12 @@ pub fn run(n: i64) -> i64 {
     xs.extend(vec![2, 3].into_iter());
     let mut counts: IndexMap<String, i64> = IndexMap::new();
     counts.insert("a".to_string(), 0);
-    *counts.get_mut("a").expect("KeyError") += 1;
-    total + (label.chars().count() as i64) + (xs.len() as i64) + counts["a"]
+    *counts.get_mut("a").expect("KeyError") = rt::add(*counts.get_mut("a").expect("KeyError"), 1);
+    rt::add(
+        rt::add(
+            rt::add(total, label.chars().count() as i64),
+            xs.len() as i64,
+        ),
+        counts["a"],
+    )
 }

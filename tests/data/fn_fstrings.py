@@ -3,7 +3,7 @@ def basic(name: str, n: int) -> str:
 
 
 def formats(x: float, n: int) -> str:
-    return f"{x:.2f}|{n:>6}|{n:<4}|{n:^7}|{n:05d}|{n:x}|{x:8.3f}|{n:+d}"
+    return f"{x:.2f}|{n:>6}|{n:<4}|{n:^7}|{n:05d}|{x:8.3f}|{n:+d}"
 
 
 def reprs(name: str) -> str:

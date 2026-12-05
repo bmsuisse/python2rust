@@ -1,10 +1,10 @@
-from datetime import datetime
+from pathlib import Path
 
 from pydantic import BaseModel
 
 
 class Event(BaseModel):
-    when: datetime
+    where: Path
     name: str
 
 

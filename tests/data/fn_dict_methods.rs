@@ -2,6 +2,7 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 
 pub fn lookup(d: IndexMap<String, i64>, key: String) -> i64 {
     d.get(&key).cloned().unwrap_or(0)
@@ -12,13 +13,16 @@ pub fn maybe(d: IndexMap<String, i64>, key: String) -> Option<i64> {
 }
 
 pub fn bump(counts: &mut IndexMap<String, i64>, key: String) {
-    counts.insert(key.clone(), counts.get(&key).cloned().unwrap_or(0) + 1);
+    counts.insert(
+        key.clone(),
+        rt::add(counts.get(&key).cloned().unwrap_or(0), 1),
+    );
 }
 
 pub fn tally(words: Vec<String>) -> IndexMap<String, i64> {
     let mut out: IndexMap<String, i64> = IndexMap::new();
     for w in words.iter().cloned() {
-        out.insert(w.clone(), out.get(&w).cloned().unwrap_or(0) + 1);
+        out.insert(w.clone(), rt::add(out.get(&w).cloned().unwrap_or(0), 1));
     }
     out
 }

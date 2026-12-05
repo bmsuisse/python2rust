@@ -46,7 +46,10 @@ pub fn check(text: String, prefix: String) -> bool {
 }
 
 pub fn where_(text: String) -> i64 {
-    rt::str_find(text.as_str(), "ab") + (text.matches("a").count() as i64)
+    rt::add(
+        rt::str_find(text.as_str(), "ab"),
+        text.matches("a").count() as i64,
+    )
 }
 
 pub fn unprefix(text: String) -> String {

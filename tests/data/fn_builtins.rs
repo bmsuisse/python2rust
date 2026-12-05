@@ -2,6 +2,7 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::{IndexMap, IndexSet};
+use python2rust_rt as rt;
 
 pub fn conv(s: String, n: i64, x: f64) -> f64 {
     s.trim()
@@ -26,26 +27,30 @@ pub fn lists(s: String) -> i64 {
         .map(|c| c.to_string())
         .zip(s.chars().map(|c| c.to_string()))
         .collect::<IndexMap<String, String>>();
-    (xs.len() as i64)
-        + (ys.len() as i64)
-        + (zs.len() as i64)
-        + (d.len() as i64)
-        + ("a"
-            .chars()
+    rt::add(
+        rt::add(
+            rt::add(rt::add(xs.len() as i64, ys.len() as i64), zs.len() as i64),
+            d.len() as i64,
+        ),
+        "a".chars()
             .next()
-            .expect("TypeError: ord() expected a character") as i64)
+            .expect("TypeError: ord() expected a character") as i64,
+    )
 }
 
 pub fn show(n: i64) -> String {
     println!("{} {}", n, "items");
-    char::from_u32((n + 65) as u32)
+    char::from_u32(rt::add(n, 65) as u32)
         .expect("ValueError: chr() arg not in range")
         .to_string()
 }
 
 pub fn lens(items: Vec<String>) -> i64 {
-    ("abc".chars().count() as i64)
-        + (items.len() as i64)
-        + (IndexMap::from([("a".to_string(), 1)]).len() as i64)
-        + ((0..3).count() as i64)
+    rt::add(
+        rt::add(
+            rt::add("abc".chars().count() as i64, items.len() as i64),
+            IndexMap::from([("a".to_string(), 1)]).len() as i64,
+        ),
+        (0..3).count() as i64,
+    )
 }

@@ -5,7 +5,7 @@ use indexmap::{IndexMap, IndexSet};
 use python2rust_rt as rt;
 
 pub fn squares(n: i64) -> Vec<i64> {
-    (0..n).map(|i| i * i).collect::<Vec<i64>>()
+    (0..n).map(|i| rt::mul(i, i)).collect::<Vec<i64>>()
 }
 
 pub fn odd_squares(xs: Vec<i64>) -> Vec<i64> {
@@ -13,7 +13,7 @@ pub fn odd_squares(xs: Vec<i64>) -> Vec<i64> {
         .cloned()
         .filter_map(|x| {
             if rt::floormod(x, 2) == 1 && x > 0 {
-                Some(x * x)
+                Some(rt::mul(x, x))
             } else {
                 None
             }
@@ -70,14 +70,26 @@ pub fn anyneg(xs: Vec<i64>) -> bool {
 }
 
 pub fn total(xs: Vec<i64>) -> i64 {
-    xs.iter().cloned().map(|x| x * 2).sum::<i64>()
-        + xs.iter().cloned().sum::<i64>()
-        + rt::max(xs.iter().cloned())
-        + rt::min(xs.iter().cloned())
+    rt::add(
+        rt::add(
+            rt::add(
+                rt::sum(xs.iter().cloned().map(|x| rt::mul(x, 2))),
+                rt::sum(xs.iter().cloned()),
+            ),
+            rt::max(xs.iter().cloned()),
+        ),
+        rt::min(xs.iter().cloned()),
+    )
 }
 
 pub fn biggest(xs: Vec<i64>) -> i64 {
-    rt::max_opt(xs.iter().cloned()).unwrap_or(0) + rt::max([1, 2]) + rt::min([3, 4, 5])
+    rt::add(
+        rt::add(
+            rt::max_opt(xs.iter().cloned()).unwrap_or(0),
+            rt::max([1, 2]),
+        ),
+        rt::min([3, 4, 5]),
+    )
 }
 
 pub fn totals(xs: Vec<f64>) -> f64 {

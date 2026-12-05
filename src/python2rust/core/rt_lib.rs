@@ -4,11 +4,65 @@
 
 use std::cmp::Ordering;
 
+const OVERFLOW: &str = "OverflowError: integer result does not fit in i64";
+
+/// Checked integer arithmetic: Python ints are unbounded, so overflow is reported, never wrapped.
+/// These are `const fn`, so constants such as `24 * 60 * 60` are checked at compile time.
+pub const fn add(a: i64, b: i64) -> i64 {
+    match a.checked_add(b) {
+        Some(v) => v,
+        None => panic!("OverflowError: integer result does not fit in i64"),
+    }
+}
+
+pub const fn sub(a: i64, b: i64) -> i64 {
+    match a.checked_sub(b) {
+        Some(v) => v,
+        None => panic!("OverflowError: integer result does not fit in i64"),
+    }
+}
+
+pub const fn mul(a: i64, b: i64) -> i64 {
+    match a.checked_mul(b) {
+        Some(v) => v,
+        None => panic!("OverflowError: integer result does not fit in i64"),
+    }
+}
+
+pub const fn neg(a: i64) -> i64 {
+    match a.checked_neg() {
+        Some(v) => v,
+        None => panic!("OverflowError: integer result does not fit in i64"),
+    }
+}
+
+pub const fn abs(a: i64) -> i64 {
+    match a.checked_abs() {
+        Some(v) => v,
+        None => panic!("OverflowError: integer result does not fit in i64"),
+    }
+}
+
+/// `a ** b` for a non-negative exponent.
+pub const fn pow(a: i64, b: i64) -> i64 {
+    if b < 0 || b > u32::MAX as i64 {
+        panic!("OverflowError: exponent out of range");
+    }
+    match a.checked_pow(b as u32) {
+        Some(v) => v,
+        None => panic!("OverflowError: integer result does not fit in i64"),
+    }
+}
+
+pub fn sum<I: IntoIterator<Item = i64>>(it: I) -> i64 {
+    it.into_iter().fold(0, add)
+}
+
 pub fn floordiv(a: i64, b: i64) -> i64 {
     if b == 0 {
         panic!("ZeroDivisionError: integer division or modulo by zero");
     }
-    let (q, r) = (a / b, a % b);
+    let (q, r) = (a.checked_div(b).expect(OVERFLOW), a % b);
     if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
 }
 
@@ -16,7 +70,7 @@ pub fn floormod(a: i64, b: i64) -> i64 {
     if b == 0 {
         panic!("ZeroDivisionError: integer division or modulo by zero");
     }
-    let r = a % b;
+    let r = a.checked_rem(b).unwrap_or(0);
     if r != 0 && ((r < 0) != (b < 0)) { r + b } else { r }
 }
 
@@ -32,6 +86,15 @@ pub fn floormod_f(a: f64, b: f64) -> f64 {
 /// Python round(): banker's rounding to an int.
 pub fn round(x: f64) -> i64 {
     x.round_ties_even() as i64
+}
+
+/// `range(start, stop, step)` for a step only known at run time.
+pub fn range(start: i64, stop: i64, step: i64) -> impl Iterator<Item = i64> {
+    if step == 0 {
+        panic!("ValueError: range() arg 3 must not be zero");
+    }
+    std::iter::successors(Some(start), move |&x| x.checked_add(step))
+        .take_while(move |&x| if step > 0 { x < stop } else { x > stop })
 }
 
 /// Resolve a possibly negative Python index; panics like IndexError when out of range.
@@ -188,8 +251,27 @@ mod tests {
     }
 
     #[test]
+    fn checked_arithmetic_detects_overflow() {
+        assert_eq!((add(2, 3), sub(2, 3), mul(4, 5), neg(7), abs(-7), pow(2, 10), sum([1, 2, 3])), (5, -1, 20, -7, 7, 1024, 6));
+        assert!(std::panic::catch_unwind(|| add(i64::MAX, 1)).is_err());
+        assert!(std::panic::catch_unwind(|| mul(i64::MAX, 2)).is_err());
+        assert!(std::panic::catch_unwind(|| pow(2, 64)).is_err());
+        assert!(std::panic::catch_unwind(|| pow(2, -1)).is_err());
+        assert!(std::panic::catch_unwind(|| floordiv(i64::MIN, -1)).is_err());
+        assert_eq!(floormod(i64::MIN, -1), 0);
+    }
+
+    #[test]
     fn round_is_bankers() {
         assert_eq!((round(0.5), round(1.5), round(2.5), round(-0.5)), (0, 2, 2, 0));
+    }
+
+    #[test]
+    fn range_with_a_runtime_step() {
+        assert_eq!(range(0, 10, 3).collect::<Vec<_>>(), vec![0, 3, 6, 9]);
+        assert_eq!(range(10, 0, -4).collect::<Vec<_>>(), vec![10, 6, 2]);
+        assert_eq!(range(3, 3, 1).count(), 0);
+        assert!(std::panic::catch_unwind(|| range(0, 1, 0).count()).is_err());
     }
 
     #[test]

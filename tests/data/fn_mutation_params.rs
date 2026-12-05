@@ -2,6 +2,7 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 
 pub fn fill(out: &mut Vec<i64>, n: i64) {
     for i in 0..n {
@@ -17,7 +18,10 @@ pub fn use_() -> Vec<i64> {
 }
 
 pub fn bump(d: &mut IndexMap<String, i64>) {
-    d.insert("n".to_string(), d.get("n").cloned().unwrap_or(0) + 1);
+    d.insert(
+        "n".to_string(),
+        rt::add(d.get("n").cloned().unwrap_or(0), 1),
+    );
 }
 
 pub fn forward(xs: &mut Vec<i64>) -> i64 {
@@ -27,6 +31,6 @@ pub fn forward(xs: &mut Vec<i64>) -> i64 {
 
 pub fn reassign(mut s: String, mut n: i64) -> String {
     s = s.trim().to_string();
-    n -= 1;
+    n = rt::sub(n, 1);
     format!("{}{}", s, n.to_string())
 }

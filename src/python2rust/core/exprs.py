@@ -105,6 +105,11 @@ class ExprLowerer(Lowerer):
         if isinstance(node.op, ast.USub) and ty in (INT, FLOAT):
             if isinstance(e, ir.Lit):
                 return ir.lit(e.kind, -e.value, ty)  # type: ignore[operator]
+            if ty == INT and self.ctx.cfg.int_overflow != "native":
+                self.drift("PY2RS041", node, "i64 negation")
+                if self.ctx.cfg.int_overflow == "wrapping":
+                    return ir.method(e, "wrapping_neg", ty=INT)
+                return ir.rt("neg", e, ty=INT)
             return ir.Un(op="-", operand=e, ty=ty)
         if isinstance(node.op, ast.UAdd) and ty in (INT, FLOAT):
             return e
@@ -129,7 +134,7 @@ class ExprLowerer(Lowerer):
             if ty not in (INT, FLOAT) and not ty.unknown:
                 raise Unsupported("PY2RS038", f"operator on {peel(a.ty).rust()} and {peel(b.ty).rust()}", node)
             if ty == INT:
-                self.drift("PY2RS041", node, "i64 arithmetic")
+                return self.int_op(ARITH[op], a, b, node)
             return bin_(ARITH[op], a, b, ty)
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS036", "arithmetic on operands of unknown type", node)
@@ -144,6 +149,17 @@ class ExprLowerer(Lowerer):
             return bin_(BITS[op], a, b, INT)
         raise Unsupported("PY2RS038", f"operator {op.__name__}", node)
 
+    def int_op(self, sym: str, a: ir.RExpr, b: ir.RExpr, node: ast.AST) -> ir.RExpr:
+        """`a <sym> b` on i64 according to the overflow policy (checked panics, wrapping wraps)."""
+        self.drift("PY2RS041", node, "i64 arithmetic")
+        name = {"+": "add", "-": "sub", "*": "mul"}[sym]
+        mode = self.ctx.cfg.int_overflow
+        if mode == "native":
+            return bin_(sym, a, b, INT)
+        if mode == "wrapping":
+            return ir.method(a, f"wrapping_{name}", b, ty=INT)
+        return ir.rt(name, a, b, ty=INT)
+
     def _floor_op(self, op: type, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.RExpr:
         floor = op is ast.FloorDiv
         if ty == FLOAT:
@@ -156,11 +172,13 @@ class ExprLowerer(Lowerer):
         if ty == FLOAT:
             return ir.method(a, "powf", b, ty=FLOAT)
         self.drift("PY2RS041", node, "i64 power")
-        if isinstance(b, ir.Lit) and b.kind == "int" and b.value >= 0:  # type: ignore[operator]
-            return ir.method(a, "pow", b, ty=INT)
-        if nonneg(b):
-            return ir.method(a, "pow", ir.Cast(operand=b, ty=U32), ty=INT)
-        raise Unsupported("PY2RS038", "integer ** with a possibly negative exponent", node)
+        if not (isinstance(b, ir.Lit) and b.kind == "int" and b.value >= 0) and not nonneg(b):  # type: ignore[operator]
+            raise Unsupported("PY2RS038", "integer ** with a possibly negative exponent", node)
+        mode = self.ctx.cfg.int_overflow
+        if mode == "checked":
+            return ir.rt("pow", a, b, ty=INT)
+        exp = b if isinstance(b, ir.Lit) else ir.Cast(operand=b, ty=U32)
+        return ir.method(a, "wrapping_pow" if mode == "wrapping" else "pow", exp, ty=INT)
 
     def _seq_op(self, node: ast.BinOp, op: type, a: ir.RExpr, b: ir.RExpr) -> ir.RExpr | None:
         ta, tb = peel(a.ty), peel(b.ty)

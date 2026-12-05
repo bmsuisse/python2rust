@@ -218,7 +218,7 @@ class StmtLowerer(CallLowerer):
         names = [x for x in target.elts if isinstance(x, ast.Name)]
         if len(names) == len(target.elts) and all(not self.lookup(n.id) and n.id not in self.hoist for n in names):
             pats = [ir.PVar(self.declare(n.id, t).rust, n.id in self.mutated) for n, t in zip(names, ty.args)]
-            return [ir.Let(ir.PTuple(list(pats)), None, e)]
+            return [ir.Let(ir.PTuple(list(pats)), ty if ty.known else None, e)]
         temps = [self._tmp_name() for _ in target.elts]
         out: list[ir.RStmt] = [ir.Let(ir.PTuple([ir.PVar(t) for t in temps]), None, e)]
         for x, tmp, t in zip(target.elts, temps, ty.args):
@@ -241,7 +241,10 @@ class StmtLowerer(CallLowerer):
             base = self.expr(tgt.value)
             if peel(base.ty).name == MAP and op in ARITH_SYM and arg(base.ty, 1) in (INT, FLOAT):
                 got = expect(ir.method(base, "get_mut", self.ref_of(self.expr(tgt.slice))), "KeyError", arg(base.ty, 1))
-                return [ir.Assign(ir.Deref(operand=got, ty=arg(base.ty, 1)), self.coerce(rhs, arg(base.ty, 1)), f"{ARITH_SYM[op]}=")]
+                slot, value = ir.Deref(operand=got, ty=arg(base.ty, 1)), self.coerce(rhs, arg(base.ty, 1))
+                if arg(base.ty, 1) == INT and self.ctx.cfg.int_overflow != "native":
+                    return [ir.Assign(slot, self.int_op(ARITH_SYM[op], ir.dup(slot), value, s))]
+                return [ir.Assign(slot, value, f"{ARITH_SYM[op]}=")]
         pre, cur = self._place(self.expr(tgt))
         tc, tr = peel(cur.ty), peel(rhs.ty)
         if pre:
@@ -254,11 +257,16 @@ class StmtLowerer(CallLowerer):
         if tc.name == "Vec" and op is ast.Add:
             return [ir.ExprS(ir.method(cur, "extend", self.as_iter(rhs, s)))]
         if op in ARITH_SYM and tc in (INT, FLOAT) and tr in (INT, FLOAT) and (tc == tr or tc == FLOAT):
+            if tc == INT and self.ctx.cfg.int_overflow != "native":
+                return [ir.Assign(cur, self.int_op(ARITH_SYM[op], ir.dup(cur), rhs, s))]
             if tc == INT:
-                self.ctx.col.drift("PY2RS041", s, "i64 arithmetic")
+                self.drift_i64(s)
             return [ir.Assign(cur, self.coerce(rhs, tc), f"{ARITH_SYM[op]}=")]
         combined = ast.copy_location(ast.BinOp(left=tgt, op=s.op, right=s.value), s)
         return self.assign_to(tgt, self.expr(combined))
+
+    def drift_i64(self, s: ast.AST) -> None:
+        self.ctx.col.drift("PY2RS041", s, "i64 arithmetic")
 
     # -- control flow ---------------------------------------------------------------------
     def _hoist(self, test: ast.expr, allowed: bool, s: ast.stmt) -> tuple[list[tuple[str, ast.expr]], ast.expr]:

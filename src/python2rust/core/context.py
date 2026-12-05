@@ -16,7 +16,7 @@ from .rtypes import BOOL, FLOAT, INT, STR, UNKNOWN, RType
 CONSUMED_MODULES = frozenset(
     {
         "__future__", "typing", "typing_extensions", "dataclasses", "enum", "pydantic",
-        "collections.abc", "abc", "types",
+        "collections.abc", "abc", "types", "annotated_types",
     }
 )  # fmt: skip
 
@@ -83,6 +83,8 @@ class Ctx:
     imports: dict[str, str] = field(default_factory=dict)  # local name -> dotted original
     opaque: set[str] = field(default_factory=set)  # names imported through import_map
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
+    schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
+    alias_meta: dict[str, list[ast.expr]] = field(default_factory=dict)  # Annotated[...] metadata of aliases
     _comments: list[tuple[int, str]] = field(default_factory=list)
 
     def load_comments(self) -> None:
@@ -103,6 +105,13 @@ class Ctx:
         taken = [f"// {text}".rstrip() for line, text in self._comments if after < line < before]
         self._comments = [c for c in self._comments if not after < c[0] < before]
         return taken
+
+    def derives(self, *base: str, schema: bool = True) -> list[str]:
+        """Derive list for a generated type; adds ToSchema when schema generation is on."""
+        out = list(base)
+        if schema and self.cfg.schema_enabled:
+            out.append("ToSchema")
+        return out
 
     def model_by_rust(self, rust: str) -> ModelInfo | None:
         return next((m for m in self.models.values() if m.rust == rust), None)
