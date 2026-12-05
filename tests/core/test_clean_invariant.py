@@ -315,9 +315,7 @@ def independent(n: int) -> int:
 
 def test_surrogate_string_is_an_explicit_translation_error() -> None:
     result = translate_source('x = "\\ud800"\nprint(len(x))\n', "text.py")
-    assert [(d.code, d.severity, d.line) for d in result.diagnostics] == [
-        ("PY2RS062", "error", 1)
-    ]
+    assert [(d.code, d.severity, d.line) for d in result.diagnostics] == [("PY2RS062", "error", 1)]
     result.rust.encode("utf-8")
 
 

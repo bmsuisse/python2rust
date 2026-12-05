@@ -517,11 +517,20 @@ pub fn try_float(s: &str) -> Result<f64, PyError> {
 
 /// `xs[i]` with IndexError as an error value.
 pub fn try_idx(i: i64, len: usize) -> Result<usize, PyError> {
+    try_idx_in(i, len, "list index out of range")
+}
+
+fn try_idx_in(i: i64, len: usize, message: &'static str) -> Result<usize, PyError> {
     let j = if i < 0 { i + len as i64 } else { i };
     if j < 0 || j >= len as i64 {
-        return Err(PyError::new(&kinds::INDEX_ERROR, "list index out of range"));
+        return Err(PyError::new(&kinds::INDEX_ERROR, message));
     }
     Ok(j as usize)
+}
+
+pub fn try_str_item(s: &str, i: i64) -> Result<String, PyError> {
+    let chars: Vec<char> = s.chars().collect();
+    Ok(chars[try_idx_in(i, chars.len(), "string index out of range")?].to_string())
 }
 
 pub fn try_floordiv(a: i64, b: i64) -> Result<i64, PyError> {
