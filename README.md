@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/assets/logo.svg" alt="python2rust logo" width="128" height="128">
+
 # python2rust
 
 **Typed Python in, Rust out, built for AI agents.**

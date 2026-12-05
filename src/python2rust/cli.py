@@ -365,6 +365,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--level", choices=LEVELS, default="check", help="highest rung to run (default: check)"
     )
+    p.add_argument(
+        "--run-py2many",
+        action="store_true",
+        help="REQUIRED for --baseline py2many: py2many executes code derived from the corpus "
+        "(it evals input-derived text), so use it only on corpora you trust",
+    )
+    p.add_argument(
+        "--py2many-cmd",
+        metavar="CMD",
+        help="command for py2many (default: `py2many` on PATH; never fetched implicitly)",
+    )
     p.add_argument("--config", metavar="TOML", help="config file")
     _cargo_opts(p)
 
@@ -673,6 +684,8 @@ def cmd_eval(args: argparse.Namespace) -> Outcome:
         level=args.level,
         config_path=args.config,
         baseline=args.baseline,
+        run_py2many_baseline=args.run_py2many,
+        py2many_cmd=args.py2many_cmd,
         **_cargo_kwargs(args),
     )
     m = doc["metrics"]

@@ -8,7 +8,13 @@ from pathlib import Path
 from conftest import ROOT
 
 # Built from fragments so this public file does not itself name the private products it guards against.
-_PRIVATE = ("one" + "hub", "one" + r"\s*" + "hub", "bms" + "uisse", r"\b" + "BM" + "S" + r"\b", "domi" + "nik")
+_PRIVATE = (
+    "one" + "hub",
+    "one" + r"\s*" + "hub",
+    "bms" + "uisse",
+    r"\b" + "BM" + "S" + r"\b",
+    "domi" + "nik",
+)
 FORBIDDEN = re.compile("|".join(_PRIVATE), re.IGNORECASE)
 OWNED = ("src/python2rust/core", "rt/src", "rt/Cargo.toml", "tests/core", "tests/data")
 

@@ -82,3 +82,13 @@ def test_utoipa_derive_compiles_with_the_default_table(tmp_path, monkeypatch):
     if res["dependencies"] != "default":
         pytest.skip(f"default crates could not be resolved here: {res['notes']}")
     assert res["status"] == "ok", res
+
+
+def test_target_dir_is_per_dependency_table_with_an_env_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.delenv(check.TARGET_DIR_ENV, raising=False)
+    a = check._cache_dir({"serde": "1"})
+    b = check._cache_dir({"serde": "2"})
+    assert a != b and a == check._cache_dir({"serde": "1"}) and a.is_relative_to(tmp_path)
+    monkeypatch.setenv(check.TARGET_DIR_ENV, str(tmp_path / "mine"))
+    assert check._cache_dir({"serde": "1"}) == tmp_path / "mine"

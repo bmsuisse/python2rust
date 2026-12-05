@@ -31,8 +31,10 @@ source ──ast.parse (3.14 grammar)──▶ symbol table (whole corpus) ─�
 
 ## The core contract
 
-The surfaces depend only on this (all imported lazily, so the CLI starts fast and a missing core is a
-clear error, not an import crash):
+The surfaces depend only on this (all imported lazily, so the CLI starts fast). A missing
+`python2rust.core` is a hard error (exit 3, JSON error kind `missing_core`): there is no silent
+fallback to a placeholder. Tests that need a stand-in install `tests/_stub_core.py`
+with `set_core()`; nothing of it is in the package.
 
 ```python
 # python2rust.core
@@ -40,19 +42,48 @@ Diagnostic(code, severity, message, file, line, col, construct, hint)         # 
 Todo(id, code, file, line, python_snippet, rust_context, rust_line, kind, needs_review, review_reason)
 TranslateResult(rust, diagnostics, todos, stats, source_map, schemas, drift)
 translate_source(source, path="<string>", config=None) -> TranslateResult
-load_config(path) -> Config                        # Config.format is the one rustfmt switch (--no-fmt)
+load_config(path | None) -> Config                 # a dataclass; None gives the defaults; Config.format is the rustfmt switch
 DIAGNOSTIC_CODES: dict[str, str]                   # PY2RS<NNN> -> one-line explanation
 CONSTRUCTS: list[Construct]                        # {id, name, status, phase, codes}; `constructs` prints it
 ```
 
-`stats` always has functions_total/_clean, models_total/_clean and todo_count, plus `todo.<code>`
-and `drift.<code>` counters. `drift` is the drift ledger: info diagnostics PY2RS041..PY2RS049 for
-places where the Rust compiles but may behave differently from the Python; every report shows it
-(`drift` per file, `summary.drift_count` and `summary.drift_by_code`, a table in `coverage`).
-Every TODO is a real `todo!("python2rust <ID> PY2RS0xx: ...")`, `Todo.rust_line` is the line of
-that `todo!(` token, and `apply` locates it by the whole id. The CLI's JSON schemas are checked
-against these dataclasses by `tests/test_core_contract.py`, so a field added to the core cannot
-silently go unreported. There is no stand-in core in the package: a missing core is exit 3.
+Agreements that the surfaces rely on:
+
+- **Todo ids** are stable content hashes, and every `todo!()` the core emits carries its id in its
+  message (`todo!("python2rust <ID> PY2RSnnn: ...")`); item-level TODOs are real `todo!()`
+  expressions. `apply` anchors on that id inside comment- and string-free code and treats
+  `Todo.rust_line` only as a hint. Nothing found is an error, never a splice into a comment.
+- **`source_map`** is a list of `{rust_line, py_file, py_line, py_end_line, item}` sorted by
+  `rust_line`; a Rust line belongs to the entry with the largest `rust_line` not above it. Errors,
+  `verify` verdicts and the repair loop map rustc spans to Python lines through it, exactly. A module
+  without a source map falls back to a heuristic, labelled `approximate`.
+- **Config** has the boolean fields `format` (run rustfmt) and `vendor_runtime` (emit the runtime
+  helpers instead of depending on the `python2rust-rt` crate). `--no-fmt` and `--vendor-runtime`
+  set them with `dataclasses.replace` on the object `load_config` returned; a core whose Config lacks
+  a field the user asked for is an error, never a silently ignored flag. There is one formatting
+  contract and no signature probing.
+- **Semantic drift**: places where the translation is faithful but Rust can behave differently
+  (overflow, ordering, repr, floor division, Unicode slicing) are `info` diagnostics with stable
+  codes (PY2RS041..PY2RS049, the core's drift ledger `TranslateResult.drift` and `drift.<code>` stats). Reports show them: `drift` per file, `summary.drift_count` and `summary.drift_by_code`, a table in `coverage`.
+- **Runtime crate**: the single source is `core/rt_lib.rs` (package data). `check` writes it as a
+  crate under the cache dir (once per content hash) and adds it to the scratch crate's dependency
+  table; `PYTHON2RUST_RT_PATH` overrides. The repo's `rt/` includes the same file by path.
+- **Schemas follow the core**: `tests/test_core_contract.py` fails when `Diagnostic`, `Todo`,
+  `TranslateResult`, the source map, `DriftEntry` or `Construct` change without `schemas.py`.
+- `[patch_gate]` and `[equivalence]` tables of the project TOML are owned by the CLI; the core's
+  `load_config` ignores unknown tables.
+
+## Verification, fixes and the loop
+
+`verify` runs a ladder per function (parse, fmt, check, clippy, test, equiv); `functions_check_clean`
+(Rust output, no `todo!()`, passes `cargo check`) is the headline and is never claimed when `check`
+could not run. Fixes are never made in generated files: `apply` stores a replacement for one TODO under
+`.python2rust/patches/`, behind the anti-cheat gate (tokenised, so spacing and path-call forms do not
+hide a `todo!`, `unwrap`, `loop {}` ...) and the ladder; `translate` re-applies stored patches whose
+TODO id still exists. `port` automates the whole cycle: `loop.py` is a pure engine with injectable
+fixers (stored fix, compiler-suggested edits, a small model, a strong model), `port.py` is the
+impure half (crate on disk, one `cargo check` per round, grouping by function). Nothing is sent to a
+model unless `--agent` is chosen.
 
 ## The agent surfaces
 

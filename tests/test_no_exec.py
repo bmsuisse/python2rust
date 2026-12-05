@@ -12,7 +12,6 @@ import ast
 import json
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import CodeType
@@ -30,7 +29,6 @@ from tests.conftest import Run, run_cli
 LEAK = "LEAK-7f3a"
 MISSING_MODULE = "module_that_does_not_exist_xyz"
 ALLOWED_CODES = {EXIT_OK, EXIT_FINDINGS, EXIT_COMPILE}  # 0 / 1 / 4; never 3, never sys.exit(7)
-DEADLINE_S = 60.0
 
 # `@DIR@` is replaced by the marker directory. Each side effect writes its own marker file.
 HOSTILE = """\
@@ -175,9 +173,9 @@ def test_command_never_executes_the_input(argv, is_json, env, tmp_path):
     py, _ = env
     argv = [a.format(py=py, dir=tmp_path, tmp=tmp_path / "scratch") for a in argv]
     stdin = py.read_text(encoding="utf-8") if "-" in argv else None
-    started = time.monotonic()
-    r = run_cli(*argv, input=stdin)
-    assert time.monotonic() - started < DEADLINE_S
+    r = run_cli(
+        *argv, input=stdin
+    )  # run_cli has its own subprocess timeout; no wall-clock assertion
     assert_inert(tmp_path, r)
     if is_json:
         doc = r.json  # exactly ONE JSON document on stdout

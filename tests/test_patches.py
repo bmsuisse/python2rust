@@ -351,7 +351,7 @@ def test_apply_without_cargo_is_unverified_not_accepted(proj, tmp_path):
     tid = todo_id(py, project)
     empty = tmp_path / "nopath"
     empty.mkdir()
-    env = {"PATH": str(empty), "HOME": str(tmp_path), "PYTHON2RUST_ALLOW_STUB": "1"}
+    env = {"PATH": str(empty), "HOME": str(tmp_path)}
     p = subprocess.run(
         [sys.executable, "-m", "python2rust", "apply", tid, "--patch", "-", "--source", str(py),
          "--project", str(project), "--json"],

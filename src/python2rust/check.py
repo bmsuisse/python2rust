@@ -364,9 +364,25 @@ def clippy_version() -> str | None:
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def _cache_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "python2rust" / "check-target"
+TARGET_DIR_ENV = "PYTHON2RUST_TARGET_DIR"
+
+
+def _cache_root() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "python2rust"
+
+
+def _cache_dir(deps: dict[str, Any] | None = None) -> Path:
+    """The cargo target dir: PYTHON2RUST_TARGET_DIR, else one per dependency table.
+
+    Keeping tables apart avoids rebuilding everything when the dependency set changes and avoids
+    two different tables fighting over one build directory lock; the same table reuses its build.
+    """
+    if override := os.environ.get(TARGET_DIR_ENV):
+        return Path(override)
+    key = hashlib.sha256(json.dumps(deps or {}, sort_keys=True, default=str).encode()).hexdigest()[
+        :12
+    ]
+    return _cache_root() / "check-target" / key
 
 
 @dataclass
@@ -420,7 +436,7 @@ def _bundled_runtime_crate() -> Path | None:
     """
     try:
         lib = resources.files("python2rust.core").joinpath("rt_lib.rs").read_text(encoding="utf-8")
-        crate = _cache_dir().parent / f"rt-{hashlib.sha256(lib.encode()).hexdigest()[:12]}"
+        crate = _cache_root() / f"rt-{hashlib.sha256(lib.encode()).hexdigest()[:12]}"
         for rel, text in (("Cargo.toml", _RT_MANIFEST), ("src/lib.rs", lib)):
             dest = crate / rel
             if not dest.is_file() or dest.read_text(encoding="utf-8") != text:
@@ -590,7 +606,7 @@ def _cargo_once(
     try:
         crate = tmp / "crate"
         run.names = write_scratch_crate(crate, modules, deps)
-        tdir = Path(target_dir) if target_dir else _cache_dir()
+        tdir = Path(target_dir) if target_dir else _cache_dir(deps)
         tdir.mkdir(parents=True, exist_ok=True)
         cmd = [cargo, sub, "--message-format=json", "--color=never", "--target-dir", str(tdir)]
         cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (["--offline"] if offline else [])

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,10 +18,15 @@ import pytest
 
 # Every CLI run happens in this scratch directory, so a default --project never pollutes the repo.
 SCRATCH_CWD = tempfile.mkdtemp(prefix="python2rust-tests-")
-# One cache dir for the whole session: the default cargo target dir and the materialised
-# python2rust-rt crate live in it, so dependencies compile once and ~/.cache is never touched.
+atexit.register(shutil.rmtree, SCRATCH_CWD, ignore_errors=True)
+# One cache dir for the whole session: the materialised python2rust-rt crate lives in it and one
+# cargo target dir is shared by every cargo-running test, so dependencies compile once and
+# ~/.cache is never touched.
 CACHE_HOME = tempfile.mkdtemp(prefix="python2rust-tests-cache-")
+atexit.register(shutil.rmtree, CACHE_HOME, ignore_errors=True)
 os.environ["XDG_CACHE_HOME"] = CACHE_HOME
+SHARED_TARGET = str(Path(CACHE_HOME) / "target")
+os.environ["PYTHON2RUST_TARGET_DIR"] = SHARED_TARGET
 
 CLEAN = "X: int = 1\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n"
 # getattr with a computed name has no static Rust form: always a TODO, in any core version.
@@ -53,8 +60,8 @@ def run_cli(*args: str, input: str | None = None, env: dict[str, str] | None = N
 
 @pytest.fixture(scope="session")
 def target_dir() -> str:
-    """The cargo target dir the CLI itself uses by default, shared by every cargo-running test."""
-    return str(Path(CACHE_HOME) / "python2rust" / "check-target")
+    """The cargo target dir shared by every cargo-running test (also the CLI's, via the env)."""
+    return SHARED_TARGET
 
 
 @pytest.fixture
