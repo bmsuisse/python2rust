@@ -24,7 +24,10 @@ COMPILE_OFF = (
 )
 
 INSTRUCTIONS = (
-    "python2rust translates typed Python to Rust. Loop: translate_source -> read `todos` "
+    "python2rust translates typed Python to Rust. To port a project start with init_questions: ask "
+    "the human ALL questions in one message (never answer an ask_human question yourself), then "
+    "init_apply, plan, and loop next_unit -> port -> mark_done; call status whenever unsure. "
+    "Per unit the loop is: translate_source -> read `todos` "
     "(each has an `instruction`) -> write the Rust for each todo!() and submit it with apply_patch "
     "(never edit generated files) -> check_rust -> repeat. "
     "Anything with needs_review=true must be reviewed by a human or a stronger model. "
@@ -234,6 +237,9 @@ def build_server(
 
         return await _run(work)
 
+    from python2rust import mcp_workflow
+
+    mcp_workflow.register(server, base, _run, allow_compile, _guard)  # init, plan, next, done, status
     return server
 
 

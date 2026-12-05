@@ -22,6 +22,13 @@ TOOLS = {
     "check_rust",
     "coverage",
     "apply_patch",
+    # the agent-first workflow (tests/test_workflow.py)
+    "init_questions",
+    "init_apply",
+    "plan",
+    "next_unit",
+    "mark_done",
+    "status",
 }
 
 
