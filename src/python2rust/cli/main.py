@@ -235,8 +235,8 @@ def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
 
 RUN_PYTHON_WARNING = (
     "python2rust: WARNING: --run-python EXECUTES the Python module (top-level code included) in a "
-    "child process with a timeout, memory limit, scrubbed environment and no network. Only use it "
-    "on code you trust."
+    "child process with best-effort time, memory, and network limits. It is not an OS sandbox. "
+    "Only use it on code you trust."
 )
 
 
