@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run ty check
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run pytest
+
+  rust-smoke:
+    # Real rustfmt + cargo: the cargo-dependent tests run here, plus an end-to-end CLI smoke.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run python2rust doctor --json
+      - run: uv run pytest tests/test_check.py tests/test_cli_contract.py
+      - name: translate, format-parse and compile a tiny synthetic module
+        run: |
+          printf 'LIMIT: int = 10\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n' > smoke.py
+          uv run python2rust translate smoke.py --quiet > smoke.rs
+          rustfmt --edition 2024 --emit stdout < smoke.rs > /dev/null
+          uv run python2rust check smoke.py --json --quiet
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.14"
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: the wheel installs and runs, and bundles the skill
+        run: |
+          uv venv --python 3.14 /tmp/wheel-venv
+          uv pip install --python /tmp/wheel-venv/bin/python dist/*.whl
+          /tmp/wheel-venv/bin/python2rust --version
+          /tmp/wheel-venv/bin/py2rust skill | head -n 3
+          unzip -l dist/*.whl | grep -q 'python2rust/skill/SKILL.md'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
