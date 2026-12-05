@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -11,6 +12,9 @@ from typing import Any
 
 import jsonschema
 import pytest
+
+# Tests run against the bundled stub when python2rust.core is absent; the real core always wins.
+os.environ["PYTHON2RUST_ALLOW_STUB"] = "1"
 
 CLEAN = "X: int = 1\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n"
 # getattr with a computed name has no static Rust form: always a TODO, in any core version.

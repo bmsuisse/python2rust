@@ -19,6 +19,27 @@ agent (or a person) closes those tasks, a compile check validates the result, an
 - Which constructs are covered today: `python2rust constructs`. How much of *your* code translates:
   `python2rust coverage src/`. Trust those numbers over this README.
 
+## Built for FastAPI services
+
+python2rust is designed around the shape of a typical **FastAPI + Pydantic** backend, because that is
+the codebase it was built to port (a production service of roughly 100k lines, FastAPI to Axum, with
+hundreds of routes). The mapping rules (routes, `Depends`, request and response models, `HTTPException`,
+routers, uploads, status codes) are derived from that port rather than invented.
+
+What that means today, by version:
+
+| Part of a FastAPI service | 0.1.x | Planned |
+|---|---|---|
+| Pydantic v2 models, dataclasses, enums, `Literal` -> serde structs and enums | translated | schema derives (`utoipa`) |
+| Pure helper and service functions (typed, synchronous) | translated, `check`-verified | |
+| `async def` services, `try`/`except`, `httpx`, database calls | explicit TODOs | 0.2 |
+| Routes (`@router.get`, `Depends`, `response_model`) -> Axum handlers + `utoipa` | explicit TODOs | 0.2, scored against the OpenAPI contract |
+
+Do not expect a FastAPI app to port by running one command. The honest expectation is: models and plain
+logic come out mechanically, and the async and route layer is closed task by task by an agent, guided by the
+rule table. The status above is updated as route support lands, and `python2rust coverage` reports what your
+own code gets.
+
 ## Quickstart
 
 ```bash

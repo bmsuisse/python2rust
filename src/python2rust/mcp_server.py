@@ -13,12 +13,13 @@ from typing import Any
 
 import anyio.to_thread
 
-from python2rust import check, explain, inputs, ops
+from python2rust import apply, check, explain, inputs, ladder, ops
 from python2rust.errors import InternalError, UsageError
 
 INSTRUCTIONS = (
     "python2rust translates typed Python to Rust. Loop: translate_source -> read `todos` "
-    "(each has an `instruction`) -> write the Rust for each todo!() -> check_rust -> repeat. "
+    "(each has an `instruction`) -> write the Rust for each todo!() and submit it with apply_patch "
+    "(never edit generated files) -> check_rust -> repeat. "
     "Anything with needs_review=true must be reviewed by a human or a stronger model. "
     "Never claim success while todos or compile errors remain."
 )
@@ -143,19 +144,58 @@ def build_server(root: str | None = None) -> Any:
         return await _run(work)
 
     @server.tool()
-    async def coverage(paths: list[str], config_path: str | None = None) -> dict[str, Any]:
+    async def coverage(
+        paths: list[str], config_path: str | None = None, level: str = "check"
+    ) -> dict[str, Any]:
         """Measure how much of a Python corpus translates cleanly.
 
         `paths` are files or directories below the server root. Returns the `coverage` JSON:
-        totals (files and functions clean, TODO counts), TODOs by construct and a `markdown` table.
-        Use it to decide what to migrate first or to see whether a change to the config helped.
-        It translates everything but writes nothing.
+        totals, TODOs by construct and a `markdown` table. The headline is
+        `totals.functions_check_clean`: functions with Rust output, no todo!() left, that pass
+        `cargo check` (null when cargo is missing: nothing was compiled, so no claim is made).
+        `level` is the ladder rung to run (parse, fmt, check, clippy, test) or `none` to skip
+        compiling. It translates everything but writes nothing.
         """
 
         def work() -> dict[str, Any]:
             cfg = _guard(base, config_path) if config_path else None
             srcs = inputs.collect([_guard(base, p) for p in paths])
-            return ops.coverage_doc(ops.run_translate(srcs, cfg))[0]
+            entries = ops.run_translate(srcs, cfg)
+            if level != "none" and level not in ladder.LEVELS:
+                raise UsageError(f"level must be none or one of {', '.join(ladder.LEVELS)}")
+            result = None
+            if level != "none":
+                result = ladder.verify_units(ops.modules_for(srcs, entries), level)
+            return ops.coverage_doc(entries, result)[0]
+
+        return await _run(work)
+
+    @server.tool()
+    async def apply_patch(
+        todo_id: str,
+        patch: str,
+        source_path: str,
+        config_path: str | None = None,
+        author: str = "mcp-agent",
+    ) -> dict[str, Any]:
+        """Store your fix for one TODO. This is how a fix is submitted; never edit generated Rust.
+
+        `patch` is only the Rust that replaces the todo!() (an expression, or statements ending in
+        the value); `todo_id` comes from list_todos; `source_path` is the Python file holding the
+        TODO, below the server root. The fix is saved under `.python2rust/patches/` in the server
+        root and re-applied by every later translate. It is rejected (status "rejected") if it
+        contains todo!, unimplemented!, unwrap(, expect(, panic!, #[allow, a Default::default()
+        stand-in or unsafe, and accepted only if the touched function passes `cargo check`
+        ("failed" lists the compile errors, "unverified" means cargo is missing and the fix is NOT
+        accepted). Returns the `apply` JSON; act on `status` and `reason`.
+        """
+
+        def work() -> dict[str, Any]:
+            cfg = _guard(base, config_path) if config_path else None
+            return apply.apply_patch(
+                todo_id, patch, paths=[_guard(base, source_path)], config_path=cfg,
+                project=str(base), author=author,
+            )[0]  # fmt: skip
 
         return await _run(work)
 

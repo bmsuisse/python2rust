@@ -56,7 +56,7 @@ def test_summary_counts():
     s = ops.summarize(entries)
     assert (s["files"], s["files_clean"], s["files_with_todos"]) == (2, 1, 1)
     assert (s["todo_count"], s["needs_review_count"], s["warning_count"]) == (2, 1, 2)
-    assert s["functions_total"] == 4 and s["functions_clean"] == 2
+    assert s["functions_total"] == 4 and s["functions_no_todo"] == 2
 
 
 def test_todos_only_review_filter():
@@ -65,11 +65,13 @@ def test_todos_only_review_filter():
     assert [t["id"] for t in doc["todos"]] == ["T2"] and code == 1
 
 
-def test_coverage_percentages_and_constructs():
+def test_coverage_without_ladder_never_claims_check_clean():
     doc, _ = ops.coverage_doc(ops.run_translate([src("TODO")], None))
-    assert doc["totals"]["functions_clean_pct"] == 33.3
+    t = doc["totals"]
+    assert t["functions_check_clean"] is None and t["functions_check_clean_pct"] is None
+    assert t["functions_no_todo"] == 1 and t["models_no_todo"] == 0
     assert doc["todos_by_construct"] == {"kind-a": 1, "kind-b": 1}
-    assert doc["totals"]["models_clean_pct"] == 100.0
+    assert "n/a (not verified)" in doc["markdown"]
 
 
 def test_write_outputs_mirrors_names(tmp_path):

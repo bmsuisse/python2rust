@@ -193,17 +193,23 @@ def test_coverage_json_and_markdown(cli, schema_check, tmp_path, clean_py, dynam
     doc = r.json
     schema_check("coverage", doc)
     assert doc["totals"]["files"] == 2
-    assert doc["totals"]["functions_total"] >= doc["totals"]["functions_clean"]
+    t = doc["totals"]
+    assert t["functions_total"] >= t["functions_no_todo"]
+    if t["functions_check_clean"] is not None:  # verified (cargo present)
+        assert t["functions_check_clean"] <= t["functions_translated"] <= t["functions_total"]
     assert doc["markdown"].startswith("| metric |")
     md = cli("coverage", str(clean_py), str(dynamic_py))
     assert md.out == doc["markdown"]
 
 
-def test_constructs(cli, schema_check):
+def test_constructs_makes_no_support_claims_of_its_own(cli, schema_check):
     r = cli("constructs", "--json")
-    schema_check("constructs", r.json)
-    assert r.code == 0 and r.json["constructs"]
-    assert "supported" in cli("constructs").out or "planned" in cli("constructs").out
+    doc = r.json
+    schema_check("constructs", doc)
+    assert r.code == 0 and doc["constructs"]
+    if doc["source"] == "fallback":  # the core exports no CONSTRUCTS: nothing may claim "supported"
+        assert {c["status"] for c in doc["constructs"]} == {"unknown"} and doc["note"]
+    assert "unknown" in cli("constructs").out or doc["source"] == "core"
 
 
 def test_schema_lists_and_every_schema_is_valid(cli, schema_check):

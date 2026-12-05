@@ -3,7 +3,7 @@
 Contract (stable, see docs/AGENT_WORKFLOW.md):
   * every command accepts --json: stdout is then exactly one JSON document, nothing else;
     human commentary goes to stderr (silenced by --quiet)
-  * exit codes: 0 ok, 1 translated with TODOs/errors (or compile errors), 2 usage, 3 internal
+  * exit codes: 0 ok, 1 TODOs/errors remain or unverified, 2 usage, 3 internal, 4 does not verify
   * never interactive, output order is stable
 """
 
@@ -29,7 +29,7 @@ from python2rust.errors import (
 )
 
 EPILOG = """\
-exit codes: 0 ok | 1 translated with TODOs/errors (or compile errors) | 2 usage error | 3 internal error
+exit codes: 0 ok | 1 TODOs/errors remain (or unverified) | 2 usage error | 3 internal error (incl. missing core) | 4 does not compile/verify
 every command takes --json (one JSON document on stdout, human text on stderr). `-` reads stdin.
 agent workflow: python2rust skill   |   schemas: python2rust schema
 """
@@ -73,7 +73,7 @@ def _translate_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--config",
         metavar="TOML",
-        help="config file: import_map, library_map, type_map, review_patterns",
+        help="config file: import_map, library_map, type_map, review_patterns, [patch_gate]",
     )
     p.add_argument(
         "--no-fmt", action="store_true", help="skip rustfmt (when the core supports the switch)"
@@ -84,9 +84,31 @@ def _translate_opts(p: argparse.ArgumentParser) -> None:
         metavar="NAME",
         help="name used for - in diagnostics",
     )
+    p.add_argument(
+        "--project",
+        default=".",
+        metavar="DIR",
+        help="project root holding .python2rust/ (default: .)",
+    )
+    p.add_argument("--no-patches", action="store_true", help="do not re-apply stored patches")
+
+
+def _cargo_opts(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--offline", action="store_true", help="pass --offline to cargo")
+    p.add_argument(
+        "--deps-from", metavar="CARGO_TOML", help="copy the dependency table from this Cargo.toml"
+    )
+    p.add_argument(
+        "--target-dir", metavar="DIR", help="cargo target dir (default: a per-user cache)"
+    )
+    p.add_argument(
+        "--timeout", type=float, default=300, metavar="SECONDS", help="cargo timeout (default 300)"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from python2rust.ladder import LEVELS
+
     common = _common()
     parser = _Parser(
         prog="python2rust",
@@ -107,11 +129,16 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     p = add(
-        "translate", cmd_translate, "translate python files to Rust (+ .todo.json and diagnostics)"
+        "translate",
+        cmd_translate,
+        "translate python files to Rust (+ .todo.json, .rs.map, diagnostics)",
     )
     _translate_opts(p)
     p.add_argument(
-        "-o", "--out", metavar="DIR", help="write .rs, .todo.json and .diagnostics.json below DIR"
+        "-o",
+        "--out",
+        metavar="DIR",
+        help="write .rs, .rs.map, .todo.json and .diagnostics.json below DIR",
     )
     p.add_argument(
         "--stdout", action="store_true", help="print the Rust to stdout (single input, no --json)"
@@ -120,43 +147,103 @@ def build_parser() -> argparse.ArgumentParser:
     p = add(
         "check",
         cmd_check,
-        "translate (or take .rs files), compile-check with cargo, report errors by category",
+        "translate (or take .rs files), cargo check, errors by category mapped to Python lines",
     )
     _translate_opts(p)
-    p.add_argument("--offline", action="store_true", help="pass --offline to cargo")
-    p.add_argument(
-        "--deps-from", metavar="CARGO_TOML", help="copy the dependency table from this Cargo.toml"
-    )
-    p.add_argument(
-        "--target-dir", metavar="DIR", help="cargo target dir (default: a per-user cache)"
-    )
-    p.add_argument(
-        "--timeout", type=float, default=300, metavar="SECONDS", help="cargo timeout (default 300)"
-    )
+    _cargo_opts(p)
     p.add_argument("--keep", action="store_true", help="keep the scratch crate and print its path")
 
-    p = add("todos", cmd_todos, "list TODOs as the agent hand-off contract")
+    p = add("verify", cmd_verify, "run the verification ladder; a verdict per function")
+    _translate_opts(p)
+    _cargo_opts(p)
+    p.add_argument(
+        "--level", choices=LEVELS, default="check", help="highest rung to run (default: check)"
+    )
+
+    p = add("todos", cmd_todos, "list open TODOs as the agent hand-off contract")
     _translate_opts(p)
     p.add_argument(
         "-o", "--out", metavar="DIR", help="also write the Rust files so each todo has a rust_file"
     )
-    p.add_argument("--only-review", action="store_true", help="only TODOs flagged needs_review")
+    p.add_argument(
+        "--only-review",
+        action="store_true",
+        help="only TODOs flagged needs_review (patched ones too)",
+    )
+    p.add_argument(
+        "--all", action="store_true", help="include TODOs already fixed by a stored patch"
+    )
     p.add_argument("--jsonl", action="store_true", help="one JSON object per line on stdout")
+
+    p = add(
+        "apply",
+        cmd_apply,
+        "store a fix for one TODO (anti-cheat gate + cargo check); re-applied by translate",
+    )
+    p.add_argument("todo_id", metavar="TODO_ID", help="the id from `todos`")
+    p.add_argument(
+        "--patch", required=True, metavar="FILE", help="Rust replacing the todo!() ; - for stdin"
+    )
+    p.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="python file(s) holding the TODO (default: the translate index)",
+    )
+    p.add_argument(
+        "--config", metavar="TOML", help="config file; [patch_gate] allow = [...] relaxes the gate"
+    )
+    p.add_argument(
+        "--author",
+        default="agent",
+        metavar="TAG",
+        help="who wrote the fix (stored in the metadata)",
+    )
+    p.add_argument(
+        "--project",
+        default=".",
+        metavar="DIR",
+        help="project root holding .python2rust/ (default: .)",
+    )
+    _cargo_opts(p)
 
     p = add("explain", cmd_explain, "explain a diagnostic code: meaning, why, fix, before/after")
     p.add_argument("code", metavar="CODE", help="e.g. PY2RS001")
 
-    p = add("coverage", cmd_coverage, "corpus metrics: functions/models clean, TODOs by construct")
+    p = add("coverage", cmd_coverage, "corpus metrics: functions check-clean, TODOs by construct")
     _translate_opts(p)
+    _cargo_opts(p)
+    p.add_argument(
+        "--level",
+        choices=("none", *LEVELS),
+        default="check",
+        help="ladder rung for check-clean (none: no cargo)",
+    )
 
-    add("constructs", cmd_constructs, "list Python constructs with status and phase")
+    p = add("eval", cmd_eval, "translate + verify a corpus directory; metrics and a README table")
+    p.add_argument(
+        "corpus", metavar="CORPUS_DIR", help="directory of .py files (+ optional expected.json)"
+    )
+    p.add_argument(
+        "--baseline",
+        metavar="FILE|py2many",
+        help="an earlier eval --json file, or py2many to compare",
+    )
+    p.add_argument(
+        "--level", choices=LEVELS, default="check", help="highest rung to run (default: check)"
+    )
+    p.add_argument("--config", metavar="TOML", help="config file")
+    _cargo_opts(p)
+
+    add("constructs", cmd_constructs, "list Python constructs with status (from the core)")
 
     p = add("schema", cmd_schema, "print the JSON Schema of a --json output")
     p.add_argument(
         "name",
         nargs="?",
         metavar="NAME",
-        help="translate, todos, coverage, check, ... (omit to list)",
+        help="translate, todos, coverage, check, verify, ... (omit to list)",
     )
 
     p = add("mcp", cmd_mcp, "run the MCP stdio server (needs the `mcp` extra)")
@@ -166,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("skill", cmd_skill, "print the bundled agent skill (SKILL.md)")
 
-    p = add("doctor", cmd_doctor, "check python, core, rustfmt, cargo, config")
+    p = add("doctor", cmd_doctor, "check python, core, rustfmt, cargo, clippy, config")
     p.add_argument("--config", metavar="TOML", help="also validate this config file")
     return parser
 
@@ -174,24 +261,49 @@ def build_parser() -> argparse.ArgumentParser:
 # --- command handlers ---------------------------------------------------------------------------
 
 
+def _project(args: argparse.Namespace) -> str | None:
+    return None if args.no_patches else args.project
+
+
 def _translate_entries(args: argparse.Namespace) -> tuple[list[Any], list[dict[str, Any]]]:
     from python2rust import inputs, ops
 
     sources = inputs.collect(args.paths, stdin_filename=args.stdin_filename)
-    return sources, ops.run_translate(sources, args.config, fmt=not args.no_fmt)
+    return sources, ops.run_translate(
+        sources, args.config, fmt=not args.no_fmt, project=_project(args)
+    )
+
+
+def _cargo_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "deps_from": args.deps_from,
+        "offline": args.offline,
+        "timeout": args.timeout,
+        "target_dir": args.target_dir,
+    }
 
 
 def _summary_line(doc: dict[str, Any]) -> str:
     s = doc["summary"]
     return (
-        f"{s['files']} file(s): {s['files_clean']} clean, {s['files_with_todos']} with TODOs, "
-        f"{s['files_failed']} failed; {s['todo_count']} TODO(s), {s['error_count']} error(s), "
-        f"{s['warning_count']} warning(s)"
+        f"{s['files']} file(s): {s['files_clean']} clean, {s['files_with_todos']} with open TODOs, "
+        f"{s['files_failed']} failed; {s['todo_count']} open TODO(s) ({s['todos_patched']} patched), "
+        f"{s['error_count']} error(s), {s['warning_count']} warning(s)"
     )
 
 
+def _write_all(args: argparse.Namespace, sources: list[Any], entries: list[dict[str, Any]]) -> None:
+    from python2rust import inputs, ops, patches
+
+    inputs.check_rel_collisions(sources)
+    for src, entry in zip(sources, entries, strict=True):
+        ops.write_outputs(entry, src.rel, Path(args.out))
+    if not args.no_patches:
+        patches.update_index(Path(args.project), entries)
+
+
 def cmd_translate(args: argparse.Namespace) -> Outcome:
-    from python2rust import inputs, ops
+    from python2rust import ops
 
     if args.stdout and args.json:
         raise UsageError(
@@ -205,9 +317,7 @@ def cmd_translate(args: argparse.Namespace) -> Outcome:
     if not args.json and len(sources) == 1 and (args.out is None or args.stdout):
         text = entries[0]["rust"]
     if args.out is not None:
-        inputs.check_rel_collisions(sources)
-        for src, entry in zip(sources, entries, strict=True):
-            ops.write_outputs(entry, src.rel, Path(args.out))
+        _write_all(args, sources, entries)
     doc, code = ops.translate_doc(entries)
     for e in entries:
         if e["error"]:
@@ -216,62 +326,62 @@ def cmd_translate(args: argparse.Namespace) -> Outcome:
 
 
 def cmd_todos(args: argparse.Namespace) -> Outcome:
-    from python2rust import inputs, ops
+    from python2rust import ops
 
     sources, entries = _translate_entries(args)
     if args.out is not None:
-        inputs.check_rel_collisions(sources)
-        for src, entry in zip(sources, entries, strict=True):
-            ops.write_outputs(entry, src.rel, Path(args.out))
-    doc, code = ops.todos_doc(entries, only_review=args.only_review)
+        _write_all(args, sources, entries)
+    doc, code = ops.todos_doc(entries, only_review=args.only_review, include_patched=args.all)
     lines = [json.dumps(t, ensure_ascii=False) for t in doc["todos"]]
     human = "\n".join(lines) + ("\n" if lines else "")
     if not args.jsonl:
         human = "".join(
             f"{t['file']}:{t['line']}  {t['id']}  {t['code']}  {t['kind']}"
+            f"{'  [patched]' if t['state'] == 'patched' else ''}"
             f"{'  [needs review]' if t['needs_review'] else ''}\n"
             for t in doc["todos"]
         )
     note = f"{doc['count']} TODO(s)" + (
-        " (use --json or --jsonl for the full hand-off objects)" if not args.jsonl else ""
+        "" if args.jsonl else " (use --json or --jsonl for the full hand-off objects)"
     )
     return Outcome(doc, code, human, note)
 
 
-def cmd_check(args: argparse.Namespace) -> Outcome:
+def _modules(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Entries and Rust modules for check/verify: .py is translated first, .rs is taken as it is."""
     from python2rust import check, inputs, ops
 
-    # .rs files are compiled as they are; everything else is translated first.
     sources = inputs.collect(
         args.paths, suffixes=(".py", ".rs"), stdin_filename=args.stdin_filename
     )
     py = [s for s in sources if not s.display.endswith(".rs")]
     rs = [s for s in sources if s.display.endswith(".rs")]
-    entries = ops.run_translate(py, args.config, fmt=not args.no_fmt)
-    modules = [
-        check.CheckModule(s.display, e["rust"], e["todos"], s.text)
-        for s, e in zip(py, entries, strict=True)
-        if e["rust"]
-    ]
+    entries = (
+        ops.run_translate(py, args.config, fmt=not args.no_fmt, project=_project(args))
+        if py
+        else []
+    )
+    modules = ops.modules_for(py, entries)
     for s in rs:
         if s.text is None:
             raise UsageError(s.read_error or f"cannot read {s.display}")
-        modules.append(check.CheckModule(s.display, s.text))
+        sidecar = Path(s.display + ".map")
+        smap = None
+        if sidecar.is_file():
+            try:
+                smap = json.loads(sidecar.read_text(encoding="utf-8"))
+            except ValueError:
+                smap = None
+        modules.append(check.CheckModule(s.display, s.text, source_map=smap))
     modules.sort(key=lambda m: m.name)
-    cargo = check.run_check(
-        modules,
-        deps_from=args.deps_from,
-        offline=args.offline,
-        timeout=args.timeout,
-        target_dir=args.target_dir,
-        keep=args.keep,
-    )
-    return _check_outcome(entries, cargo)
+    return entries, modules
 
 
-def _check_outcome(entries: list[dict[str, Any]], cargo: dict[str, Any]) -> Outcome:
-    from python2rust import ops
+def cmd_check(args: argparse.Namespace) -> Outcome:
+    from python2rust import check, ops
 
+    entries, modules = _modules(args)
+    cargo = check.run_check(modules, keep=args.keep, **_cargo_kwargs(args))
     doc, code = ops.check_doc(entries, cargo)
     cats = ", ".join(f"{k}={v}" for k, v in cargo["errors_by_category"].items()) or "none"
     note = f"cargo check: {cargo['status']} ({cargo['errors']} error(s); categories: {cats})"
@@ -279,9 +389,48 @@ def _check_outcome(entries: list[dict[str, Any]], cargo: dict[str, Any]) -> Outc
         note += f"\n{cargo['reason']}"
     lines = [
         f"{e['file'] or '?'}:{e['python_line'] or '?'}  {e['category']}  {e['code'] or ''}  {e['message']}"
+        f"{'  (approximate line)' if e['mapped_by'] == 'approximate' else ''}"
         for e in cargo["diagnostics"]
     ]
     return Outcome(doc, code, "\n".join(lines) + ("\n" if lines else ""), note)
+
+
+def cmd_verify(args: argparse.Namespace) -> Outcome:
+    from python2rust import ladder, ops
+
+    entries, modules = _modules(args)
+    result = ladder.verify_units(modules, args.level, **_cargo_kwargs(args))
+    doc, code = ops.verify_doc(entries, result)
+    s = doc["summary"]
+    lines = []
+    for fl in doc["files"]:
+        for fn in fl["functions"]:
+            lines.append(
+                f"{fl['file']}  {fn['function']}  highest={fn['highest_rung'] or 'none'}  "
+                + " ".join(f"{k}={v}" for k, v in fn["rungs"].items())
+            )
+    note = f"verify --level {args.level}: {s['functions_total']} function(s), check-clean {s['functions_check_clean']}, failing {s['failing_functions']}"
+    return Outcome(doc, code, "\n".join(lines) + ("\n" if lines else ""), note)
+
+
+def cmd_apply(args: argparse.Namespace) -> Outcome:
+    from python2rust import apply
+
+    if args.patch == "-":
+        patch = sys.stdin.read()
+    else:
+        try:
+            patch = Path(args.patch).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise UsageError(f"cannot read patch {args.patch}: {exc}") from exc
+    doc, code = apply.apply_patch(
+        args.todo_id, patch, paths=args.source, config_path=args.config, project=args.project,
+        author=args.author, **_cargo_kwargs(args),
+    )  # fmt: skip
+    text = (
+        f"{doc['status']}: {args.todo_id}" + (f" ({doc['reason']})" if doc["reason"] else "") + "\n"
+    )
+    return Outcome(doc, code, text, None)
 
 
 def cmd_explain(args: argparse.Namespace) -> Outcome:
@@ -292,14 +441,37 @@ def cmd_explain(args: argparse.Namespace) -> Outcome:
 
 
 def cmd_coverage(args: argparse.Namespace) -> Outcome:
-    from python2rust import ops
+    from python2rust import ladder, ops
 
-    _, entries = _translate_entries(args)
-    doc, code = ops.coverage_doc(entries)
+    sources, entries = _translate_entries(args)
+    result = None
+    if args.level != "none":
+        modules = ops.modules_for(sources, entries)
+        result = ladder.verify_units(modules, args.level, **_cargo_kwargs(args))
+    doc, code = ops.coverage_doc(entries, result)
     t = doc["totals"]
-    note = (
-        f"{t['functions_clean']}/{t['functions_total']} functions clean, {t['todo_count']} TODO(s)"
+    clean = (
+        "not verified"
+        if t["functions_check_clean"] is None
+        else f"{t['functions_check_clean']}/{t['functions_total']} check-clean"
     )
+    return Outcome(doc, code, doc["markdown"], f"{clean}, {t['todo_count']} open TODO(s)")
+
+
+def cmd_eval(args: argparse.Namespace) -> Outcome:
+    from python2rust import corpus
+
+    doc, code = corpus.eval_corpus(
+        args.corpus,
+        level=args.level,
+        config_path=args.config,
+        baseline=args.baseline,
+        **_cargo_kwargs(args),
+    )
+    m = doc["metrics"]
+    note = f"{m['functions_total']} function(s), check-clean {m['functions_check_clean_pct']}%, {m['todos_per_100_lines']} TODOs/100 lines"
+    if doc["expectations_failed"]:
+        note += "\nexpectations failed: " + "; ".join(doc["expectations_failed"])
     return Outcome(doc, code, doc["markdown"], note)
 
 
@@ -346,8 +518,14 @@ def cmd_doctor(args: argparse.Namespace) -> Outcome:
 def cmd_mcp(args: argparse.Namespace) -> Outcome:
     import importlib.util
 
+    from python2rust._core import get_core
+
+    get_core()  # no core: refuse to start (exit 3) instead of failing on every tool call
     if importlib.util.find_spec("mcp") is None:
-        raise InternalError("the MCP SDK is not installed; run: pip install 'python2rust[mcp]'")
+        raise InternalError(
+            "the MCP SDK is not installed; run: pip install 'python2rust[mcp]'",
+            kind="missing_dependency",
+        )
     from python2rust.mcp_server import serve
 
     serve(args.root)
@@ -396,8 +574,7 @@ def main(argv: list[str] | None = None) -> int:
     except UsageError as exc:
         return _fail("usage", str(exc), EXIT_USAGE, as_json, quiet)
     except InternalError as exc:
-        kind = "missing_dependency" if "not installed" in str(exc) else "internal"
-        return _fail(kind, str(exc), EXIT_INTERNAL, as_json, quiet)
+        return _fail(exc.kind, str(exc), EXIT_INTERNAL, as_json, quiet)
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return EXIT_OK

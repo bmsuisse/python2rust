@@ -17,6 +17,17 @@ def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, 
     }
 
 
+_NULL_INT = {"type": ["integer", "null"]}
+# functions_check_clean is the headline: Rust output, no todo!(), passes cargo check; null when
+# the ladder did not reach (or could not run) `check`. "no TODO" alone is functions_no_todo.
+_VERIFY_TOTALS: dict[str, Any] = {
+    "functions_translated": _NULL_INT,
+    "functions_check_pass": _NULL_INT,
+    "functions_check_clean": _NULL_INT,
+    "functions_check_clean_pct": {"type": ["number", "null"]},
+    "functions_unverified": _NULL_INT,
+}
+
 _DEFS: dict[str, Any] = {
     "diagnostic": _obj(
         {
@@ -48,6 +59,10 @@ _DEFS: dict[str, Any] = {
             },
             "hint": _STR_OR_NULL,
             "instruction": {"type": "string", "description": "The exact instruction for an agent."},
+            "state": {
+                "enum": ["open", "patched"],
+                "description": "patched: a stored patch is applied.",
+            },
         }
     ),
     "stats": _obj(
@@ -71,8 +86,18 @@ _DEFS: dict[str, Any] = {
             "stats": {"$ref": "#/$defs/stats"},
             "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
             "todos": {"type": "array", "items": {"$ref": "#/$defs/todo"}},
+            "patches": {"type": "array", "items": {"$ref": "#/$defs/patch_report"}},
             "notes": {"type": "array", "items": {"type": "string"}},
             "error": _STR_OR_NULL,
+        }
+    ),
+    "patch_report": _obj(
+        {
+            "todo_id": {"type": "string"},
+            "status": {
+                "enum": ["applied", "failed", "stale", "orphaned", "not-applied-unverified"]
+            },
+            "detail": _STR_OR_NULL,
         }
     ),
     "summary": _obj(
@@ -82,10 +107,11 @@ _DEFS: dict[str, Any] = {
             "files_with_todos": _INT,
             "files_failed": _INT,
             "functions_total": _INT,
-            "functions_clean": _INT,
+            "functions_no_todo": _INT,
             "models_total": _INT,
-            "models_clean": _INT,
+            "models_no_todo": _INT,
             "todo_count": _INT,
+            "todos_patched": _INT,
             "needs_review_count": _INT,
             "error_count": _INT,
             "warning_count": _INT,
@@ -101,8 +127,40 @@ _DEFS: dict[str, Any] = {
             "category": {"type": "string"},
             "message": {"type": "string"},
             "python_line": {"type": ["integer", "null"]},
-            "mapped_by": {"enum": ["todo", "item", None]},
+            "level": {"enum": ["error", "warning"]},
+            "mapped_by": {
+                "enum": ["source_map", "approximate", None],
+                "description": "source_map is exact; approximate is a heuristic (no source map).",
+            },
+            "item": _STR_OR_NULL,
             "todo_id": _STR_OR_NULL,
+        }
+    ),
+    "rung": _obj(
+        {
+            "status": {"enum": ["pass", "fail", "skipped", "unverified"]},
+            "errors": _INT,
+            "detail": _STR_OR_NULL,
+        },
+        ["status", "errors", "detail"],
+    ),
+    "function_verdict": _obj(
+        {
+            "function": {"type": "string"},
+            "kind": {"enum": ["function", "module"]},
+            "py_line": {"type": ["integer", "null"]},
+            "has_item": {"type": "boolean"},
+            "has_todo": {"type": "boolean"},
+            "rungs": {
+                "type": "object",
+                "additionalProperties": {"enum": ["pass", "fail", "skipped", "unverified"]},
+            },
+            "highest_rung": {"enum": ["parse", "fmt", "check", "clippy", "test", None]},
+            "check_clean": {
+                "type": "boolean",
+                "description": "Rust output exists, no todo!() left, and cargo check passes.",
+            },
+            "messages": {"type": "array", "items": {"type": "string"}},
         }
     ),
 }
@@ -152,18 +210,11 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         "coverage",
         {
             "ok": {"type": "boolean"},
+            "level": {"enum": ["parse", "fmt", "check", "clippy", "test", None]},
             "totals": {
                 **_DEFS["summary"],
-                "properties": {
-                    **_DEFS["summary"]["properties"],
-                    "functions_clean_pct": {"type": "number"},
-                    "models_clean_pct": {"type": "number"},
-                },
-                "required": [
-                    *_DEFS["summary"]["required"],
-                    "functions_clean_pct",
-                    "models_clean_pct",
-                ],
+                "properties": {**_DEFS["summary"]["properties"], **_VERIFY_TOTALS},
+                "required": [*_DEFS["summary"]["required"], *_VERIFY_TOTALS],
             },
             "todos_by_construct": {"type": "object", "additionalProperties": _INT},
             "todos_by_code": {"type": "object", "additionalProperties": _INT},
@@ -240,18 +291,163 @@ SCHEMAS: dict[str, dict[str, Any]] = {
     "constructs": _head(
         "constructs",
         {
+            "source": {"enum": ["core", "fallback"]},
+            "note": {"type": "string"},
             "constructs": {
                 "type": "array",
                 "items": _obj(
                     {
                         "id": {"type": "string"},
                         "description": {"type": "string"},
-                        "status": {"enum": ["supported", "partial", "planned", "todo-by-design"]},
+                        "status": {
+                            "type": "string",
+                            "description": "As reported by the core; `unknown` when it reports none.",
+                        },
                         "phase": {"type": "string"},
                         "note": {"type": "string"},
                     }
                 ),
-            }
+            },
+        },
+    ),
+    "verify": _head(
+        "verify",
+        {
+            "ok": {"type": "boolean"},
+            "level": {"enum": ["parse", "fmt", "check", "clippy", "test"]},
+            "rungs": {"type": "array", "items": {"type": "string"}},
+            "tools": {
+                "type": "object",
+                "properties": {
+                    "rustfmt": {"type": "boolean"},
+                    "cargo": {"type": "boolean"},
+                    "clippy": {"type": ["boolean", "null"]},
+                },
+            },
+            "summary": {
+                **_DEFS["summary"],
+                "properties": {
+                    **_DEFS["summary"]["properties"],
+                    **_VERIFY_TOTALS,
+                    "functions_with_rust": _INT,
+                    "failing_functions": _INT,
+                    "highest_rung_counts": {"type": "object", "additionalProperties": _INT},
+                },
+                "required": [
+                    *_DEFS["summary"]["required"],
+                    *_VERIFY_TOTALS,
+                    "functions_with_rust",
+                    "failing_functions",
+                    "highest_rung_counts",
+                ],
+            },
+            "files": {
+                "type": "array",
+                "items": _obj(
+                    {
+                        "file": {"type": "string"},
+                        "translation_status": {"type": "string"},
+                        "rungs": {
+                            "type": "object",
+                            "additionalProperties": {"$ref": "#/$defs/rung"},
+                        },
+                        "functions": {
+                            "type": "array",
+                            "items": {"$ref": "#/$defs/function_verdict"},
+                        },
+                    }
+                ),
+            },
+        },
+    ),
+    "apply": _head(
+        "apply",
+        {
+            "ok": {"type": "boolean"},
+            "todo_id": {"type": "string"},
+            "status": {"enum": ["accepted", "rejected", "failed", "unverified"]},
+            "file": _STR_OR_NULL,
+            "function": _STR_OR_NULL,
+            "gate": _obj(
+                {
+                    "passed": {"type": ["boolean", "null"]},
+                    "violations": {
+                        "type": "array",
+                        "items": _obj(
+                            {
+                                "token": {"type": "string"},
+                                "line": _INT,
+                                "message": {"type": "string"},
+                            }
+                        ),
+                    },
+                    "allowed": {"type": "array", "items": {"type": "string"}},
+                }
+            ),
+            "verification": {
+                "oneOf": [
+                    {"type": "null"},
+                    _obj(
+                        {
+                            "level": {"const": "check"},
+                            "rungs": {"type": "object"},
+                            "fmt_advisory": {"type": ["string", "null"]},
+                            "errors": {"type": "array", "items": {"type": "string"}},
+                            "tools": {"type": "object"},
+                        }
+                    ),
+                ]
+            },
+            "patch_path": _STR_OR_NULL,
+            "reason": _STR_OR_NULL,
+        },
+    ),
+    "eval": _head(
+        "eval",
+        {
+            "ok": {"type": "boolean"},
+            "level": {"type": "string"},
+            "corpus": {"type": "string"},
+            "metrics": {
+                "type": "object",
+                "properties": {
+                    "files": _INT,
+                    "python_lines": _INT,
+                    "functions_total": _INT,
+                    "functions_translated": _INT,
+                    "functions_check_clean": _NULL_INT,
+                    "functions_check_clean_pct": {"type": ["number", "null"]},
+                    "files_fully_clean": _NULL_INT,
+                    "files_with_parsing_rust": _INT,
+                    "todos_open": _INT,
+                    "todos_per_100_lines": {"type": "number"},
+                    "todos_per_100_lines_by_code": {
+                        "type": "object",
+                        "additionalProperties": {"type": "number"},
+                    },
+                    "todos_per_100_lines_by_kind": {
+                        "type": "object",
+                        "additionalProperties": {"type": "number"},
+                    },
+                    "needs_review": _INT,
+                },
+                "required": [
+                    "files",
+                    "python_lines",
+                    "functions_total",
+                    "functions_translated",
+                    "functions_check_clean",
+                    "functions_check_clean_pct",
+                    "files_fully_clean",
+                    "todos_open",
+                    "todos_per_100_lines",
+                    "todos_per_100_lines_by_code",
+                ],
+            },
+            "expectations_failed": {"type": "array", "items": {"type": "string"}},
+            "baseline": {"type": ["object", "null"]},
+            "files": {"type": "array", "items": {"type": "object"}},
+            "markdown": {"type": "string"},
         },
     ),
     "doctor": _head(
@@ -283,7 +479,9 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                 "error": {
                     **_obj(
                         {
-                            "kind": {"enum": ["usage", "internal", "missing_dependency"]},
+                            "kind": {
+                                "enum": ["usage", "internal", "missing_dependency", "missing_core"]
+                            },
                             "message": {"type": "string"},
                         }
                     ),

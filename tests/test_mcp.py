@@ -15,7 +15,14 @@ pytest.importorskip("mcp")
 from python2rust.mcp_server import build_server
 from tests.conftest import CLEAN, DYNAMIC
 
-TOOLS = {"translate_source", "list_todos", "explain_diagnostic", "check_rust", "coverage"}
+TOOLS = {
+    "translate_source",
+    "list_todos",
+    "explain_diagnostic",
+    "check_rust",
+    "coverage",
+    "apply_patch",
+}
 
 
 @asynccontextmanager
@@ -52,7 +59,7 @@ def server(tmp_path):
     return build_server(str(tmp_path))
 
 
-def test_lists_the_five_tools_with_llm_facing_descriptions(server):
+def test_lists_the_tools_with_llm_facing_descriptions(server):
     async def go():
         async with session(server) as client:
             return (await client.list_tools()).tools
@@ -143,13 +150,47 @@ def test_stdio_server_starts_and_lists_tools(tmp_path):
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     ]
-    p = subprocess.run(
+    proc = subprocess.Popen(
         [sys.executable, "-m", "python2rust", "mcp", "--root", str(tmp_path)],
-        input="".join(json.dumps(m) + "\n" for m in msgs),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
         text=True,
-        timeout=60,
     )
-    replies = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
-    listing = next(r for r in replies if r.get("id") == 2)
+    assert proc.stdin and proc.stdout
+    try:
+        # keep stdin open until the reply arrives: EOF makes the server exit
+        proc.stdin.write("".join(json.dumps(m) + "\n" for m in msgs))
+        proc.stdin.flush()
+        listing = None
+        while listing is None:
+            line = proc.stdout.readline()
+            assert line, "server closed stdout before answering tools/list"
+            reply = json.loads(line)
+            listing = reply if reply.get("id") == 2 else None
+    finally:
+        proc.kill()
+        proc.wait()
     assert {t["name"] for t in listing["result"]["tools"]} == TOOLS
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+def test_apply_patch_tool_gates_and_stores(tmp_path, schema_check):
+    (tmp_path / "m.py").write_text(DYNAMIC, encoding="utf-8")
+    srv = build_server(str(tmp_path))
+    tid = call(srv, "list_todos", {"source": DYNAMIC})["todos"][0]["id"]
+    rejected = call(srv, "apply_patch", {"todo_id": tid, "patch": "todo!()", "source_path": "m.py"})
+    schema_check("apply", rejected)
+    assert rejected["status"] == "rejected"
+    ok = call(srv, "apply_patch", {"todo_id": tid, "patch": "()", "source_path": "m.py"})
+    schema_check("apply", ok)
+    assert (
+        ok["status"] == "accepted" and (tmp_path / ".python2rust/patches" / f"{tid}.rs").is_file()
+    )
+    out = call(srv, "apply_patch", {"todo_id": tid, "patch": "()", "source_path": "../x.py"})
+    assert out["ok"] is False and "outside" in out["error"]["message"]
+
+
+def test_coverage_tool_makes_no_check_clean_claim_without_compiling(tmp_path):
+    (tmp_path / "a.py").write_text(CLEAN, encoding="utf-8")
+    doc = call(build_server(str(tmp_path)), "coverage", {"paths": ["a.py"], "level": "none"})
+    assert doc["totals"]["functions_check_clean"] is None

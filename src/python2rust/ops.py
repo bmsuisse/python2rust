@@ -14,7 +14,9 @@ from typing import Any
 
 from python2rust import __version__
 from python2rust._core import get_core
+from python2rust.check import CheckModule
 from python2rust.errors import (
+    EXIT_COMPILE,
     EXIT_FINDINGS,
     EXIT_INTERNAL,
     EXIT_OK,
@@ -23,6 +25,7 @@ from python2rust.errors import (
     UsageError,
 )
 from python2rust.inputs import Source
+from python2rust.patches import PatchStore, apply_overlay
 
 STAT_KEYS = ("functions_total", "functions_clean", "models_total", "models_clean", "todo_count")
 
@@ -66,11 +69,14 @@ def _handoff(todo: dict[str, Any], rust_file: str | None, hint: str | None) -> d
         else f"line {todo['rust_line']} of the generated Rust"
     )
     steps = [
-        f"Replace the todo!() for {todo['id']} ({todo['kind']}, {todo['code']}) at {where} with Rust that "
-        f"does what the Python at {todo['file']}:{todo['line']} does.",
-        "Edit only that span (plus `use` lines); keep every signature, name and the rest of the file unchanged. "
-        "Take types and helper names from rust_context; do not invent crate APIs.",
-        "Then run `python2rust check` on the Rust file and make sure no new compile error appears.",
+        f"Fix {todo['id']} ({todo['kind']}, {todo['code']}): write Rust that does what the Python at "
+        f"{todo['file']}:{todo['line']} does, to replace the todo!() at {where}.",
+        "Do not edit the generated file. Submit only the replacement for that todo!() with "
+        f"`python2rust apply {todo['id']} --patch FILE` (or `--patch -` for stdin); it is stored in "
+        ".python2rust/patches/ and re-applied on every translate. Keep signatures; take types and "
+        "helper names from rust_context; do not invent crate APIs.",
+        "`apply` rejects patches containing todo!, unimplemented!, unwrap(, expect(, panic!, #[allow, "
+        "Default::default() stand-ins or unsafe, and accepts one only if it passes `cargo check`.",
     ]
     if hint:
         steps.insert(1, f"Hint from the translator: {hint.rstrip('.')}.")
@@ -98,15 +104,34 @@ def _call_core(source: str, display: str, config: Any, fmt: bool) -> tuple[Any, 
     return core.translate_source(source, display, config, **kwargs), notes
 
 
-def translate_one(src: Source, config: Any, *, fmt: bool = True) -> dict[str, Any]:
-    """Translate one source into a per-file result (status: clean | todo | error | internal_error)."""
+def translate_one(
+    src: Source,
+    config: Any,
+    *,
+    fmt: bool = True,
+    store: PatchStore | None = None,
+    skip: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Translate one source into a per-file result (status: clean | todo | error | internal_error).
+
+    With a patch `store` holding accepted patches, they are spliced into the generated Rust.
+    The entry also carries `source_map` (list or None); public documents drop it.
+    """
     entry: dict[str, Any] = {
         "file": src.display,
         "status": "error",
         "rust_path": None,
         "rust": None,
     }
-    entry.update(stats=dict.fromkeys(STAT_KEYS, 0), diagnostics=[], todos=[], notes=[], error=None)
+    entry.update(
+        stats=dict.fromkeys(STAT_KEYS, 0),
+        diagnostics=[],
+        todos=[],
+        patches=[],
+        notes=[],
+        error=None,
+    )
+    entry["source_map"] = None
     if src.text is None:
         entry["error"] = src.read_error
         return entry
@@ -128,17 +153,26 @@ def translate_one(src: Source, config: Any, *, fmt: bool = True) -> dict[str, An
         (dataclasses.asdict(t) for t in result.todos),
         key=lambda t: (t["line"], t["rust_line"], t["id"]),
     )
-    entry["rust"] = result.rust
-    entry["diagnostics"] = diags
-    entry["todos"] = [_handoff(t, None, hints.get((t["line"], t["code"]))) for t in todos]
-    entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats}
+    todos = [
+        {**_handoff(t, None, hints.get((t["line"], t["code"]))), "state": "open"} for t in todos
+    ]
+    rust = result.rust
+    smap = [dict(e) for e in (getattr(result, "source_map", None) or ())] or None
+    if store is not None and store.exists() and rust:
+        rust, smap, todos, entry["patches"] = apply_overlay(
+            rust, smap, todos, store, src.display, skip
+        )
+    entry["rust"], entry["source_map"] = rust, smap
+    entry["diagnostics"], entry["todos"] = diags, todos
+    open_todos = sum(t["state"] == "open" for t in todos)
+    entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats, "todo_count": open_todos}
     has_error = any(d["severity"] == "error" for d in diags)
-    entry["status"] = "error" if has_error else ("todo" if todos else "clean")
+    entry["status"] = "error" if has_error else ("todo" if open_todos else "clean")
     return entry
 
 
 def write_outputs(entry: dict[str, Any], rel: str, out_dir: Path) -> None:
-    """Write `<name>.rs`, `<name>.todo.json` and `<name>.diagnostics.json`; drop the inline source."""
+    """Write `<name>.rs`, `.rs.map`, `.todo.json` and `.diagnostics.json`; drop the inline source."""
     if not entry["rust"]:
         entry["rust"] = None
         return
@@ -148,17 +182,33 @@ def write_outputs(entry: dict[str, Any], rel: str, out_dir: Path) -> None:
     entry["rust_path"] = rs.as_posix()
     entry["rust"] = None
     entry["todos"] = [_rehandoff(t, entry["rust_path"]) for t in entry["todos"]]
-    for suffix, data in (
-        (".todo.json", entry["todos"]),
-        (".diagnostics.json", entry["diagnostics"]),
-    ):
-        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-        rs.with_name(rs.stem + suffix).write_text(text, encoding="utf-8")
+    sidecars = [(".todo.json", entry["todos"]), (".diagnostics.json", entry["diagnostics"])]
+    if entry["source_map"] is not None:
+        sidecars.append((".rs.map", entry["source_map"]))
+    for suffix, data in sidecars:
+        name = rs.name + ".map" if suffix == ".rs.map" else rs.stem + suffix
+        (rs.parent / name).write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
 
 
 def _rehandoff(todo: dict[str, Any], rust_file: str) -> dict[str, Any]:
     base = {k: v for k, v in todo.items() if k not in ("rust_file", "hint", "instruction")}
-    return _handoff(base, rust_file, todo.get("hint"))
+    return {**_handoff(base, rust_file, todo.get("hint")), "state": todo.get("state", "open")}
+
+
+def public(entry: dict[str, Any]) -> dict[str, Any]:
+    """The entry as it appears in JSON documents (no source map; that is a sidecar)."""
+    return {k: v for k, v in entry.items() if k != "source_map"}
+
+
+def modules_for(sources: list[Source], entries: list[dict[str, Any]]) -> list[CheckModule]:
+    """The Rust modules to verify: one per translated file, with its source map and todos."""
+    return [
+        CheckModule(s.display, e["rust"], e["todos"], s.text, e["source_map"])
+        for s, e in zip(sources, entries, strict=True)
+        if e["rust"]
+    ]
 
 
 def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
@@ -172,7 +222,13 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "files_clean": status["clean"],
         "files_with_todos": status["todo"],
         "files_failed": status["error"] + status["internal_error"],
-        **{k: stats[k] for k in STAT_KEYS},
+        # "no TODO" is not "translated and compiling": see functions_check_clean in verify/coverage
+        "functions_total": stats["functions_total"],
+        "functions_no_todo": stats["functions_clean"],
+        "models_total": stats["models_total"],
+        "models_no_todo": stats["models_clean"],
+        "todo_count": stats["todo_count"],
+        "todos_patched": sum(t.get("state") == "patched" for e in entries for t in e["todos"]),
         "needs_review_count": sum(t["needs_review"] for e in entries for t in e["todos"]),
         "error_count": sev["error"],
         "warning_count": sev["warning"],
@@ -189,10 +245,11 @@ def translate_doc(
     entries: list[dict[str, Any]], command: str = "translate"
 ) -> tuple[dict[str, Any], int]:
     code = exit_code(entries)
-    return envelope(command, ok=code == EXIT_OK, summary=summarize(entries), files=entries), code
+    files = [public(e) for e in entries]
+    return envelope(command, ok=code == EXIT_OK, summary=summarize(entries), files=files), code
 
 
-# --- check --------------------------------------------------------------------------------------
+# --- check / verify -----------------------------------------------------------------------------
 
 
 def check_doc(entries: list[dict[str, Any]], cargo: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -201,42 +258,98 @@ def check_doc(entries: list[dict[str, Any]], cargo: dict[str, Any]) -> tuple[dic
     if entries:
         tdoc, code = translate_doc(entries)
         translation = {"summary": tdoc["summary"], "files": tdoc["files"]}
-    if cargo["status"] != "ok":
+    if cargo["status"] == "errors":
+        code = EXIT_COMPILE if code != EXIT_INTERNAL else code
+    elif cargo["status"] != "ok":
         code = max(code, EXIT_FINDINGS)
     return envelope("check", ok=code == EXIT_OK, translation=translation, cargo=cargo), code
+
+
+def verify_doc(entries: list[dict[str, Any]], ladder: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """The `verify` document: per-function verdicts plus a summary; exit 4 when a rung fails."""
+    from python2rust.ladder import LEVELS, verify_summary
+
+    files = ladder["files"]
+    summary = {**summarize(entries), **verify_summary(files, ladder["level"])}
+    wanted = LEVELS[: LEVELS.index(ladder["level"]) + 1]
+    # parse/check/clippy/test failures are "does not compile" (exit 4); an unformatted file is exit 1
+    hard = [r for r in wanted if r != "fmt"]
+    failed = any(fl["rungs"][r]["status"] == "fail" for fl in files for r in hard)
+    failed = failed or any(
+        fn["rungs"].get(r) == "fail" for fl in files for fn in fl["functions"] for r in hard
+    )
+    soft = any(fl["rungs"][r]["status"] == "fail" for fl in files for r in wanted if r == "fmt")
+    unverified = any(r["status"] == "unverified" for fl in files for r in fl["rungs"].values())
+    code = exit_code(entries)
+    if failed and code != EXIT_INTERNAL:
+        code = EXIT_COMPILE
+    elif (unverified or soft) and code == EXIT_OK:
+        code = EXIT_FINDINGS
+    brief = {e["file"]: e["status"] for e in entries}
+    for fl in files:
+        fl["translation_status"] = brief.get(fl["file"], "n/a")
+    doc = envelope(
+        "verify",
+        ok=code == EXIT_OK,
+        level=ladder["level"],
+        rungs=list(wanted),
+        tools=ladder["tools"],
+        summary=summary,
+        files=files,
+    )
+    return doc, code
 
 
 # --- todos --------------------------------------------------------------------------------------
 
 
 def todos_doc(
-    entries: list[dict[str, Any]], *, only_review: bool = False
+    entries: list[dict[str, Any]], *, only_review: bool = False, include_patched: bool = False
 ) -> tuple[dict[str, Any], int]:
-    todos = [t for e in entries for t in e["todos"] if t["needs_review"] or not only_review]
+    """Open TODOs (plus patched ones with `include_patched`; patched needs_review ones with only_review)."""
+
+    def wanted(t: dict[str, Any]) -> bool:
+        if only_review and not t["needs_review"]:
+            return False
+        return t["state"] == "open" or include_patched or only_review
+
+    todos = [t for e in entries for t in e["todos"] if wanted(t)]
     problems = [
         {"file": e["file"], "status": e["status"], "error": e["error"]}
         for e in entries
         if e["status"] in ("error", "internal_error")
     ]
     code = exit_code(entries)
-    return envelope(
-        "todos", ok=code == EXIT_OK, count=len(todos), todos=todos, failed_files=problems
-    ), code
+    return (
+        envelope("todos", ok=code == EXIT_OK, count=len(todos), todos=todos, failed_files=problems),
+        code,
+    )
 
 
 # --- coverage -----------------------------------------------------------------------------------
 
 
-def _pct(part: int, whole: int) -> float:
-    return round(100.0 * part / whole, 1) if whole else 100.0
+def coverage_doc(
+    entries: list[dict[str, Any]], ladder: dict[str, Any] | None = None
+) -> tuple[dict[str, Any], int]:
+    """Corpus metrics. With a `ladder` result the headline is `functions_check_clean`.
 
+    functions_check_clean = functions with Rust output, no todo!() left, passing `cargo check`.
+    Without a ladder (or without cargo) it is null: "no TODO" is reported separately and is never
+    presented as the headline.
+    """
+    from python2rust.ladder import verify_summary
 
-def coverage_doc(entries: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
     totals = summarize(entries)
-    totals["functions_clean_pct"] = _pct(totals["functions_clean"], totals["functions_total"])
-    totals["models_clean_pct"] = _pct(totals["models_clean"], totals["models_total"])
-    by_kind = Counter(t["kind"] for e in entries for t in e["todos"])
-    by_todo_code = Counter(t["code"] for e in entries for t in e["todos"])
+    if ladder is not None:
+        totals.update(verify_summary(ladder["files"], ladder["level"]))
+    else:
+        totals.update(
+            functions_translated=None, functions_check_pass=None, functions_check_clean=None,
+            functions_unverified=None, functions_check_clean_pct=None,
+        )  # fmt: skip
+    by_kind = Counter(t["kind"] for e in entries for t in e["todos"] if t["state"] == "open")
+    by_todo_code = Counter(t["code"] for e in entries for t in e["todos"] if t["state"] == "open")
     by_diag_code = Counter(d["code"] for e in entries for d in e["diagnostics"])
     files = [
         {
@@ -249,6 +362,7 @@ def coverage_doc(entries: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
     ]
     doc = envelope(
         "coverage",
+        level=ladder["level"] if ladder else None,
         totals=totals,
         todos_by_construct=dict(sorted(by_kind.items(), key=lambda kv: (-kv[1], kv[0]))),
         todos_by_code=dict(sorted(by_todo_code.items())),
@@ -261,32 +375,50 @@ def coverage_doc(entries: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
     return doc, code
 
 
+def _pct_text(part: int | None, whole: int, unverified: str = "n/a (not verified)") -> str:
+    if part is None:
+        return unverified
+    return f"{part} / {whole} ({round(100.0 * part / whole, 1) if whole else 100.0}%)"
+
+
 def coverage_markdown(doc: dict[str, Any]) -> str:
     t = doc["totals"]
     lines = [
         "| metric | value |",
         "|---|---:|",
         f"| files | {t['files']} |",
-        f"| files clean (no TODO, no error) | {t['files_clean']} |",
-        f"| files with TODOs | {t['files_with_todos']} |",
+        f"| files with no TODO and no error | {t['files_clean']} |",
+        f"| files with open TODOs | {t['files_with_todos']} |",
         f"| files failed | {t['files_failed']} |",
-        f"| functions clean / total | {t['functions_clean']} / {t['functions_total']} ({t['functions_clean_pct']}%) |",
-        f"| models clean / total | {t['models_clean']} / {t['models_total']} ({t['models_clean_pct']}%) |",
-        f"| TODOs | {t['todo_count']} |",
+        f"| **functions check-clean** (Rust output, no todo!(), passes `cargo check`) | {_pct_text(t['functions_check_clean'], t['functions_total'])} |",
+        f"| functions with Rust output and no todo!() | {_pct_text(t['functions_translated'], t['functions_total'], str(t['functions_no_todo']) + ' (core count)')} |",
+        f"| models without a TODO | {t['models_no_todo']} / {t['models_total']} |",
+        f"| open TODOs | {t['todo_count']} |",
+        f"| TODOs patched | {t['todos_patched']} |",
         f"| TODOs needing review | {t['needs_review_count']} |",
     ]
     if doc["todos_by_construct"]:
-        lines += ["", "| construct | TODOs |", "|---|---:|"]
+        lines += ["", "| construct | open TODOs |", "|---|---:|"]
         lines += [f"| {k} | {v} |" for k, v in doc["todos_by_construct"].items()]
     return "\n".join(lines) + "\n"
 
 
 def run_translate(
-    sources: list[Source], config_path: str | None, *, fmt: bool = True
+    sources: list[Source],
+    config_path: str | None,
+    *,
+    fmt: bool = True,
+    project: str | None = None,
+    skip: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Translate every source with one shared config; raises UsageError for a bad config."""
+    """Translate every source with one shared config; raises UsageError for a bad config.
+
+    `project` is the directory whose `.python2rust/patches/` overlay is applied (None: no overlay).
+    """
+    get_core()  # a missing core is exit 3, not a per-file failure
     config = load_config(config_path)
+    store = PatchStore(project) if project is not None else None
     try:
-        return [translate_one(s, config, fmt=fmt) for s in sources]
+        return [translate_one(s, config, fmt=fmt, store=store, skip=skip) for s in sources]
     except ImportError as exc:  # the core itself is broken
         raise InternalError(f"cannot load the translator core: {exc}") from exc

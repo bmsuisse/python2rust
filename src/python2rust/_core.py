@@ -1,19 +1,26 @@
 """Lazy access to the translator core.
 
-The CLI and the MCP server only ever talk to the core through `get_core()`, so the real
-`python2rust.core` can replace the bundled stub without touching them.
+The CLI and the MCP server only ever talk to the core through `get_core()`. A missing
+`python2rust.core` is a hard error (exit 3): silently translating with a placeholder would produce
+output that looks like a translation and is not. The bundled stub is for tests only and is used
+solely when `PYTHON2RUST_ALLOW_STUB=1`.
 """
 
 from __future__ import annotations
 
 import importlib
+import os
 from types import ModuleType
+
+from python2rust.errors import InternalError
+
+ALLOW_STUB_ENV = "PYTHON2RUST_ALLOW_STUB"
 
 _core: ModuleType | None = None
 
 
 def get_core() -> ModuleType:
-    """Return `python2rust.core`, or the bundled stub when the core is not installed."""
+    """Return `python2rust.core`; raise InternalError(kind="missing_core") if it is absent."""
     global _core
     if _core is None:
         try:
@@ -21,6 +28,13 @@ def get_core() -> ModuleType:
         except ModuleNotFoundError as exc:
             if exc.name != "python2rust.core":
                 raise  # a real import error inside the core must not be hidden
+            if os.environ.get(ALLOW_STUB_ENV) != "1":
+                raise InternalError(
+                    "the translator core (python2rust.core) is not installed, so there is "
+                    "nothing to translate with; reinstall python2rust from a complete wheel "
+                    f"(the test stub is only enabled with {ALLOW_STUB_ENV}=1)",
+                    kind="missing_core",
+                ) from None
             _core = importlib.import_module("python2rust._stub")
     return _core
 
@@ -32,5 +46,6 @@ def set_core(module: ModuleType | None) -> None:
 
 
 def core_name() -> str:
+    """Name of the active core ("stub" for the test stub); raises like get_core()."""
     name = get_core().__name__
     return "stub" if name == "python2rust._stub" else name

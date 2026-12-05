@@ -8,7 +8,7 @@ from typing import Any
 
 from python2rust._core import core_name
 from python2rust.check import tool_version
-from python2rust.errors import EXIT_FINDINGS, EXIT_OK
+from python2rust.errors import EXIT_FINDINGS, EXIT_OK, InternalError
 from python2rust.ops import envelope, load_config
 
 
@@ -28,15 +28,24 @@ def doctor_doc(config_path: str | None = None) -> tuple[dict[str, Any], int]:
             required=True,
         )
     )
-    core = core_name()
-    checks.append(
-        _check(
-            "core",
-            "ok" if core != "stub" else "warn",
-            core if core != "stub" else "bundled stub only: python2rust.core is not installed",
+    try:
+        core = core_name()
+        checks.append(
+            _check(
+                "core",
+                "ok" if core != "stub" else "warn",
+                core
+                if core != "stub"
+                else "TEST STUB in use (PYTHON2RUST_ALLOW_STUB=1), not a translator",
+                required=True,
+            )
         )
-    )
-    for tool, why in (("rustfmt", "formats the generated Rust"), ("cargo", "needed by `check`")):
+    except InternalError as exc:
+        checks.append(_check("core", "fail", str(exc), required=True))
+    for tool, why in (
+        ("rustfmt", "formats and parse-checks the Rust"),
+        ("cargo", "needed by `check` and `verify`"),
+    ):
         version = tool_version(tool)
         checks.append(
             _check(tool, "ok" if version else "warn", version or f"not found on PATH ({why})")

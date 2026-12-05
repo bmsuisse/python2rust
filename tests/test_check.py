@@ -43,10 +43,11 @@ def test_errors_are_categorised_and_mapped_to_python(target_dir):
     cats = res["errors_by_category"]
     assert cats["type-mismatch"] == 1 and cats["unresolved-import"] == 1
     mismatch = next(e for e in res["diagnostics"] if e["category"] == "type-mismatch")
+    # no source map: the heuristic runs and says so
     assert (
         mismatch["file"] == "m.py"
         and mismatch["python_line"] == 5
-        and mismatch["mapped_by"] == "item"
+        and mismatch["mapped_by"] == "approximate"
     )
 
 
@@ -58,7 +59,8 @@ def test_error_inside_a_todo_maps_to_the_todo(target_dir):
         [check.CheckModule("m.py", rust, [todo], "def f(): ...\n")], target_dir=target_dir
     )
     first = res["diagnostics"][0]
-    assert first["mapped_by"] == "todo" and first["python_line"] == 7 and first["todo_id"] == "T1"
+    assert first["mapped_by"] == "approximate" and first["python_line"] == 7
+    assert first["todo_id"] == "T1"
 
 
 @needs_cargo
@@ -118,3 +120,29 @@ def test_missing_cargo_via_cli_exits_1_with_skipped(tmp_path):
 def test_deps_from_errors_are_usage_errors(tmp_path):
     with pytest.raises(Exception, match="does not exist"):
         check.read_dependencies(str(tmp_path / "nope.toml"))
+
+
+@needs_cargo
+def test_source_map_maps_errors_exactly(target_dir):
+    rust = (
+        "pub fn a() -> i64 {\n    1\n}\n\npub fn b() -> i64 {\n    let x: String = 1;\n    2\n}\n"
+    )
+    smap = [
+        {"rust_line": 1, "py_file": "m.py", "py_line": 3, "py_end_line": 4, "item": "a"},
+        {"rust_line": 5, "py_file": "m.py", "py_line": 10, "py_end_line": 14, "item": "b"},
+        {"rust_line": 6, "py_file": "m.py", "py_line": 12, "py_end_line": 12, "item": "b"},
+        {"rust_line": 7, "py_file": "m.py", "py_line": 13, "py_end_line": 13, "item": "b"},
+    ]
+    res = check.run_check(
+        [check.CheckModule("m.py", rust, [], "x = 1\n", smap)], target_dir=target_dir
+    )
+    err = res["diagnostics"][0]
+    assert (err["mapped_by"], err["python_line"], err["item"]) == ("source_map", 12, "b")
+
+
+def test_map_line_picks_the_preceding_entry():
+    smap = [{"rust_line": 3, "py_line": 1}, {"rust_line": 8, "py_line": 5}]
+    assert check.map_line(smap, 2) is None
+    assert check.map_line(smap, 3) == smap[0]
+    assert check.map_line(smap, 7) == smap[0]
+    assert check.map_line(smap, 9) == smap[1]

@@ -9,6 +9,7 @@ and their tests run end to end; the real core replaces it on merge.
 from __future__ import annotations
 
 import ast
+import hashlib
 from dataclasses import dataclass, field
 
 DIAGNOSTIC_CODES: dict[str, str] = {
@@ -61,6 +62,8 @@ class TranslateResult:
     diagnostics: tuple[Diagnostic, ...]
     todos: tuple[Todo, ...]
     stats: dict[str, int] = field(default_factory=dict)
+    # [{"rust_line", "py_file", "py_line", "py_end_line", "item"}], sorted by rust_line
+    source_map: tuple[dict[str, object], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -103,12 +106,18 @@ def _simple_expr(node: ast.expr) -> str | None:
     return None
 
 
+def _todo_id(code: str, kind: str, node: ast.AST) -> str:
+    """Stable id: a hash of the construct and the normalised snippet, not a counter."""
+    return hashlib.sha256(f"{code}|{kind}|{ast.unparse(node)}".encode()).hexdigest()[:10]
+
+
 def translate_source(
     source: str, path: str = "<string>", config: Config | None = None
 ) -> TranslateResult:
     diags: list[Diagnostic] = []
     todos: list[Todo] = []
     out: list[str] = []
+    smap: list[dict[str, object]] = []
     stats = dict.fromkeys(
         ("functions_total", "functions_clean", "models_total", "models_clean", "todo_count"), 0
     )
@@ -120,13 +129,28 @@ def translate_source(
         )
         return TranslateResult("", tuple(diags), (), stats)
 
-    def add_todo(node: ast.AST, code: str, kind: str, rust_head: str) -> None:
+    def emit(line: str, node: ast.AST | None = None, item: str = "") -> None:
+        out.append(line)
+        if node is not None:
+            start = getattr(node, "lineno", 1)
+            smap.append(
+                {
+                    "rust_line": len(out),
+                    "py_file": path,
+                    "py_line": start,
+                    "py_end_line": getattr(node, "end_lineno", start),
+                    "item": item,
+                }
+            )
+
+    def add_todo(node: ast.AST, code: str, kind: str, rust_head: str) -> str:
         snippet = ast.unparse(node)
         sensitive = next((w for w in _SENSITIVE if w in snippet), None)
         line = getattr(node, "lineno", 1)
+        tid = _todo_id(code, kind, node)
         todos.append(
             Todo(
-                id=f"T{len(todos) + 1}",
+                id=tid,
                 code=code,
                 file=path,
                 line=line,
@@ -150,6 +174,7 @@ def translate_source(
                 "translate by hand from the python snippet",
             )
         )
+        return tid
 
     for node in tree.body:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -168,9 +193,9 @@ def translate_source(
             expr = (
                 _simple_expr(first.value) if isinstance(first, ast.Return) and first.value else None
             )
-            out.append(head)
+            emit(head, node, node.name)
             if expr is not None:
-                out.append(f"    {expr}")
+                emit(f"    {expr}", first, node.name)
                 stats["functions_clean"] += 1
             else:
                 dynamic = any(
@@ -179,22 +204,26 @@ def translate_source(
                     and n.func.id in _DYNAMIC
                     for n in ast.walk(node)
                 )
-                add_todo(node, "PY2RS005" if dynamic else "PY2RS001", "function-body", head)
-                out.append(f'    todo!("python2rust: {node.name} at {path}:{node.lineno}")')
-            out.append("}")
+                tid = add_todo(node, "PY2RS005" if dynamic else "PY2RS001", "function-body", head)
+                emit(
+                    f'    todo!("python2rust:{tid} {node.name} at {path}:{node.lineno}")',
+                    node,
+                    node.name,
+                )
+            emit("}")
         elif isinstance(node, ast.ClassDef):
             stats["models_total"] += 1
             stats["models_clean"] += 1
-            out.append(f"pub struct {_ident(node.name)} {{")
+            emit(f"pub struct {_ident(node.name)} {{", node, node.name)
             for f in (n for n in node.body if isinstance(n, ast.AnnAssign)):
                 name = f.target.id if isinstance(f.target, ast.Name) else "_"
-                out.append(f"    pub {name}: {_rust_type(f.annotation) or '()'},")
-            out.append("}")
+                emit(f"    pub {name}: {_rust_type(f.annotation) or '()'},", f, node.name)
+            emit("}")
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             ty = _rust_type(node.annotation)
             val = _simple_expr(node.value) if node.value else None
             if ty and val:
-                out.append(f"pub const {node.target.id}: {ty} = {val};")
-        out.append("")
+                emit(f"pub const {node.target.id}: {ty} = {val};", node, node.target.id)
+        emit("")
     stats["todo_count"] = len(todos)
-    return TranslateResult("\n".join(out), tuple(diags), tuple(todos), stats)
+    return TranslateResult("\n".join(out), tuple(diags), tuple(todos), stats, tuple(smap))

@@ -2,12 +2,17 @@
 
 The scratch crate is a throwaway workspace of its own, so it never touches the user's project.
 Each translated file becomes one module (`m000`, `m001`, ...). rustc keeps going past a broken
-module, so a single `cargo check` covers a whole corpus.
+module, so a single `cargo check` covers a whole corpus. The same scratch crate runs `cargo clippy`
+and `cargo test` for `verify`.
+
+Rust lines map to Python lines through the core's `source_map` (exact). Only when a module has no
+source map does a regex/window heuristic run, and its results are labelled `mapped_by: "approximate"`.
 """
 
 from __future__ import annotations
 
 import ast
+import bisect
 import json
 import os
 import re
@@ -70,6 +75,12 @@ class CheckModule:
     rust: str
     todos: list[dict[str, Any]] = field(default_factory=list)
     python: str | None = None
+    # core source map: [{"rust_line", "py_file", "py_line", "py_end_line", "item"}]
+    source_map: list[dict[str, Any]] | None = None
+
+    def __post_init__(self) -> None:
+        if self.source_map is not None:
+            self.source_map = sorted(self.source_map, key=lambda e: e["rust_line"])
 
 
 def categorize(code: str | None) -> str:
@@ -163,64 +174,95 @@ def _python_defs(source: str | None) -> dict[str, int]:
     return defs
 
 
+def map_line(source_map: list[dict[str, Any]], rust_line: int) -> dict[str, Any] | None:
+    """The source-map entry covering `rust_line`: the one with the largest rust_line <= it."""
+    keys = [e["rust_line"] for e in source_map]
+    i = bisect.bisect_right(keys, rust_line) - 1
+    return source_map[i] if i >= 0 else None
+
+
 def locate(module: CheckModule, rust_line: int, defs: dict[str, int]) -> dict[str, Any]:
-    """Map a Rust line to a Python line: through a todo!() it sits in, else the enclosing item."""
+    """Map a Rust line to Python: exactly via the source map, else approximately (labelled)."""
+    todo_id = next((t["id"] for t in module.todos if t["rust_line"] == rust_line), None)
+    if module.source_map:
+        if e := map_line(module.source_map, rust_line):
+            return {
+                "python_line": e["py_line"],
+                "mapped_by": "source_map",
+                "item": e.get("item"),
+                "todo_id": todo_id,
+            }
+        return {"python_line": None, "mapped_by": None, "item": None, "todo_id": todo_id}
     lo, hi = _TODO_WINDOW
     for t in module.todos:
         if t["rust_line"] + lo <= rust_line <= t["rust_line"] + hi:
-            return {"python_line": t["line"], "mapped_by": "todo", "todo_id": t["id"]}
+            return {
+                "python_line": t["line"],
+                "mapped_by": "approximate",
+                "item": None,
+                "todo_id": t["id"],
+            }
     lines = module.rust.splitlines()
     for i in range(min(rust_line, len(lines)) - 1, -1, -1):
         m = _ITEM.match(lines[i])
         if m and (name := m.group(1) or m.group(2)) in defs:
-            return {"python_line": defs[name], "mapped_by": "item", "todo_id": None}
-    return {"python_line": None, "mapped_by": None, "todo_id": None}
+            return {
+                "python_line": defs[name],
+                "mapped_by": "approximate",
+                "item": name,
+                "todo_id": todo_id,
+            }
+    return {"python_line": None, "mapped_by": None, "item": None, "todo_id": todo_id}
 
 
-def _parse_cargo_json(
-    stdout: str, modules: list[CheckModule], names: list[str]
-) -> tuple[list[dict[str, Any]], int]:
+def diagnostics_from(
+    messages: list[dict[str, Any]],
+    modules: list[CheckModule],
+    names: list[str],
+    *,
+    levels: tuple[str, ...] = ("error",),
+) -> list[dict[str, Any]]:
+    """Turn rustc/clippy `compiler-message`s into diagnostics with category and Python line."""
     by_file = {f"src/{n}.rs": (n, m) for n, m in zip(names, modules, strict=True)}
     defs = {n: _python_defs(m.python) for n, m in zip(names, modules, strict=True)}
-    errors: list[dict[str, Any]] = []
-    warnings = 0
-    for raw in stdout.splitlines():
-        try:
-            msg = json.loads(raw)
-        except ValueError:
-            continue
-        if msg.get("reason") != "compiler-message":
-            continue
+    out: list[dict[str, Any]] = []
+    for msg in messages:
         d = msg["message"]
-        if d.get("level") == "warning":
-            warnings += 1
+        level = "error" if str(d.get("level", "")).startswith("error") else d.get("level")
+        if level not in levels:
             continue
-        if d.get("level") not in ("error", "error: internal compiler error"):
-            continue
-        if d["message"].startswith(("aborting due to", "could not compile")):
+        if d["message"].startswith(("aborting due to", "could not compile")) or (
+            level == "warning" and "generated" in d["message"] and "warning" in d["message"]
+        ):
             continue
         code = (d.get("code") or {}).get("code")
         span = next((s for s in d.get("spans", []) if s.get("is_primary")), None)
         mod_name, module = by_file.get(span["file_name"] if span else "", (None, None))
-        where = {"python_line": None, "mapped_by": None, "todo_id": None}
+        where: dict[str, Any] = {
+            "python_line": None,
+            "mapped_by": None,
+            "item": None,
+            "todo_id": None,
+        }
         if module and span and mod_name:
             where = locate(module, span["line_start"], defs[mod_name])
-        errors.append(
+        out.append(
             {
                 "file": module.name if module else None,
                 "rust_file": span["file_name"] if span else None,
                 "rust_line": span["line_start"] if span else None,
                 "rust_col": span["column_start"] if span else None,
+                "level": level,
                 "code": code,
-                "category": categorize(code),
+                "category": categorize(code) if level == "error" else "lint",
                 "message": d["message"],
                 **where,
             }
         )
-    errors.sort(
+    out.sort(
         key=lambda e: (e["file"] or "", e["rust_line"] or 0, e["rust_col"] or 0, e["code"] or "")
     )
-    return errors, warnings
+    return out
 
 
 def tool_version(tool: str) -> str | None:
@@ -234,9 +276,103 @@ def tool_version(tool: str) -> str | None:
     return out.stdout.strip() or None
 
 
+def clippy_version() -> str | None:
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        return None
+    try:
+        out = subprocess.run(
+            [cargo, "clippy", "--version"], capture_output=True, text=True, timeout=30
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+
+
 def _cache_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     return Path(base) / "python2rust" / "check-target"
+
+
+@dataclass
+class CargoRun:
+    """Raw outcome of one cargo invocation in the scratch crate."""
+
+    status: str  # "ran" | "skipped" | "failed"
+    reason: str | None = None
+    version: str | None = None
+    available: bool = False
+    returncode: int | None = None
+    messages: list[dict[str, Any]] = field(default_factory=list)  # compiler-message records
+    text: str = ""  # non-JSON stdout (test output)
+    stderr: str = ""
+    names: list[str] = field(default_factory=list)
+    scratch_dir: str | None = None
+
+
+def run_cargo(
+    modules: list[CheckModule],
+    sub: str = "check",
+    *,
+    deps_from: str | None = None,
+    offline: bool = False,
+    timeout: float = 300,
+    target_dir: str | None = None,
+    keep: bool = False,
+) -> CargoRun:
+    """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo."""
+    deps = read_dependencies(deps_from) if deps_from else {}
+    run = CargoRun("skipped")
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        run.reason = (
+            "cargo was not found on PATH; install Rust (https://rustup.rs) to compile-check"
+        )
+        return run
+    run.available, run.version = True, tool_version("cargo")
+    if sub == "clippy" and clippy_version() is None:
+        run.reason = "clippy is not installed (rustup component add clippy)"
+        return run
+    tmp = Path(tempfile.mkdtemp(prefix="python2rust-check-"))
+    try:
+        crate = tmp / "crate"
+        run.names = write_scratch_crate(crate, modules, deps)
+        tdir = Path(target_dir) if target_dir else _cache_dir()
+        tdir.mkdir(parents=True, exist_ok=True)
+        cmd = [cargo, sub, "--message-format=json", "--color=never", "--target-dir", str(tdir)]
+        cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (["--offline"] if offline else [])
+        if sub == "test":
+            cmd += ["--no-fail-fast"]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            run.status, run.reason = "failed", f"cargo {sub} timed out after {timeout:g}s"
+            return run
+        run.status, run.returncode, run.stderr = "ran", proc.returncode, proc.stderr
+        text: list[str] = []
+        for raw in proc.stdout.splitlines():
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                text.append(raw)
+                continue
+            if isinstance(msg, dict) and msg.get("reason") == "compiler-message":
+                run.messages.append(msg)
+        run.text = "\n".join(text)
+        return run
+    finally:
+        if keep:
+            run.scratch_dir = str(tmp)
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cargo_failure(run: CargoRun, errors: list[dict[str, Any]]) -> str | None:
+    """Reason when cargo failed without a rustc error (dependency resolution, manifest, offline)."""
+    if run.returncode and not errors:
+        tail = "\n".join(run.stderr.strip().splitlines()[-8:])
+        return f"cargo exited {run.returncode}: {tail}"
+    return None
 
 
 def run_check(
@@ -248,8 +384,7 @@ def run_check(
     target_dir: str | None = None,
     keep: bool = False,
 ) -> dict[str, Any]:
-    """Run `cargo check` over `modules`; never raises for a missing cargo (status "skipped")."""
-    deps = read_dependencies(deps_from) if deps_from else {}
+    """Run `cargo check` over `modules`; a missing cargo is status "skipped", never success."""
     result: dict[str, Any] = {
         "available": False,
         "version": None,
@@ -262,46 +397,33 @@ def run_check(
         "diagnostics": [],
         "scratch_dir": None,
     }
-    cargo = shutil.which("cargo")
-    if cargo is None:
-        result["reason"] = (
-            "cargo was not found on PATH; install Rust (https://rustup.rs) to compile-check"
+    if modules:
+        run = run_cargo(
+            modules, "check", deps_from=deps_from, offline=offline, timeout=timeout,
+            target_dir=target_dir, keep=keep,
+        )  # fmt: skip
+    else:
+        run = CargoRun(
+            "ran", "nothing to compile", tool_version("cargo"), shutil.which("cargo") is not None, 0
         )
+    result.update(
+        available=run.available, version=run.version, reason=run.reason, scratch_dir=run.scratch_dir
+    )
+    if run.status != "ran":
+        result["status"] = run.status
         return result
-    result.update(available=True, version=tool_version("cargo"))
-    if not modules:
-        result.update(status="ok", reason="nothing to compile")
-        return result
-    tmp = Path(tempfile.mkdtemp(prefix="python2rust-check-"))
-    try:
-        crate = tmp / "crate"
-        names = write_scratch_crate(crate, modules, deps)
-        tdir = Path(target_dir) if target_dir else _cache_dir()
-        tdir.mkdir(parents=True, exist_ok=True)
-        cmd = [cargo, "check", "--message-format=json", "--color=never", "--target-dir", str(tdir)]
-        cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (["--offline"] if offline else [])
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            result.update(status="failed", reason=f"cargo check timed out after {timeout:g}s")
-            return result
-        errors, warnings = _parse_cargo_json(proc.stdout, modules, names)
-        result.update(
-            errors=len(errors),
-            warnings=warnings,
-            diagnostics=errors,
-            errors_by_category=dict(sorted(Counter(e["category"] for e in errors).items())),
-        )
-        if errors:
-            result["status"] = "errors"
-        elif proc.returncode == 0:
-            result["status"] = "ok"
-        else:  # cargo failed without a rustc error: dependency resolution, manifest, offline cache
-            tail = "\n".join(proc.stderr.strip().splitlines()[-8:])
-            result.update(status="failed", reason=f"cargo exited {proc.returncode}: {tail}")
-        return result
-    finally:
-        if keep:
-            result["scratch_dir"] = str(tmp)
-        else:
-            shutil.rmtree(tmp, ignore_errors=True)
+    errors = diagnostics_from(run.messages, modules, run.names)
+    warnings = sum(1 for m in run.messages if m["message"].get("level") == "warning")
+    result.update(
+        errors=len(errors),
+        warnings=warnings,
+        diagnostics=errors,
+        errors_by_category=dict(sorted(Counter(e["category"] for e in errors).items())),
+    )
+    if errors:
+        result["status"] = "errors"
+    elif (failure := cargo_failure(run, errors)) is not None:
+        result.update(status="failed", reason=failure)
+    else:
+        result["status"] = "ok"
+    return result

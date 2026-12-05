@@ -1,9 +1,9 @@
-"""`constructs`: the Python constructs python2rust knows about, with status and phase.
+"""`constructs`: which Python constructs the translator handles, as reported by the core.
 
-Status values: `supported` (translated), `partial` (translated for the common shape, TODO for the
-rest), `planned` (on the roadmap, emits a TODO today), `todo-by-design` (never translated
-automatically; always a TODO plus a diagnostic). If the core exports its own `CONSTRUCTS` list it
-replaces this table, so the numbers stay in sync with what is actually implemented.
+The core owns this truth: it exports `CONSTRUCTS`, a list of
+`{"id", "description", "status", "phase", "note"}` records. python2rust makes no support claims of
+its own. If the core does not export the list, the known construct ids are shown with status
+`unknown` and a note saying so; measure with `coverage` instead.
 """
 
 from __future__ import annotations
@@ -13,98 +13,55 @@ from typing import Any
 from python2rust._core import get_core
 from python2rust.ops import envelope
 
-# (id, description, status, phase, note)
-_TABLE: list[tuple[str, str, str, str, str]] = [
-    ("module-constant", "Annotated module-level constants", "supported", "P0", ""),
-    (
-        "function-simple",
-        "Annotated def with scalar/list/dict/Optional types",
-        "partial",
-        "P0",
-        "bodies beyond expressions and simple control flow become TODO",
-    ),
-    ("dataclass", "@dataclass and plain annotated classes -> struct", "supported", "P0", ""),
-    ("typeddict-namedtuple", "TypedDict and NamedTuple -> struct", "supported", "P0", ""),
-    (
-        "enum",
-        "enum.Enum / StrEnum / Literal[...] -> enum",
-        "supported",
-        "P0",
-        "int-valued Literal is a TODO",
-    ),
-    (
-        "pydantic-model",
-        "pydantic BaseModel with Field constraints -> serde struct",
-        "partial",
-        "P0",
-        "validators beyond Field constraints are TODO",
-    ),
-    ("exception-class", "Exception subclasses -> error enum/struct", "planned", "P1", ""),
-    ("if-for-while", "if / for / while / break / continue", "planned", "P1", ""),
-    (
-        "comprehension",
-        "list/set/dict comprehensions and generator expressions",
-        "planned",
-        "P1",
-        "",
-    ),
-    ("fstring", "f-strings and str.format", "planned", "P1", ""),
-    ("try-except", "try / except / finally -> Result and ?", "planned", "P2", ""),
-    ("async-await", "async def / await / async with / async for", "planned", "P2", ""),
-    ("walrus", "named expressions (:=)", "planned", "P2", ""),
-    ("match-statement", "match / case structural patterns", "planned", "P2", ""),
-    ("lambda-closure", "lambda and nested functions", "planned", "P2", ""),
-    ("with-statement", "context managers", "planned", "P2", ""),
-    (
-        "stdlib-calls",
-        "calls into mapped stdlib/third-party modules (library_map)",
-        "partial",
-        "P1",
-        "unmapped imports are a TODO (see config)",
-    ),
-    ("generics", "PEP 695 generics and type aliases", "planned", "P3", ""),
-    ("kwargs-args", "*args / **kwargs forwarding", "todo-by-design", "-", "no static Rust form"),
-    (
-        "dynamic-attr",
-        "getattr / setattr / hasattr with computed names",
-        "todo-by-design",
-        "-",
-        "no static Rust form",
-    ),
-    ("eval-exec", "eval / exec / globals() / __import__", "todo-by-design", "-", ""),
-    (
-        "metaclass-monkeypatch",
-        "metaclasses, __getattr__, monkeypatching, type() construction",
-        "todo-by-design",
-        "-",
-        "",
-    ),
-    (
-        "shared-mutation",
-        "aliased mutable state across closures or threads",
-        "todo-by-design",
-        "-",
-        "ownership cannot be inferred safely",
-    ),
+# Construct ids and descriptions only. No status: that comes from the core.
+_KNOWN: list[tuple[str, str]] = [
+    ("module-constant", "annotated module-level constants"),
+    ("function", "annotated def with scalar, list, dict and Optional types"),
+    ("dataclass", "@dataclass and plain annotated classes"),
+    ("typeddict-namedtuple", "TypedDict and NamedTuple"),
+    ("enum", "enum.Enum, StrEnum and Literal[...]"),
+    ("pydantic-model", "pydantic BaseModel with Field constraints"),
+    ("exception-class", "Exception subclasses"),
+    ("control-flow", "if / for / while / break / continue"),
+    ("comprehension", "list, set and dict comprehensions and generator expressions"),
+    ("fstring", "f-strings and str.format"),
+    ("try-except", "try / except / finally"),
+    ("async-await", "async def / await / async with / async for"),
+    ("walrus", "named expressions (:=)"),
+    ("match-statement", "match / case"),
+    ("lambda-closure", "lambda and nested functions"),
+    ("with-statement", "context managers"),
+    ("library-calls", "calls into mapped stdlib or third-party modules"),
+    ("generics", "PEP 695 generics and type aliases"),
+    ("kwargs-args", "*args / **kwargs forwarding"),
+    ("dynamic-attr", "getattr / setattr / hasattr with computed names"),
+    ("eval-exec", "eval / exec / globals() / __import__"),
 ]
+
+FALLBACK_NOTE = (
+    "this core does not export CONSTRUCTS, so support status is unknown; "
+    "run `python2rust coverage PATH` to measure what translates"
+)
 
 
 def constructs_doc() -> dict[str, Any]:
     custom = getattr(get_core(), "CONSTRUCTS", None)
-    rows = (
-        custom
-        if custom is not None
-        else [dict(id=i, description=d, status=s, phase=p, note=n) for i, d, s, p, n in _TABLE]
-    )
-    return envelope("constructs", constructs=list(rows))
+    if custom is not None:
+        rows = [
+            {"phase": "-", "note": "", **(r if isinstance(r, dict) else dict(r))} for r in custom
+        ]
+        return envelope("constructs", source="core", note="", constructs=rows)
+    rows = [
+        {"id": i, "description": d, "status": "unknown", "phase": "-", "note": ""}
+        for i, d in _KNOWN
+    ]
+    return envelope("constructs", source="fallback", note=FALLBACK_NOTE, constructs=rows)
 
 
 def constructs_text(doc: dict[str, Any]) -> str:
     rows = doc["constructs"]
-    w = max(len(r["id"]) for r in rows)
-    return (
-        "\n".join(
-            f"{r['id']:<{w}}  {r['status']:<14} {r['phase']:<3} {r['description']}" for r in rows
-        )
-        + "\n"
-    )
+    w = max((len(r["id"]) for r in rows), default=0)
+    lines = [f"{r['id']:<{w}}  {r['status']:<14} {r['phase']:<3} {r['description']}" for r in rows]
+    if doc["note"]:
+        lines += ["", f"note: {doc['note']}"]
+    return "\n".join(lines) + "\n"
