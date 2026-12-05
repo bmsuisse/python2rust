@@ -140,8 +140,15 @@ Guard rails:
   `unsure`, ill-formed or non-JSON answers count as `different`;
 - a judged `same` must be confirmed by a second, independently phrased call with the outputs swapped;
   two calls that disagree are not `same`;
-- results are cached on disk in `.python2rust/cache/judge/` keyed by the outputs, profile, prompt
-  version and backend name and model, so a rerun costs nothing;
+- results are cached on disk, outside the project, in the per-user cache directory
+  (`$XDG_CACHE_HOME/python2rust/judge/`, else `~/.cache/python2rust/judge/`), keyed by a hash of the
+  Python source, the Rust source (comments and layout ignored), the arguments, both outputs, the
+  profile, the prompt version, the backend and the model. Every entry carries an HMAC under a
+  per-machine secret that is not in the project (`$XDG_CACHE_HOME/python2rust/secret`, mode 0600), so an
+  entry edited by hand, copied from another machine or moved to another key is ignored and the pair
+  is judged again. A cached `same` is trusted for seven days only, and `apply` never trusts one: it
+  asks again with the double call (a judged result in the `apply` document always has
+  `cached: false`). The cache saves calls; it is never the reason a fix is accepted;
 - `--judge-budget N` (default 20) bounds the calls. A function with many soft differences has its
   simplest representatives per kind of difference judged, not every case;
 - judged passes are `passed-judged`, listed with the judge's reasons under `judged`, never counted as

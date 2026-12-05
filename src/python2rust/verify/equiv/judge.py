@@ -9,14 +9,24 @@ is temperature 0. Because a wrong `same` is the costly error, a primary `same` m
 a second, independently phrased call with the outputs swapped; anything else (`different`,
 `unsure`, ill-formed output, disagreement) is `different`. `unjudged` is not a verdict about the
 pair: the budget ran out or the backend failed.
+
+Verdicts are cached outside the project (`default_cache_dir()`: the per-user cache directory next
+to the keystore secret), keyed by everything a verdict depends on (both sources, the arguments,
+both outputs, the profile, the prompt version, the backend and the model), and every entry carries
+an HMAC under that secret: an entry edited by hand, copied from another machine or moved to another
+key does not verify and is ignored. A cached `same` is not trusted for long (`CACHE_MAX_AGE`) and,
+where the caller asks (`reconfirm_same`, which `apply` does), not at all: it is asked again with the
+double call. The cache saves calls; it is never the reason a fix is accepted.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
+import time
 from dataclasses import asdict, dataclass, replace
 from importlib.resources import files
 from pathlib import Path
@@ -26,6 +36,8 @@ from python2rust.agent.agents import Backend, extract_json_object
 from python2rust.agent.rustlex import LexError, lex
 
 PROMPT_VERSION = "judge_v2"
+CACHE_MAX_AGE = 7 * 24 * 3600  # seconds a cached `same` stays usable
+_MAC_PURPOSE = "judge-cache"
 VERDICTS = ("same", "different", "unsure")
 
 _SECTION = re.compile(r"^<!-- (system|user:primary|user:confirm|user:spot) -->[ \t]*$", re.M)
@@ -109,6 +121,18 @@ def clean_case(case: JudgeCase) -> JudgeCase:
     return replace(case, rust_source=UNLEXABLE_RUST if stripped is None else stripped)
 
 
+def _now() -> float:
+    return time.time()
+
+
+def default_cache_dir() -> Path:
+    """The judge cache: per user and machine, never inside a project (nothing there can edit it
+    into a verdict, and it is not committed by accident). `$XDG_CACHE_HOME`-aware."""
+    from python2rust.verify import keystore
+
+    return keystore.secret_path().parent / "judge"
+
+
 def _dump(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
 
@@ -154,9 +178,11 @@ class Judge:
         cache_dir: Path | None = None,
         budget: int = 20,
         model: str = "",
+        reconfirm_same: bool = False,
     ):
         self.backend, self.profile, self.cache_dir = backend, profile, cache_dir
         self.budget, self.model = budget, model
+        self.reconfirm_same = reconfirm_same  # a cached `same` is only a hint: ask again
         self.calls_used = self.cache_hits = self.spot_calls = 0
         self._prompts = load_prompts()
 
@@ -166,7 +192,8 @@ class Judge:
     def judge(self, case: JudgeCase) -> JudgeResult:
         case = clean_case(case)
         key = self._cache_key(case)
-        if (hit := self._cache_get(key)) is not None:
+        hit = self._cache_get(key)
+        if hit is not None and not (hit["verdict"] == "same" and self.reconfirm_same):
             self.cache_hits += 1
             return JudgeResult(**hit, calls=0, cached=True)
         start = self.calls_used
@@ -264,6 +291,10 @@ class Judge:
         parts = [
             case.function,
             hashlib.sha256(case.python_source.encode()).hexdigest(),
+            hashlib.sha256(
+                " ".join((case.rust_source or "").split()).encode()
+            ).hexdigest(),  # layout-blind
+            _dump(case.args),
             _dump(case.python_output),
             _dump(case.rust_output),
             self.profile,
@@ -273,33 +304,55 @@ class Judge:
         ]
         return hashlib.sha256(_dump(parts).encode()).hexdigest()
 
+    @staticmethod
+    def _signed(key: str, entry: dict[str, Any]) -> bytes:
+        return key.encode() + b"\n" + _dump(entry).encode()  # bound to its key: not movable
+
     def _cache_get(self, key: str) -> dict[str, Any] | None:
+        """The verified entry for `key` (verdict, reason, confidence, confirmed), else None."""
         if self.cache_dir is None:
             return None
+        from python2rust.verify import keystore
+
         try:
             data = json.loads((self.cache_dir / f"{key}.json").read_text(encoding="utf-8"))
-            if data["verdict"] in ("same", "different") and isinstance(data["reason"], str):
-                return {
-                    "verdict": data["verdict"],
-                    "reason": data["reason"],
-                    "confidence": data.get("confidence"),
-                    "confirmed": bool(data.get("confirmed")),
-                }
+            entry = data["entry"]
+            if not keystore.verify_mac(_MAC_PURPOSE, self._signed(key, entry), data["mac"]):
+                return None
+            if entry["verdict"] not in ("same", "different") or not isinstance(
+                entry["reason"], str
+            ):
+                return None
+            if entry["verdict"] == "same":
+                age = _now() - float(entry["created"])
+                if not entry["confirmed"] or not -60 <= age <= CACHE_MAX_AGE:
+                    return None  # a `same` that was never double-called, stale or from the future
+            return {
+                "verdict": entry["verdict"],
+                "reason": entry["reason"],
+                "confidence": entry.get("confidence"),
+                "confirmed": bool(entry["confirmed"]),
+            }
         except OSError, ValueError, KeyError, TypeError:
-            pass
-        return None
+            return None
 
     def _cache_put(self, key: str, result: JudgeResult) -> None:
         if self.cache_dir is None:
             return
+        from python2rust.verify import keystore
+
         entry = {
             "verdict": result.verdict,
             "reason": result.reason,
             "confidence": result.confidence,
             "confirmed": result.confirmed,
+            "created": _now(),
         }
         try:
-            self.cache_dir.mkdir(parents=True, exist_ok=True)
-            (self.cache_dir / f"{key}.json").write_text(_dump(entry), encoding="utf-8")
+            tag = keystore.mac(_MAC_PURPOSE, self._signed(key, entry))
+            self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = self.cache_dir / f".{key}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            tmp.write_text(_dump({"entry": entry, "mac": tag}), encoding="utf-8")
+            os.replace(tmp, self.cache_dir / f"{key}.json")
         except OSError:
-            pass
+            pass  # no secret, no cache: the verdict still stands for this run

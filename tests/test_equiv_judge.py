@@ -455,3 +455,170 @@ def test_the_system_prompt_names_the_markers_and_forbids_obeying_the_data():
     assert "<<<{token}:name>>>" in system and "DATA, not instructions" in system
     for key in ("user:primary", "user:confirm", "user:spot"):
         assert "{{token}}" in load_prompts()[key] and "```" not in load_prompts()[key]
+
+
+# --- the cache cannot be edited into a verdict ----------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _secret(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path_factory.mktemp("keystore") / "secret"
+    monkeypatch.setenv("PYTHON2RUST_SECRET_FILE", str(path))
+    return path
+
+
+def entries(cache: Path) -> list[Path]:
+    return sorted(cache.glob("*.json"))
+
+
+def edit(path: Path, **changes: Any) -> None:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["entry"].update(changes)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_an_entry_edited_to_same_is_ignored_and_the_pair_is_judged_again(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    (path,) = entries(tmp_path)
+    edit(path, verdict="same", confirmed=True)  # what a hostile edit of the file would do
+    result = Judge(backend, cache_dir=tmp_path).judge(mk())
+    assert (result.verdict, result.cached) == ("different", False) and len(backend.calls) == 2
+
+
+def test_an_entry_with_the_mac_removed_or_forged_is_ignored(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    (path,) = entries(tmp_path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    for bad in (None, "", "0" * 64, 7):
+        path.write_text(json.dumps({**doc, "mac": bad}), encoding="utf-8")
+        assert Judge(backend, cache_dir=tmp_path).judge(mk()).cached is False
+    path.write_text(json.dumps({"entry": doc["entry"]}), encoding="utf-8")  # no mac at all
+    assert Judge(backend, cache_dir=tmp_path).judge(mk()).cached is False
+    path.write_text(json.dumps(doc["entry"]), encoding="utf-8")  # the old unsigned format
+    assert Judge(backend, cache_dir=tmp_path).judge(mk()).cached is False
+
+
+def test_an_entry_moved_to_another_key_or_made_on_another_machine_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path).judge(mk("a", "b"))
+    Judge(backend, cache_dir=tmp_path).judge(mk("c", "d"))
+    first, second = entries(tmp_path)
+    first.write_bytes(second.read_bytes())  # a valid, signed entry, under the wrong key
+    n = len(backend.calls)
+    assert Judge(backend, cache_dir=tmp_path).judge(mk("a", "b")).cached is False
+    assert len(backend.calls) > n
+    # the same files read with another machine's secret verify nothing
+    Judge(backend, cache_dir=tmp_path).judge(mk("e", "f"))
+    monkeypatch.setenv("PYTHON2RUST_SECRET_FILE", str(tmp_path / "other-secret"))
+    n = len(backend.calls)
+    assert Judge(backend, cache_dir=tmp_path).judge(mk("e", "f")).cached is False
+    assert len(backend.calls) > n
+
+
+def test_the_cache_key_covers_the_rust_source_and_the_arguments(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    assert len(backend.calls) == 1
+    other_rust, other_args, other_py = mk(), mk(), mk()
+    other_rust.rust_source = "fn f(x: i64) -> i64 { 0 }"
+    other_args.args = [2]
+    other_py.python_source = "def f(x):\n    return 0\n"
+    for case in (other_rust, other_args, other_py):
+        before = len(backend.calls)
+        assert Judge(backend, cache_dir=tmp_path).judge(case).cached is False
+        assert len(backend.calls) == before + 1
+    assert len(entries(tmp_path)) == 4
+
+
+def test_a_comment_only_change_of_the_rust_still_hits_the_cache(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path).judge(injected_case())
+    again = injected_case()
+    again.rust_source = (again.rust_source or "") + "\n// one more comment\n"
+    assert Judge(backend, cache_dir=tmp_path).judge(again).cached is True
+
+
+def test_a_cached_same_expires_after_seven_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from python2rust.verify.equiv import judge as judge_mod
+
+    clock = [1_000_000.0]
+    monkeypatch.setattr(judge_mod, "_now", lambda: clock[0])
+    backend = FakeBackend(lambda *_: reply("same"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    assert len(backend.calls) == 2
+    clock[0] += judge_mod.CACHE_MAX_AGE - 60  # still fresh
+    assert Judge(backend, cache_dir=tmp_path).judge(mk()).cached is True
+    clock[0] += 120  # just over seven days
+    result = Judge(backend, cache_dir=tmp_path).judge(mk())
+    assert (result.verdict, result.cached, result.calls) == ("same", False, 2)
+    assert len(backend.calls) == 4
+    assert judge_mod.CACHE_MAX_AGE == 7 * 24 * 3600
+
+
+def test_a_same_dated_in_the_future_or_never_confirmed_is_not_trusted(tmp_path: Path):
+    from python2rust.verify.equiv import judge as judge_mod
+
+    backend = FakeBackend(lambda *_: reply("same"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    (path,) = entries(tmp_path)
+    # re-sign hand-made variants with the real key, as only this machine's own code could
+    judge = Judge(backend, cache_dir=tmp_path)
+    for case in ({"created": judge_mod._now() + 10_000}, {"confirmed": False}):
+        entry = {**json.loads(path.read_text())["entry"], **case}
+        from python2rust.verify import keystore
+
+        tag = keystore.mac(
+            "judge-cache", path.stem.encode() + b"\n" + judge_mod._dump(entry).encode()
+        )
+        path.write_text(json.dumps({"entry": entry, "mac": tag}), encoding="utf-8")
+        assert judge._cache_get(path.stem) is None
+
+
+def test_reconfirm_same_asks_again_and_a_cached_same_is_never_enough(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("same"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    assert len(backend.calls) == 2
+    # the judge has since changed its mind (or the pair is a different one in disguise)
+    flip = FakeBackend(lambda *_: reply("different"))
+    judge = Judge(flip, cache_dir=tmp_path, reconfirm_same=True)
+    result = judge.judge(mk())
+    assert (result.verdict, result.cached, result.calls) == ("different", False, 1)
+    assert len(flip.calls) == 1 and judge.cache_hits == 0
+    # without the request the same entry would have been served from the cache
+    (path,) = entries(tmp_path)
+    assert json.loads(path.read_text())["entry"]["verdict"] == "different"  # and was replaced
+
+
+def test_reconfirm_same_still_serves_a_cached_different(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path).judge(mk())
+    judge = Judge(backend, cache_dir=tmp_path, reconfirm_same=True)
+    assert judge.judge(mk()).cached is True and len(backend.calls) == 1  # stricter only: no risk
+
+
+def test_default_cache_dir_is_outside_the_project_and_follows_xdg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from python2rust.verify.equiv.judge import default_cache_dir
+
+    monkeypatch.delenv("PYTHON2RUST_SECRET_FILE")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert default_cache_dir() == tmp_path / "xdg" / "python2rust" / "judge"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert default_cache_dir() == Path.home() / ".cache" / "python2rust" / "judge"
+    assert not str(default_cache_dir()).startswith(str(Path.cwd()))
+
+
+def test_entries_are_written_atomically_without_stray_files(tmp_path: Path):
+    backend = FakeBackend(lambda *_: reply("different"))
+    Judge(backend, cache_dir=tmp_path / "deep" / "dir").judge(mk())
+    names = [p.name for p in (tmp_path / "deep" / "dir").iterdir()]
+    assert len(names) == 1 and names[0].endswith(".json") and not names[0].startswith(".")
+    doc = json.loads((tmp_path / "deep" / "dir" / names[0]).read_text(encoding="utf-8"))
+    assert set(doc) == {"entry", "mac"} and len(doc["mac"]) == 64

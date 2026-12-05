@@ -22,7 +22,7 @@ import random
 import re
 import shutil
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +39,7 @@ from python2rust.verify.equiv.harness import (
     make_workdir,
     rust_models,
 )
-from python2rust.verify.equiv.judge import PROMPT_VERSION, Judge, JudgeCase
+from python2rust.verify.equiv.judge import PROMPT_VERSION, Judge, JudgeCase, default_cache_dir
 from python2rust.verify.equiv.procs import PythonRunner, RustRunner
 from python2rust.verify.equiv.types import (
     BOUNDARY_INTS,
@@ -99,7 +99,10 @@ class EquivOptions:
     judge_budget: int = 20
     spot_check: int = 0
     accept_judged: bool = False
+    # Callers pass the project's old cache path: any non-None value only switches the judge cache on.
+    # Entries live outside the project (`judge.default_cache_dir()`), MAC-signed.
     judge_cache: Path | None = None
+    judge_reconfirm: bool = False  # a cached `same` is asked again (apply sets this)
     python_path: list[str] = field(default_factory=list)
     use_hypothesis: bool = True
     deps_from: str | None = None
@@ -828,8 +831,9 @@ def _run(
         Judge(
             opts.backend,
             profile=opts.profile.to_dict(),
-            cache_dir=opts.judge_cache,
+            cache_dir=default_cache_dir() if opts.judge_cache is not None else None,
             budget=opts.judge_budget,
+            reconfirm_same=opts.judge_reconfirm,
             model=getattr(opts.backend, "model", ""),
         )
         if opts.backend is not None and opts.compare != "strict"
@@ -1219,10 +1223,13 @@ def equiv_for_function(
     """Equivalence of one function of `modules[index]` (the `apply` gate): the `equiv` apply fields.
 
     `modules` is the whole crate the function lives in (project mode: its import component) and
-    `files` its ladder verdicts; only the one function is compared.
+    `files` its ladder verdicts; only the one function is compared. A cached judge `same` is never
+    enough here: it is asked again (`judge_reconfirm`), so a judged result in the document always
+    has `cached: false`.
     """
     from python2rust.verify.ladder import Unit
 
+    opts = replace(opts, judge_reconfirm=True)
     fl = files[index]
     doc = run_equiv([Unit(m) for m in modules], files, opts, only=function, only_file=index)
     fn = next((f for f in fl["functions"] if f["function"] == function), None)

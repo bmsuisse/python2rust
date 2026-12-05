@@ -64,8 +64,10 @@ def meta(tmp_path: Path) -> dict[str, Any]:
 
 
 @pytest.fixture(autouse=True)
-def _target(target_dir, monkeypatch):
+def _target(target_dir, monkeypatch, tmp_path):
     monkeypatch.setenv("PYTHON2RUST_TARGET_DIR", target_dir)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))  # judge cache and keystore secret
+    monkeypatch.delenv("PYTHON2RUST_SECRET_FILE", raising=False)
 
 
 @needs_cargo
@@ -199,3 +201,21 @@ def test_judged_accepted_by_names_who_vouched():
     assert by(judged, review=True) is None and by(judged, review=True, flag=True) is None
     assert by(judged, review=True, acked=True) == "ack-review"
     assert by({"status": "failed"}, acked=True) is None
+
+
+@needs_cargo
+def test_a_cached_same_never_stands_in_for_the_double_call_in_apply(tmp_path):
+    opts = {"accept_judged": True, "judge_cache": tmp_path / "cache"}
+    first = judge("same")
+    doc, code = run(tmp_path, first, options=dict(opts))
+    assert code == 0 and doc["equiv"]["judged"][0]["cached"] is False and first.calls
+    # the cache now says `same`; still saying `same` costs the full double call again, never `cached`
+    again = judge("same")
+    doc, code = run(tmp_path, again, options=dict(opts))
+    assert code == 0 and len(again.calls) == len(first.calls)
+    assert all(j["cached"] is False for j in doc["equiv"]["judged"])
+    # a judge that changed its mind must be heard, whatever the cache holds
+    second = judge("different")
+    doc, code = run(tmp_path, second, options=dict(opts))
+    assert code == 4 and doc["equiv"]["status"] == "failed", doc["reason"]
+    assert [k for k, _ in second.calls] == ["equiv-judge"]
