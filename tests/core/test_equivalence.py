@@ -127,8 +127,16 @@ def _load_reference(stem: str = "equiv_semantics") -> types.ModuleType:
     return module
 
 
+def rust_string(text: str) -> str:
+    return f'"{rust_escape(text)}"'
+
+
 def rust_value(value: Any, ann: Any) -> str:
     """Rust source for `value`, typed by the Python annotation `ann`."""
+    if ann is object:
+        return (
+            f"serde_json::from_str::<serde_json::Value>({rust_string(json.dumps(value))}).unwrap()"
+        )
     origin, args = typing.get_origin(ann), typing.get_args(ann)
     if origin in (types.UnionType, typing.Union):
         inner = next(a for a in args if a is not type(None))
@@ -249,6 +257,11 @@ MODEL_CASES: list[tuple[str, list[Any], Any]] = [
     ("position", ["ab=c"], 2), ("position", ["abc"], PANIC), ("safe_position", ["abc"], -1),
     ("escape", ["<a href=\"x\">'&'</a>"], None), ("encode", ["a b/c?é&=+%"], None),
     ("finite", [1.5], [True, False, False]),
+]  # fmt: skip
+TRIAL_CASES: list[tuple[str, list[Any], Any]] = [
+    ("cell", [None], "NULL"), ("cell", [0], "other"), ("cell", [""], "other"),
+    ("present", [None], False), ("present", [[1]], True), ("eq_none", [None], True), ("eq_none", [False], False),
+    ("optional_object", [None], [True, False]), ("optional_object", [{"a": None}], [False, True]),
 ]  # fmt: skip
 MODULES = {
     "equiv_semantics": CASES,
