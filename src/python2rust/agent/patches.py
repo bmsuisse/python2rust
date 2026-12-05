@@ -9,11 +9,13 @@ without solving it (`todo!`, `unwrap(`, `#[allow`, ...).
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
+import operator
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -60,12 +62,16 @@ GATE_RULES: dict[str, str] = {
     "#[link": "#[link], #[link_name] and #[link_section] pull in native code",
     "#[proc_macro": "#[proc_macro...] defines compile-time code that runs on the host",
     "#![": "inner attributes (#![...]) change crate-wide behaviour; only the tool's own header is allowed",
+    "structure": "a patch must be exactly one function body or expression: unbalanced braces or brackets, "
+    "or items (fn, struct, impl, mod, trait, enum, a late `use`) outside the body, are not part of a fix",
+    "constant-body": "the replacement ignores every parameter the Python uses and is only a constant "
+    "(literals, unit, Default-like values): it compiles without translating anything",
 }
 
 _RAW_BUILD = re.compile(r"\bbuild\.rs\b|\bcargo:(?:rustc|rerun|warning|include)")
 # a raw identifier (`r#unwrap`) is one token and means the plain name
 _TOKEN = re.compile(
-    r"r#[A-Za-z_]\w*|[A-Za-z_]\w*|\d[\w.]*|::|\.\.=?|=>|->|==|!=|<=|>=|[^\sA-Za-z0-9_]"
+    r"r#[A-Za-z_]\w*|[A-Za-z_]\w*|\d[\w.]*|::|\.\.=?|=>|->|==|!=|<=|>=|&&|\|\||[^\sA-Za-z0-9_]"
 )
 
 # The subset that must hold even for whole modules written by a model (not only for fixes): code
@@ -199,6 +205,8 @@ def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
     def t(i: int) -> str:
         return toks[i][0] if 0 <= i < n else ""
 
+    # `use std::process as p;` makes `p::exit(..)` a process exit
+    aliases = {t(i + 2) for i in range(n) if t(i) == "process" and t(i + 1) == "as"} - {""}
     for i, (x, line) in enumerate(toks):
         prv, nxt = t(i - 1), t(i + 1)
         bang = nxt == "!"
@@ -217,26 +225,21 @@ def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
         elif (
             (x == "panic" and bang)
             or (x == "panic_any" and nxt == "(")
-            or (
-                x in ("assert", "debug_assert") and bang and t(i + 2) == "(" and t(i + 3) == "false"
-            )
+            or (x == "resume_unwind" and (nxt == "(" or prv == "::"))
         ):
             hits.append(("panic!", line))
         elif x in ("abort", "exit") and (
-            (prv == "::" and t(i - 2) == "process") or (nxt == "(" and prv not in (".", "::"))
+            (prv == "::" and (t(i - 2) in ("process", "intrinsics", "libc") or t(i - 2) in aliases))
+            or (nxt == "(" and prv not in (".", "::"))
         ):
             hits.append(("process::exit", line))
-        elif (x == "loop" and nxt == "{" and t(i + 2) == "}") or (
-            x == "while" and nxt == "true" and t(i + 2) == "{" and t(i + 3) == "}"
-        ):
-            hits.append(("loop {}", line))
         elif x == "unsafe":
             hits.append(("unsafe", line))
         elif x.startswith("transmute"):
             hits.append(("transmute", line))
         elif x == "Default" and nxt == "::" and t(i + 2) == "default" and prv != "..":
             hits.append(("Default::default()", line))
-        elif x == "default" and prv == "::" and nxt == "(" and t(i - 2) != "Default":
+        elif x == "default" and prv == "::" and nxt in ("(", ",", ")") and t(i - 2) != "Default":
             if t(i - 3) != "..":  # `..Config::default()` is a struct update, not a stand-in
                 hits.append(("Default::default()", line))
         elif x == "unwrap_or_default" and prv == ".":
@@ -259,6 +262,168 @@ def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
                     hits.append(("#[path", line))
                 if "allow" in idents or "expect" in idents:
                     hits.append(("#[allow", line))
+    return hits
+
+
+_CLOSE = {"(": ")", "[": "]", "{": "}"}
+_NUMBER = re.compile(r"(\d[\d_]*(?:\.\d+)?)(?:[iuf](?:8|16|32|64|128|size))?")
+_COMPARE: dict[type[ast.cmpop], Callable[[Any, Any], bool]] = {
+    ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+    ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+}  # fmt: skip
+_ASSERT_EQ = {
+    "assert_eq": True,
+    "debug_assert_eq": True,
+    "assert_ne": False,
+    "debug_assert_ne": False,
+}
+
+
+def _group(toks: list[tuple[str, int]], i: int) -> tuple[int, list[str]] | None:
+    """(index of the matching close, inner tokens) of the bracket opened at toks[i], or None."""
+    stack: list[str] = []
+    for j in range(i, len(toks)):
+        x = toks[j][0]
+        if x in _CLOSE:
+            stack.append(_CLOSE[x])
+        elif x in _CLOSE.values():
+            if not stack or stack.pop() != x:
+                return None
+            if not stack:
+                return j, [w for w, _ in toks[i + 1 : j]]
+    return None
+
+
+def _args(inner: list[str]) -> list[list[str]]:
+    """Top-level comma-separated argument token lists."""
+    out: list[list[str]] = [[]]
+    depth = 0
+    for w in inner:
+        depth += w in _CLOSE
+        depth -= w in _CLOSE.values()
+        if w == "," and depth == 0:
+            out.append([])
+        else:
+            out[-1].append(w)
+    return out
+
+
+def _const_value(words: list[str]) -> bool | int | float | None:
+    """Value of an expression made only of number/bool literals, `!`, `&&`, `||`, comparisons."""
+    parts = []
+    for w in words:
+        m = _NUMBER.fullmatch(w)
+        if m:
+            parts.append(m.group(1))
+        elif w in ("true", "false"):
+            parts.append(w.capitalize())
+        else:
+            parts.append({"!": " not ", "&&": " and ", "||": " or "}.get(w, w))
+    try:
+        tree = ast.parse(" ".join(parts).strip(), mode="eval").body
+    except SyntaxError:
+        return None
+
+    def ev(node: ast.expr) -> Any:
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool | int | float):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not | ast.USub):
+            v = ev(node.operand)
+            return (not v) if isinstance(node.op, ast.Not) else -v
+        if isinstance(node, ast.BoolOp):
+            vals = [ev(v) for v in node.values]
+            return all(vals) if isinstance(node.op, ast.And) else any(vals)
+        if isinstance(node, ast.Compare):
+            left, ok = ev(node.left), True
+            for op, right in zip(node.ops, node.comparators, strict=True):
+                r = ev(right)
+                ok = ok and _COMPARE[type(op)](left, r)
+                left = r
+            return ok
+        raise ValueError(node)
+
+    try:
+        return ev(tree)
+    except ValueError, TypeError, KeyError:
+        return None
+
+
+def _trivial(body: list[str]) -> bool:
+    """A loop body without a single name (apart from `continue`): it computes and reads nothing."""
+    return not any(
+        w[:1].isalpha() or w[:1] == "_" for w in body if w not in ("continue", "true", "false")
+    )
+
+
+def _shape_hits(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Rules that need the shape of the code: constant-false asserts, empty infinite loops,
+    constant stand-ins passed as a fallback, process exit imports, and the patch's structure."""
+    hits: list[tuple[str, int]] = []
+    n = len(toks)
+
+    def t(i: int) -> str:
+        return toks[i][0] if 0 <= i < n else ""
+
+    in_use: set[int] = set()  # token indices that belong to a `use ...;` declaration
+    for i, (x, _) in enumerate(toks):
+        if x == "use":
+            in_use.update(range(i, next((j for j in range(i, n) if t(j) == ";"), n - 1) + 1))
+    stack: list[tuple[str, int]] = []
+    leading_use = True  # still inside the block of `use` declarations that may open a body
+    for i, (x, line) in enumerate(toks):
+        nxt = t(i + 1)
+        if x in _CLOSE:
+            stack.append((_CLOSE[x], line))
+        elif x in _CLOSE.values() and (not stack or stack.pop()[0] != x):
+            return [*hits, ("structure", line)]  # nothing after an extra closer can be trusted
+        if not stack:
+            item = x in ("struct", "enum", "impl", "mod", "trait") or (x == "fn" and nxt != "(")
+            if item or (x == "use" and not leading_use):
+                hits.append(("structure", line))
+            if i not in in_use:
+                leading_use = False
+        if x in ("assert", "debug_assert") and nxt == "!" and t(i + 2) == "(":
+            if (g := _group(toks, i + 2)) and _const_value(_args(g[1])[0]) is False:
+                hits.append(("panic!", line))
+        elif x in _ASSERT_EQ and nxt == "!" and t(i + 2) == "(":
+            if (g := _group(toks, i + 2)) and len(a := _args(g[1])) >= 2:
+                left, right = _const_value(a[0]), _const_value(a[1])
+                if left is not None and right is not None and (left == right) != _ASSERT_EQ[x]:
+                    hits.append(("panic!", line))
+        elif x in ("loop", "while", "for"):
+            k = i + 1
+            while k < n and t(k) != "{" and t(k) != ";":
+                k += 1
+            body = _group(toks, k) if t(k) == "{" else None
+            if body is None:
+                continue
+            head = [w for w, _ in toks[i + 1 : k]]
+            if x == "loop":
+                forever = not head
+            elif x == "while":
+                forever = _const_value(head) is True
+            else:  # `for _ in 0.. {}`: an open-ended range
+                forever = "in" in head and "".join(head[head.index("in") + 1 :]).endswith("..")
+            if forever and _trivial(body[1]) and not {"break", "return"} & set(body[1]):
+                hits.append(("loop {}", line))
+        elif x in ("unwrap_or_else", "map_or_else") and nxt == "(":
+            if g := _group(toks, i + 1):
+                first = _args(g[1])[0]
+                path = all(w == "::" or (w[:1].isalpha() or w[:1] == "_") for w in first)
+                if (
+                    path
+                    and len(first) >= 3
+                    and first[-1] in ("new", "default")
+                    and first[-2] == "::"
+                ):
+                    hits.append(("Default::default()", line))
+        elif x == "use":
+            end = next((j for j in range(i, n) if t(j) == ";"), n)
+            stmt = {toks[j][0] for j in range(i + 1, end)}
+            if "process" in stmt and stmt & {"exit", "abort"}:
+                hits.append(("process::exit", line))
+    if stack:
+        hits.append(("structure", stack[-1][1]))
     return hits
 
 
@@ -327,7 +492,7 @@ def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
             f"patch_gate.allow has unknown tokens {unknown}; known: {sorted(GATE_RULES)}"
         )
     toks = tokenize(patch)
-    hits = _scan_tokens(toks) + _host_hits(toks)
+    hits = _scan_tokens(toks) + _host_hits(toks) + _shape_hits(toks)
     hits += [("build.rs", patch.count("\n", 0, m.start()) + 1) for m in _RAW_BUILD.finditer(patch)]
     found = {
         (token, line): {"token": token, "line": line, "message": GATE_RULES[token]}
@@ -362,6 +527,72 @@ def constant_body_warnings(patch: str, signature: str, python_snippet: str) -> l
                 "a body that ignores its inputs is probably a placeholder",
             }
         ]
+    return []
+
+
+# names that may appear in a body that is "only a constant": literals, unit, Default-like values
+_CONSTANT_WORDS = frozenset({
+    "None",
+    "Some",
+    "Ok",
+    "Err",
+    "Default",
+    "default",
+    "new",
+    "String",
+    "Vec",
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "VecDeque",
+    "IndexMap",
+    "from",
+    "to_string",
+    "to_owned",
+    "into",
+    "vec",
+    "return",
+    "as",
+    "true",
+    "false",
+    "bool",
+    "str",
+    "char",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+    "f32",
+    "f64",
+})  # fmt: skip
+
+
+def constant_body_violations(
+    patch: str, signature: str, python_snippet: str, allow: Sequence[str] = ()
+) -> list[dict[str, Any]]:
+    """Hard failure (token `constant-body`) for a body that ignores every parameter the Python uses
+    AND is only literals, unit or Default-like constructors (`0`, `None`, `Vec::new()`, `Ok(())`).
+
+    That is the cheapest way to make a function compile without translating it. `constant_body_warnings`
+    still covers the fuzzy case (any body that ignores its inputs). The override is a human decision:
+    `constant-body` in `[patch_gate] allow`, or the apply flag `--allow-constant-body` (the caller adds
+    the token to `allow`).
+    """
+    if "constant-body" in allow:
+        return []
+    ignores = constant_body_warnings(patch, signature, python_snippet)
+    words = [w for w, _ in tokenize(patch) if w[:1].isalpha() or w[:1] == "_"]
+    if ignores and all(w in _CONSTANT_WORDS for w in words):
+        return [{**ignores[0], "message": GATE_RULES["constant-body"]}]
     return []
 
 
@@ -627,8 +858,6 @@ def splice(
 
 def py_function_ids(python: str | None) -> dict[str, dict[str, Any]]:
     """Stable id per Python function: a hash of its normalised source (changes when it changes)."""
-    import ast
-
     if not python:
         return {}
     try:

@@ -300,7 +300,12 @@ def run(
                     (key, fx, Attempt(fx.name, "error" if error else "no-candidate", error))
                 )
                 continue
-            violations = gate(cand.body, allow)
+            # an unbalanced body is reported as `invalid` below, not as a gate verdict
+            violations = [
+                v
+                for v in gate(cand.body, allow)
+                if v["token"] != "structure" or not brace_problem(cand.body)
+            ]
             if violations:
                 entry["gate_rejected"] += 1
                 v = violations[0]
