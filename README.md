@@ -1,88 +1,123 @@
+<div align="center">
+
 # python2rust
 
-> **Work in progress: not released yet.** The command line, JSON contracts, MCP server, agent docs and CI are in
-> place. The translator core (typed IR, models and pure functions, utoipa schemas, source maps) is being built and
+**Typed Python in, Rust out, built for AI agents.**
+
+Translates the typed subset of Python to Rust, never silently, and hands everything it cannot do
+to an agent as a precise, machine-readable task.
+
+[![CI](https://github.com/bmsuisse/python2rust/actions/workflows/ci.yml/badge.svg)](https://github.com/bmsuisse/python2rust/actions/workflows/ci.yml)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-blue.svg)
+![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
+
+</div>
+
+> **Work in progress, not released yet.** The command line, JSON contracts, MCP server, agent docs and CI are in
+> place. The translator core (typed IR, models and pure functions, `utoipa` schemas, source maps) is being built and
 > is **not in this snapshot**, so `translate` currently reports that no core is installed (exit code 3) instead of
-> producing Rust. Nothing is published to PyPI yet. Follow the branches for progress.
+> producing Rust. Nothing is published to PyPI yet.
 
-A typed-Python to Rust transpiler built to be used by AI agents.
+## Why
 
-It translates the **typed subset** of Python (Python 3.14 syntax, annotated functions and models)
-into Rust mechanically, and it is **never silent**: whatever it cannot translate becomes a loud
-`todo!()` in the output plus a machine-readable diagnostic and a self-contained hand-off task. An
-agent (or a person) closes those tasks, a compile check validates the result, and the loop repeats.
+Porting a large Python codebase to Rust is mostly mechanical work with a few hard parts. The usual tools
+either approximate silently or give up on the file. python2rust is built around three rules:
 
-## Status and limits
+- **Never silent.** Whatever it cannot translate becomes a loud `todo!()` in the output, a diagnostic with a
+  stable `PY2RS<NNN>` code, and a self-contained hand-off task. Nothing is dropped quietly.
+- **Agent-first.** Every command speaks JSON, nothing is interactive, exit codes are documented, and it ships an
+  MCP server and a bundled agent skill. An agent can drive the whole loop without a human reading output.
+- **Proven, not claimed.** Output is verified by a ladder (parse, format, `cargo check`, clippy, tests) and every
+  Rust line maps back to the Python line it came from.
 
-**Alpha. Expect TODOs.** This is early software and it is honest about it.
+## How it works
+
+```mermaid
+flowchart LR
+    A[Typed Python] --> B[translate]
+    B --> C[Rust + .todo.json + diagnostics]
+    C --> D{cargo check}
+    D -- errors --> E[fix each todo!: stored fix, compiler suggestion, or agent]
+    E --> D
+    D -- clean --> F[verified Rust]
+```
+
+1. `translate` produces Rust, a source map back to the Python, and one task per `todo!()`.
+2. `check` and `verify` compile the result and map every error to a Python line.
+3. An agent (or a person) fixes only what failed. Accepted fixes are stored under `.python2rust/patches/` and
+   re-applied on the next translate, so a fix is only ever paid for once.
+4. Repeat until it compiles. A built-in `python2rust port` command runs this loop for you (in progress).
+
+## Status
+
+**Alpha. Expect TODOs.** Trust `python2rust constructs` (what is covered) and `python2rust coverage src/` (how much
+of *your* code translates) over this README.
 
 - Typed Python only. Unannotated code produces placeholders and diagnostics, not guesses.
-- Dynamic Python (`getattr` with computed names, `**kwargs` forwarding, `eval`, metaclasses, shared
-  mutable state) has no static Rust form: it is a TODO by design, always.
-- A translated file that compiles is not a proven-equivalent file. `check` proves the Rust
-  type-checks; behaviour needs tests on both sides.
-- Which constructs are covered today: `python2rust constructs`. How much of *your* code translates:
-  `python2rust coverage src/`. Trust those numbers over this README.
+- Dynamic Python (`getattr` with computed names, `**kwargs` forwarding, `eval`, metaclasses, shared mutable state)
+  has no static Rust form. It is a TODO by design, always.
+- A file that compiles is not a proven-equivalent file. `check` proves the Rust type-checks; behaviour needs tests
+  on both sides.
 
 ## Built for FastAPI services
 
-python2rust is designed around the shape of a typical **FastAPI + Pydantic** backend, because that is
-the codebase it was built to port (a production service of roughly 100k lines, FastAPI to Axum, with
-hundreds of routes). The mapping rules (routes, `Depends`, request and response models, `HTTPException`,
-routers, uploads, status codes) are derived from that port rather than invented.
-
-What that means today, by version:
+python2rust is designed around a typical **FastAPI + Pydantic** backend, because that is the codebase it was
+built to port: a production service of roughly 100k lines, FastAPI to Axum, with hundreds of routes. The mapping
+rules (routes, `Depends`, request and response models, `HTTPException`, routers, uploads, status codes) come
+from that port, not from guesses.
 
 | Part of a FastAPI service | 0.1.x | Planned |
 |---|---|---|
-| Pydantic v2 models, dataclasses, enums, `Literal` -> serde structs and enums with `utoipa` `ToSchema` / `IntoParams` (constraints, descriptions, formats carried over) | translated | validators |
+| Pydantic v2 models, dataclasses, enums, `Literal` to serde structs and enums with `utoipa` `ToSchema` / `IntoParams` (constraints, descriptions, formats carried over) | translated | validators |
 | Pure helper and service functions (typed, synchronous) | translated, `check`-verified | |
 | `async def` services, `try`/`except`, `httpx`, database calls | explicit TODOs | 0.2 |
-| Routes (`@router.get`, `Depends`, `response_model`) -> Axum handlers + `#[utoipa::path]` | explicit TODOs | 0.2 |
+| Routes (`@router.get`, `Depends`, `response_model`) to Axum handlers with `#[utoipa::path]` | explicit TODOs | 0.2 |
 | OpenAPI contract check: `python2rust contract python.json rust.json` diffs your FastAPI `openapi.json` against the Rust one | available | |
 
-Do not expect a FastAPI app to port by running one command. The honest expectation is: models and plain
-logic come out mechanically, and the async and route layer is closed task by task by an agent, guided by the
-rule table. The status above is updated as route support lands, and `python2rust coverage` reports what your
-own code gets.
+Do not expect a FastAPI app to port with one command. Models and plain logic come out mechanically; the async and
+route layer is closed task by task by an agent, guided by a rule table. This table is updated as route support
+lands.
 
 ## Quickstart
 
 ```bash
-# once published to PyPI (until then: uvx --from git+https://github.com/bmsuisse/python2rust python2rust ...)
-uvx python2rust translate shop.py                 # Rust on stdout, summary on stderr
-uvx python2rust translate src/ -o rust/           # a directory -> rust/**.rs + .todo.json + .diagnostics.json
-uvx python2rust todos src/ -o rust/ --json        # the agent work list
+# once published to PyPI; until then: uvx --from git+https://github.com/bmsuisse/python2rust python2rust ...
+uvx python2rust translate shop.py                    # Rust on stdout, summary on stderr
+uvx python2rust translate src/ -o rust/              # a directory: rust/**.rs + .todo.json + .diagnostics.json
+uvx python2rust todos src/ -o rust/ --json           # the agent work list
 uvx python2rust check rust/ --deps-from Cargo.toml   # cargo check in a scratch crate, errors by category
-uvx python2rust explain PY2RS001                  # what a diagnostic means and how to fix it
-uvx python2rust coverage src/                     # corpus metrics as a markdown table
+uvx python2rust explain PY2RS001                     # what a diagnostic means and how to fix it
+uvx python2rust coverage src/                        # corpus metrics as a markdown table
 ```
 
-The console scripts `python2rust` and `py2rust` are the same program. Requires Python >= 3.14;
-`rustfmt` and `cargo` are needed only for formatting and `check` (`python2rust doctor` reports what is
-available).
+| Command | What it does |
+|---|---|
+| `translate` | Python to Rust, plus diagnostics, source map and tasks |
+| `todos` | the agent hand-off list, one task per `todo!()` |
+| `check` / `verify` | compile the output and map errors to Python lines; `verify` climbs a ladder of checks |
+| `apply` | store an agent's fix for a task, behind an anti-cheat gate |
+| `contract` | diff a Python OpenAPI document against the Rust one |
+| `eval` / `coverage` | metrics over a corpus |
+| `explain` / `constructs` / `schema` | documentation for diagnostics, supported constructs and JSON output |
+| `mcp` / `skill` / `doctor` | MCP server, the bundled agent skill, environment check |
 
-## The agent workflow
+`python2rust` and `py2rust` are the same program. It needs Python 3.14 or newer; `rustfmt` and `cargo` are needed
+only for formatting and `check` (`python2rust doctor` reports what is available).
 
-```
-translate  ->  todos  ->  fix each todo!() from its python_snippet + rust_context  ->  check  ->  iterate
-```
+## Use it with an agent
 
-1. `translate` writes `<name>.rs`, `<name>.todo.json`, `<name>.diagnostics.json` per file.
-2. `todos` lists every TODO as a task: Python snippet, surrounding Rust, the exact instruction, and a
-   `needs_review` flag for code that a human or stronger model must look at.
-3. The agent edits only the `todo!()` span, then runs `check`; errors come back grouped by category
-   (type-mismatch, use-after-move, unresolved-import, ...) with the Python line they came from.
-4. Stop when `check` exits 0 and nothing flagged for review is unreviewed.
+`python2rust skill` prints a ready-to-use agent skill with the exact JSON contracts, and [AGENTS.md](AGENTS.md)
+holds the rules (never edit generated files blindly, always verify, escalate review items). For MCP clients:
+`pip install 'python2rust[mcp]'`, then register `python2rust mcp` (stdio). The tools are `translate_source`,
+`list_todos`, `explain_diagnostic`, `check_rust` and `coverage`, each returning the same JSON as the CLI. Files the
+tools read are limited to `--root` (default: the working directory).
 
-`python2rust skill` prints a ready-to-use agent skill with the exact JSON contracts;
-[AGENTS.md](AGENTS.md) holds the rules (never edit generated files blindly, always check, escalate
-review items). [docs/AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md) is the short version.
+<details>
+<summary><b>Start a port: a prompt to give your agent</b></summary>
 
-### Start a port: a prompt for your agent
-
-Paste this into Claude Code, Codex or any coding agent that can run shell commands. Replace the
-three values in angle brackets first.
+Paste this into Claude Code, Codex or any coding agent that can run shell commands. Replace the three values in
+angle brackets first.
 
 ````text
 You are porting a typed Python codebase to Rust with python2rust. Work in small, checked steps.
@@ -120,26 +155,23 @@ Rules
 Report at the end: modules ported, tests passing, the review list, the feedback file, and what is left.
 ````
 
-For a web framework port (FastAPI to Axum), add: "Port routes after their models, keep every status
-code, path and response model, and compare the generated OpenAPI with the original."
+For a web framework port (FastAPI to Axum), add: "Port routes after their models, keep every status code, path
+and response model, and compare the generated OpenAPI with the original."
 
-### MCP server
+</details>
 
-`pip install 'python2rust[mcp]'`, then register `python2rust mcp` (stdio) with your MCP client. Tools:
-`translate_source`, `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`; each returns the same
-JSON as the CLI. File paths the tools read are limited to `--root` (default: the working directory).
+<details>
+<summary><b>Exit codes and JSON output</b></summary>
 
-## Exit codes and JSON
-
-Every command takes `--json`: stdout is then exactly one JSON document and human text goes to stderr
-(`--quiet` silences it). Nothing is ever interactive; `-` reads stdin; output order is stable.
+Every command takes `--json`: stdout is then exactly one JSON document and human text goes to stderr (`--quiet`
+silences it). Nothing is ever interactive; `-` reads stdin; output order is stable.
 
 | code | meaning |
 |---|---|
 | 0 | ok: no TODOs, no error diagnostics (`check`: it compiles) |
 | 1 | translated, but TODOs, error diagnostics or compile errors remain |
 | 2 | usage error (bad flag, missing path, invalid config) |
-| 3 | internal error, or a missing optional dependency |
+| 3 | internal error, or a missing core or optional dependency |
 
 `python2rust schema [translate|todos|coverage|check|...]` prints the JSON Schema of each output.
 
@@ -162,49 +194,51 @@ Every command takes `--json`: stdout is then exactly one JSON document and human
   "instruction": "Replace the todo!() for T1 ... at out/shop.rs:8 with Rust that does what the Python at shop.py:6 does. ..."}]}
 ```
 
+The task ids and the exact fields are being finalised with the translator core (stable content-hash ids, source
+maps); `python2rust schema` is the contract to rely on.
+
+</details>
+
 ## Configuration
 
-`--config project.toml` carries what the translator cannot guess about your project: `import_map`
-(Python module to Rust path), `library_map` (third-party call to crate API), `type_map` and
-`review_patterns` (what to flag for review). Keep it outside the generated output and re-translate
-after changing it.
+`--config project.toml` carries what the translator cannot guess about your project: `import_map` (Python module to
+Rust path), `library_map` (third-party call to crate API), `type_map` and `review_patterns` (what to flag for
+review). Keep it outside the generated output and re-translate after changing it.
 
 ## python2rust and py2many
 
-[py2many](https://github.com/py2many/py2many) (MIT) is the established Python transpiler and a major
-influence here. It is the better choice when you want **many target languages** (C++, Go, Kotlin,
-Julia, Dart, Nim, V, Zig, Rust and more) from one tool, when your Python is small, self-contained and
-often **unannotated** (it infers types), or when you want a mature, widely used project with years of
-testing. Its Rust backend is its most developed one.
+[py2many](https://github.com/py2many/py2many) (MIT) is the established Python transpiler and a major influence
+here. Choose it when you want **many target languages** (C++, Go, Kotlin, Julia, Dart, Nim, V, Zig, Rust and more)
+from one tool, when your Python is small, self-contained and often **unannotated** (it infers types), or when you
+want a mature project with years of testing. Its Rust backend is its most developed one.
 
-python2rust makes different trade-offs, aimed at porting large, *typed* application code with an
-agent in the loop:
+python2rust makes different trade-offs, aimed at porting large, *typed* application code with an agent in the loop:
 
 | | py2many | python2rust |
 |---|---|---|
 | Targets | many languages | Rust only |
 | Input | Python with type inference, wide version range | annotated Python, 3.14 syntax |
 | Middle layer | rewrites and inference on the Python AST, code emitted per language | a typed IR between Python and a Rust emitter |
-| Unsupported code | may raise, or be approximated depending on the node | always a `todo!()` plus a diagnostic; nothing is dropped silently |
-| Output for tools | formatted source | source + diagnostics JSON + per-file `.todo.json` + stable `PY2RS<NNN>` codes + JSON Schemas |
-| Validation | none built in | `check` compiles the output in a scratch crate and maps errors back to Python lines |
+| Unsupported code | may raise, or be approximated depending on the node | always a `todo!()` plus a diagnostic |
+| Output for tools | formatted source | source, diagnostics JSON, per-file task list, stable codes, JSON Schemas |
+| Validation | none built in | compiles the output and maps errors back to Python lines |
 | Interface | CLI | CLI with `--json` everywhere, MCP server, bundled agent skill |
 
-The difference we care about most is a policy: in our own experiments on an annotated,
-async-heavy codebase, constructs such as `async`/`await`, `try`/`except`, dict comprehensions and
-walrus assignments were unsupported in py2many 0.9 (or produced Rust that did not parse), and some constructs (for example `**kwargs`) were
-dropped without a diagnostic. python2rust treats an untranslated construct as data an agent can act
-on. That is a design choice for this use case, not a verdict on py2many; versions change, so measure on
-your own code. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for what we took from it.
+The difference we care about most is a policy. In our own experiments on an annotated, async-heavy codebase,
+`async`/`await`, `try`/`except`, dict comprehensions and walrus assignments were unsupported in py2many 0.9 (or
+produced Rust that did not parse), and some constructs such as `**kwargs` were dropped without a diagnostic.
+python2rust treats an untranslated construct as data an agent can act on. That is a design choice for this use
+case, not a verdict on py2many; versions change, so measure on your own code. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+describes what we took from it.
 
 ## Development
 
 ```bash
 uv sync                      # installs the dev tools
-uv run pytest                # fast: CLI contract tests, MCP in-memory tests, cargo tests (skipped without cargo)
+uv run pytest                # CLI contract tests, MCP in-memory tests, cargo tests (skipped without cargo)
 uv run ruff check && uv run ruff format --check && uv run ty check
 uv build
 ```
 
-Contributions are welcome; read [AGENTS.md](AGENTS.md) first (public repo: only synthetic examples).
-Licensed under the [MIT License](LICENSE).
+Contributions are welcome. Read [AGENTS.md](AGENTS.md) first; this is a public project, so examples and tests use
+only synthetic code. Licensed under the [MIT License](LICENSE).
