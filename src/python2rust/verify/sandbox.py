@@ -80,7 +80,9 @@ def scrubbed_env(tmpdir: str | Path | None = None) -> list[str]:
     """`NAME=value` pairs of the environment the sandboxed cargo may see (no credentials).
 
     `tmpdir` replaces TMPDIR so temp files land in the scratch dir, the only writable place."""
-    env = {k: v for k, v in os.environ.items() if _ENV_KEEP.fullmatch(k) and not _ENV_DROP.search(k)}
+    env = {
+        k: v for k, v in os.environ.items() if _ENV_KEEP.fullmatch(k) and not _ENV_DROP.search(k)
+    }
     if tmpdir is not None:
         env["TMPDIR"] = str(tmpdir)
     return [f"{k}={v}" for k, v in env.items()]
