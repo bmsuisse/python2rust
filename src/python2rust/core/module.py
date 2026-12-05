@@ -15,6 +15,7 @@ from .lowerer import Unsupported
 from .models import lower_class, lower_newtype, register_class
 from .names import camel, const_name
 from .rtypes import BOOL, FLOAT, INT, STR, T, peel
+from .tests import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
 from .types import TypeMapper, dotted
 
 TYPE_HEADS = {
@@ -219,6 +220,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)
     slots: list[ir.Item | Deferred] = []
+    test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
     prev = body[0].lineno - 1 if body else 0
     for stmt in body:
         comments = ctx.take_comments(prev, stmt.lineno)
@@ -235,6 +237,8 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
                 )
             )
             continue
+        if test_module and (is_test_function(stmt) or is_test_class(stmt) or _is_fixture(stmt)):
+            continue  # lowered by tests.lower_tests into `mod tests`
         try:
             with ctx.col.enclosing(name):
                 slots += _top(ctx, mapper, stmt, stats, start)
@@ -251,7 +255,18 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         module.items += [*mapper.flush(), *lowered]
         if len(ctx.col.todos) == before and slot.todos_sig == 0:
             stats["functions_clean"] += 1
+    if ctx.cfg.tests:
+        with ctx.col.enclosing("tests"):
+            result = lower_tests(ctx, mapper, tree, ctx.col.file, test_module)
+        ctx.tests = result.entries
+        if result.items:
+            cfg_test = ir.Attribute("cfg", [("test", None)])
+            module.items.append(ir.ModItem("tests", result.items, [cfg_test], ["use super::*;"]))
     return Build(module, stats)
+
+
+def _is_fixture(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and is_fixture(stmt)
 
 
 def _top(

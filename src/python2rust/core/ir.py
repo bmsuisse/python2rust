@@ -425,6 +425,7 @@ class Function(Node):
     is_async: bool = False
     operation: Operation | None = None
     decorators: list[Decorator] = field(default_factory=list)
+    attrs: list[Attribute] = field(default_factory=list)  # e.g. `#[test]`
 
 
 @dataclass
@@ -515,6 +516,16 @@ class ClassDef(Node):
 
 
 @dataclass
+class ModItem(Node):
+    """An inline module (`#[cfg(test)] mod tests { use super::*; ... }`)."""
+
+    name: str
+    items: list[Item]
+    attrs: list[Attribute] = field(default_factory=list)
+    uses: list[str] = field(default_factory=list)
+
+
+@dataclass
 class TodoItem(Node):
     """A TODO in item position (Rust has no todo!() there): rendered as a line comment."""
 
@@ -526,7 +537,7 @@ class CommentItem(Node):
     lines: list[str]
 
 
-Item = Struct | EnumDef | Function | Const | TypeAlias | TodoItem | CommentItem | ClassDef
+Item = Struct | EnumDef | Function | Const | TypeAlias | TodoItem | CommentItem | ClassDef | ModItem
 
 
 @dataclass

@@ -183,9 +183,14 @@ def _macro(e: ir.Macro) -> str:
             return f"vec![{', '.join(args)}]"
         case "vec_repeat":
             return f"vec![{args[0]}; {args[1]}]"
-        case "assert":
-            msg = f', "{{}}", {args[1]}' if len(args) > 1 else ""
-            return f"assert!({args[0]}{msg})"
+        case "assert" | "assert_eq" | "assert_ne":
+            need = 1 if e.name == "assert" else 2
+            if e.template is not None:  # a static message (test lowering)
+                text = rust_escape(e.template.replace("{", "{{").replace("}", "}}"))
+                msg = f', "{text}"'
+            else:
+                msg = f', "{{}}", {args[need]}' if len(args) > need else ""
+            return f"{e.name}!({', '.join(args[:need])}{msg})"
         case "matches":
             assert e.pat is not None
             return f"matches!({args[0]}, {pat(e.pat)})"
@@ -355,12 +360,24 @@ def _enum(e: ir.EnumDef) -> list[str]:
     return [*out, "}"]
 
 
+def _mod(m: ir.ModItem) -> list[str]:
+    body: list[str] = []
+    for item in m.items:
+        body += ([""] if body else []) + item_lines(item)
+    return [
+        *_attrs(m.attrs),
+        f"mod {m.name} {{",
+        *indent([*m.uses, *([""] if m.uses else []), *body]),
+        "}",
+    ]
+
+
 def _function(f: ir.Function) -> list[str]:
     params = ", ".join(f"{'mut ' if p.mut else ''}{p.name}: {p.ty.rust()}" for p in f.params)
     ret = f" -> {f.ret.rust()}" if f.ret.name != "()" else ""
     head_line = f"{f.vis}{'async ' if f.is_async else ''}fn {f.name}({params}){ret} {{"
     attr = [operation_attr(f.operation)] if f.operation is not None else []
-    return _docs(f.doc) + attr + [head_line, *_body(f.body, f.name), "}"]
+    return _docs(f.doc) + _attrs(f.attrs) + attr + [head_line, *_body(f.body, f.name), "}"]
 
 
 def _const(c: ir.Const) -> list[str]:
@@ -392,6 +409,8 @@ def item_lines(item: ir.Item) -> list[str]:
             body = [f'fn py2rs_todo_{ident}() {{ todo!("{rust_escape(item.marker)}") }}']
         case ir.CommentItem():
             body = list(item.lines)
+        case ir.ModItem():
+            body = _mod(item)
         case ir.ClassDef():
             body = [f"fn py2rs_todo_class_{item.name}() {{ {_unlowered('PY2RS013', 'class')} }}"]
         case _:

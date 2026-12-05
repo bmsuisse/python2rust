@@ -77,8 +77,10 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS049": "Drift: a field constraint is documented in the schema but not validated at deserialisation.",
     "PY2RS050": "The input exceeds a resource limit (size, nesting depth or parser memory); the affected part was not translated.",
     "PY2RS051": "An identifier was renamed (snake_case) or made raw (r#keyword) to be valid Rust.",
+    "PY2RS052": "A test could not be translated to a Rust #[test]; it is listed as dropped.",
+    "PY2RS053": "Drift: a test, or part of an assertion, was not translated (test.dropped): the Rust oracle is weaker.",
 }
-DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)})
+DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053"})
 
 
 @dataclass(frozen=True)

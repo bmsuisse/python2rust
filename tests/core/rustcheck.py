@@ -109,3 +109,21 @@ def run_binary(
     if done.returncode != 0:
         raise RuntimeError(f"cargo run failed:\n{done.stderr[-3000:]}")
     return done.stdout.splitlines()
+
+
+def run_cargo_tests(
+    modules: dict[str, str], workdir: Path, target_dir: Path, release: bool = False
+) -> tuple[bool, str]:
+    """`cargo test` a crate made of `modules`; returns (all passed, combined output)."""
+    (workdir / "src").mkdir(parents=True, exist_ok=True)
+    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
+    (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
+    for stale in (workdir / "src").glob("*.rs"):
+        stale.unlink()
+    (workdir / "src" / "lib.rs").write_text("".join(f"pub mod {n};\n" for n in sorted(modules)))
+    for name, text in modules.items():
+        (workdir / "src" / f"{name}.rs").write_text(text)
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
+    cmd = ["cargo", "test", "--color=never", "--lib", *(["--release"] if release else [])]
+    done = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, check=False)
+    return done.returncode == 0, done.stdout + done.stderr

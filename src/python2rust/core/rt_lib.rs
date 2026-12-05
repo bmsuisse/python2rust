@@ -261,6 +261,58 @@ pub fn max<T: PartialOrd, I: IntoIterator<Item = T>>(it: I) -> T {
     max_opt(it).expect("ValueError: max() iterable argument is empty")
 }
 
+/// `pytest.approx(expected, rel, abs)`: |actual - expected| <= max(rel * |expected|, abs).
+pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
+    if actual == expected {
+        return true;
+    }
+    if actual.is_nan() || expected.is_nan() || actual.is_infinite() || expected.is_infinite() {
+        return false;
+    }
+    (actual - expected).abs() <= (rel * expected.abs()).max(abs)
+}
+
+/// The Python exception class a panic message stands for: our helpers prefix the class name;
+/// native Rust panics (direct `xs[0]`, `/ 0`) are classified by their well-known texts.
+fn exception_kind(message: &str) -> &str {
+    if message.contains("index out of bounds") {
+        "IndexError"
+    } else if message.contains("divide by zero") || message.contains("divisor of zero") {
+        "ZeroDivisionError"
+    } else if message.contains("overflow") {
+        "OverflowError"
+    } else {
+        message.split(':').next().unwrap_or("")
+    }
+}
+
+fn kind_matches(expected: &str, actual: &str) -> bool {
+    match expected {
+        "Exception" | "BaseException" => true,
+        "LookupError" => matches!(actual, "IndexError" | "KeyError"),
+        "ArithmeticError" => matches!(actual, "ZeroDivisionError" | "OverflowError"),
+        _ => expected == actual,
+    }
+}
+
+/// `with pytest.raises(kind): body`: the body must panic with a message that starts with the
+/// Python exception class name (every runtime helper panics that way).
+pub fn assert_raises(kind: &str, body: impl FnOnce()) {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    match outcome {
+        Ok(()) => panic!("DID NOT RAISE {kind}"),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let actual = exception_kind(&message);
+            assert!(kind_matches(kind, actual), "expected {kind}, panicked with: {message}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +351,27 @@ mod tests {
         for bad in [1e30, f64::NAN, f64::INFINITY, -1e30] {
             assert!(std::panic::catch_unwind(|| float_to_int(bad)).is_err());
         }
+    }
+
+    #[test]
+    fn approx_and_raises_helpers() {
+        assert!(approx_eq(0.30000000000000004, 0.3, 1e-6, 1e-12));
+        assert!(!approx_eq(0.31, 0.3, 1e-6, 1e-12) && !approx_eq(f64::NAN, f64::NAN, 1e-6, 1e-12));
+        assert!(approx_eq(f64::INFINITY, f64::INFINITY, 1e-6, 1e-12));
+        assert_raises("IndexError", || {
+            idx(5, 2);
+        });
+        assert_raises("LookupError", || {
+            idx(5, 2);
+        });
+        assert_raises("Exception", || {
+            floordiv(1, 0);
+        });
+        assert!(std::panic::catch_unwind(|| assert_raises("KeyError", || {})).is_err());
+        assert!(std::panic::catch_unwind(|| assert_raises("KeyError", || {
+            idx(5, 2);
+        }))
+        .is_err());
     }
 
     #[test]
