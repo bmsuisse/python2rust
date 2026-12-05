@@ -14,6 +14,12 @@ DEFAULT_REVIEW_PATTERNS: tuple[str, ...] = (
 
 # Name as written in Python source -> template. `{0}`, `{1}` are lowered positional arguments.
 DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
+    "json.loads": {
+        "rust": "rt::json_loads({0}.as_str())",
+        "returns": "value",
+        "raises": "JSONDecodeError",
+    },
+    "json.dumps": {"rust": "rt::json_dumps(&{0})", "returns": "str", "coerce": "value"},
     "asyncio.sleep": {
         "rust": "tokio::time::sleep(std::time::Duration::from_secs_f64({0} as f64))",
         "returns": "future",

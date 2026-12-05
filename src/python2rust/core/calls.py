@@ -10,11 +10,11 @@ from .context import FuncSig, ModelInfo, ParamSig
 from .exprs import ExprLowerer
 from .lowerer import Unsupported, bin_, int_lit, not_
 from .raises import kind_ref
-from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel
+from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, peel
 from .symbols import Symbol
 from .types import dotted
 
-KIND = {"String": "str", "Vec": "list", MAP: "dict", SET: "set"}
+KIND = {"String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value"}
 EXPECT_INT = "ValueError: invalid literal for int()"
 EXPECT_FLOAT = "ValueError: could not convert string to float"
 
@@ -29,6 +29,17 @@ def expect(e: ir.RExpr, message: str, ty: RType) -> ir.RExpr:
 
 def closure(names: list[str], body: ir.RExpr) -> ir.Closure:
     return ir.Closure(params=[ir.PVar(n) for n in names], body=body)
+
+
+# isinstance targets -> the Rust type names that are instances of them (bool is an int in Python)
+ISINSTANCE_TYPES = {
+    "str": {"String"}, "int": {"i64", "bool"}, "float": {"f64"}, "bool": {"bool"},
+    "list": {"Vec"}, "tuple": {"tuple"}, "dict": {MAP}, "set": {SET},
+}  # fmt: skip
+JSON_TESTS = {
+    "str": "is_string", "int": "is_i64", "float": "is_f64", "bool": "is_boolean",
+    "list": "is_array", "tuple": "is_array", "dict": "is_object", "set": "is_array",
+}  # fmt: skip
 
 
 class KwBag:
@@ -100,6 +111,8 @@ class CallLowerer(ExprLowerer):
         subject = self.expr(node.args[0])
         classes = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
         names = [dotted(c).split(".")[-1] for c in classes]
+        if all(n in ISINSTANCE_TYPES for n in names) and peel(subject.ty).known:
+            return self._isinstance_builtin(node, subject, names)
         if peel(subject.ty).name != "rt::PyError" or any(
             kind_ref(self.ctx, n) is None for n in names
         ):
@@ -120,12 +133,43 @@ class CallLowerer(ExprLowerer):
             out = bin_("||", out, t, BOOL)
         return out
 
+    def _isinstance_builtin(self, node: ast.Call, subject: ir.RExpr, names: list[str]) -> ir.RExpr:
+        """`isinstance(x, str)` on a value whose static type decides it (or a JSON value: a test)."""
+        ty = peel(subject.ty)
+        if ty.name == "Option":  # None is no instance of anything
+            test = self._isinstance_builtin(node, ir.Var(name="v", ty=T("&", arg(ty))), names)
+            some = ir.method(subject, "as_ref")
+            return ir.method(
+                some, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=test), ty=BOOL
+            )
+        tests: list[ir.RExpr] = []
+        for n in names:
+            want = ISINSTANCE_TYPES[n]
+            if ty.name == "serde_json::Value":
+                tests.append(ir.method(ir.dup(subject), JSON_TESTS[n], ty=BOOL))
+            else:
+                tests.append(ir.lit("bool", ty.name in want, BOOL))
+        out = tests[0]
+        for t in tests[1:]:
+            out = bin_("||", out, t, BOOL)
+        return out
+
     def _library(self, node: ast.Call, entry: dict[str, str]) -> ir.RExpr:
         if node.keywords:
             raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
         args = [self.expr(a) for a in node.args]
+        if entry.get("coerce") == "value":  # e.g. json.dumps(x): any serialisable value
+            args = [self.coerce(a, VALUE) for a in args]
         self.ctx.templates += 1
-        return ir.Template(template=entry["rust"], args=args, ty=self.ctx.library_type(entry))
+        ty = self.ctx.library_type(entry)
+        call = ir.Template(template=entry["rust"], args=args, ty=ty)
+        kind = entry.get("raises")
+        if kind is None:
+            return call
+        if self.catches(kind):  # the template returns a Result: propagate it into the try
+            return self.question(call, ty, node)
+        self.drift("PY2RS045", node, f"{kind} becomes a panic outside a try")
+        return ir.rt("or_panic", call, ty=ty)
 
     def _call_local(self, node: ast.Call, sig: FuncSig) -> ir.RExpr:
         bound = self._bind(node, sig)
@@ -282,6 +326,8 @@ class CallLowerer(ExprLowerer):
             count = ir.method(ir.method(x, "chars"), "count", ty=T("usize"))
         elif name == "Iter":
             count = ir.method(x, "count", ty=T("usize"))
+        elif name == "serde_json::Value":
+            return ir.rt("value_len", self.ref_of(x), ty=INT)
         elif name in ("Vec", MAP, SET):
             count = ir.method(x, "len", ty=T("usize"))
         else:
@@ -508,6 +554,33 @@ class CallLowerer(ExprLowerer):
         return ir.Macro(name="println", args=shown, template=" ".join(["{}"] * len(shown)), ty=UNIT)
 
     # -- str methods ----------------------------------------------------------------------
+    def m_str_rsplit(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        limit = kw.get("maxsplit")
+        count = args[1] if len(args) == 2 else self.expr(limit) if limit is not None else None
+        if count is None:
+            return self.m_str_split(node, s, args, kw)
+        return ir.rt("rsplit_n", self.as_str(s), self.as_str(args[0]), count, ty=T("Vec", STR))
+
+    def m_str_splitlines(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.drift("PY2RS044", node, "splitlines() splits on \\n and \\r\\n only")
+        to_s = closure(["p"], ir.method(ir.Var(name="p"), "to_string", ty=STR))
+        return self._collect(ir.method(ir.method(s, "lines"), "map", to_s), T("Vec", STR))
+
+    def m_value_get(self, node: ast.Call, v: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        found = ir.method(
+            ir.method(v, "get", self.ref_of(args[0])), "cloned", ty=T("Option", VALUE)
+        )
+        if len(args) == 1 or (isinstance(args[1], ir.Lit) and args[1].kind == "none"):
+            return found
+        return ir.method(found, "unwrap_or", self.coerce(args[1], VALUE), ty=VALUE)
+
     def m_str_split(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         args = self._argc(node, args, 0, 2)
         limit = kw.get("maxsplit")
