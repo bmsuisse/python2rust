@@ -4,6 +4,31 @@ Instructions for AI agents that **use** python2rust to port Python to Rust, and 
 agents that **work on** this repository. `python2rust skill` prints a self-contained version of the
 first part, with the JSON contracts and a worked example.
 
+## Start here
+
+To port a project, follow this flow from the project root. Every command takes `--json`;
+`uvx python2rust status --json` always names the phase and the exact next command, so run it whenever you are unsure.
+
+1. `uvx python2rust init --questions --json` prints the interview: questions with `id`, `why_it_matters`,
+   `options` (each with its `consequence`), a `default` and `ask_human`.
+2. **Ask the human ALL the questions in ONE message.** Show every question with its options, the consequences and the
+   default. Skip a question whose `only_if` does not hold. Questions with `ask_human: true` need the human's
+   decision. For the others, show the default and let the human override it.
+3. Put the answers in `answers.json` (`{"question id": value}`; lists for `multi` and `list` questions) and run
+   `uvx python2rust init --answers answers.json` (or repeated `--answer id=value`). A wrong id or value is exit 2 and
+   names the allowed values. This writes `python2rust.toml` and `.python2rust/state.json`.
+4. `uvx python2rust plan --json` orders the units (import cycles are one unit, leaves first) and writes
+   `.python2rust/plan.json`.
+5. Loop until `status` says `complete`: `uvx python2rust next --json` returns one unit as a brief (files, tests,
+   decisions, exact commands, acceptance criteria) and refreshes `PORTING.md`; port the unit with the commands in the
+   brief (`port`, `todos`, `apply`, `verify`); then `uvx python2rust done UNIT --json`. Exit 1 lists exactly what is
+   missing: fix it and run `done` again.
+6. Report: units done, what `done` could not verify, and the `review_queue` from `status`.
+
+Never answer an `ask_human` question on the human's behalf. Use `--defaults` only when the human told you to take
+the defaults, never pass `--force` or `--reviewed` yourself (a human confirms reviews with `done UNIT --reviewed`),
+and never run `--run-python` unless the human answered `run_python: yes` (it executes their code).
+
 ## Using python2rust in an agent loop
 
 python2rust translates the typed subset of Python mechanically. What it cannot translate is never
@@ -50,7 +75,8 @@ model the whole file when todos depend on each other or when `check` errors are 
 touch.
 
 An MCP server (`python2rust mcp`, `pip install 'python2rust[mcp]'`) exposes the same loop as tools:
-`translate_source`, `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`.
+`translate_source`, `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`, plus the workflow tools
+`init_questions`, `init_apply`, `plan`, `next_unit`, `mark_done` and `status`.
 
 ## Working on this repository
 
@@ -59,7 +85,8 @@ An MCP server (`python2rust mcp`, `pip install 'python2rust[mcp]'`) exposes the 
   user-supplied `--config` file outside the repo.
 - Layout: `src/python2rust/cli.py` (argparse CLI), `ops.py` (operations shared by CLI and MCP),
   `check.py` (cargo scratch crate), `schemas.py` (JSON Schemas), `mcp_server.py`, `explain.py`,
-  `constructs.py`, `doctor.py`, `skill/SKILL.md`, `core/` (the translator, behind the contract in
+  `constructs.py`, `doctor.py`, `skill/SKILL.md`, the workflow (`interview.py`, `planner.py`, `brief.py`,
+  `finish.py`, `workflow.py`, `workflow_cli.py`), `core/` (the translator, behind the contract in
   `docs/ARCHITECTURE.md`), `_stub.py` (stand-in used only while `core/` is absent).
 - Setup and checks: `uv sync`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`,
   `uv run ty check`, `uv build`.

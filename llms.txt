@@ -8,6 +8,15 @@ Key facts: Python >= 3.14, stdlib `ast` frontend, typed IR, Rust text emitter + 
 command takes `--json` (stdout is exactly one JSON document). Exit codes: 0 ok, 1 TODOs/errors remain,
 2 usage, 3 internal. Install and run: `uvx python2rust translate src/ -o rust/ --json`.
 
+## Port a whole project (agents start here)
+
+1. `uvx python2rust init --questions --json`, then ask the human ALL questions in ONE message (options,
+   consequences, defaults). Never answer a question with `ask_human: true` for them.
+2. `uvx python2rust init --answers answers.json`, then `uvx python2rust plan --json`.
+3. Loop: `uvx python2rust next --json` (one unit as a brief), port it with the commands in the brief,
+   `uvx python2rust done UNIT --json` (records it only if the checks of the chosen tier pass).
+4. `uvx python2rust status --json` whenever unsure: phase, blockers, the exact next command, review queue.
+
 ## Docs
 
 - [README](README.md): what it is, status and limits, quickstart, comparison with py2many
@@ -18,7 +27,7 @@ command takes `--json` (stdout is exactly one JSON document). Exit codes: 0 ok, 
 
 ## Commands
 
-translate, check, todos, explain, coverage, constructs, schema, skill, mcp, doctor. `python2rust schema [NAME]`
+init, plan, next, done, status, translate, check, todos, explain, coverage, constructs, schema, skill, mcp, doctor. `python2rust schema [NAME]`
 prints the JSON Schema of each `--json` output; `python2rust explain PY2RS001` explains a diagnostic.
 
 ## Optional

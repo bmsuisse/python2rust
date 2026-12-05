@@ -643,3 +643,24 @@ def test_mcp_mark_done_needs_allow_compile_and_never_runs_python(proj):
     call("plan")
     r = call("mark_done", {"unit": "shop.pricing"})
     assert r["ok"] is False and "--allow-compile" in r["error"]["message"]
+
+
+# --- docs ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "doc", ["README.md", "AGENTS.md", "llms.txt", "src/python2rust/skill/SKILL.md"]
+)
+def test_every_front_door_document_carries_the_whole_flow(doc):
+    text = (Path(__file__).parent.parent / doc).read_text(encoding="utf-8")
+    for needle in (
+        "init --questions",
+        "init --answers",
+        "plan",
+        "next",
+        "done",
+        "status",
+        "ONE message",
+    ):
+        assert needle in text, f"{doc} lacks {needle!r}"
+    assert "Planned for 0.1" not in text

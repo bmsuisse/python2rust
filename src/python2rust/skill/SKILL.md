@@ -13,6 +13,40 @@ Run it without installing: `uvx python2rust ...` (or `python2rust ...` / `py2rus
 Every command takes `--json`: stdout is then exactly one JSON document, human text goes to stderr.
 Nothing is interactive. `-` reads stdin.
 
+## Start here: port a whole project
+
+Run this flow from the project root; every command takes `--json`, nothing is interactive, and
+`python2rust status --json` always names the phase and the exact next command (run it whenever unsure).
+
+1. `python2rust init --questions --json`: the interview. Each question has `id`, `question`,
+   `why_it_matters`, `kind` (`choice | multi | list | int | text`), `options` (`value`, `label`,
+   `consequence`), `default`, `ask_human` and `only_if`.
+2. **Ask the human ALL questions in ONE message**, showing each question, its options with their
+   consequences, and the default. Skip a question whose `only_if` does not hold. Questions with
+   `ask_human: true` need the human's decision; for the rest show the default and let them override it.
+3. `python2rust init --answers answers.json` (`{"id": value}`; lists for `multi`/`list`) or repeated
+   `--answer id=value`. Unknown ids and bad values are exit 2 naming the allowed values. Writes
+   `python2rust.toml` and `.python2rust/state.json`; re-running needs `--force`.
+4. `python2rust plan --json`: units in dependency order (import cycles are one unit, leaves first, easy
+   first) with size, async and exception facts, tests found, a mechanical coverage estimate, risk flags and
+   a difficulty score. Static analysis only: your code is never run. Writes `.python2rust/plan.json`.
+5. Loop until `status` says `complete`:
+   - `python2rust next --json`: one unit as a brief (`unit`, `decisions`, `mapping_notes`,
+     `open_questions`, `commands`, `acceptance`, `markdown`); it also refreshes `PORTING.md`.
+   - Port the unit with the commands in the brief (`port`, `todos`, `apply`, `verify`).
+   - `python2rust done UNIT --json`: records the unit only if the rungs of the chosen output tier pass
+     (`draft` compiles; `verified` adds equivalence when the human allowed running Python; `production`
+     adds clippy and tests). Exit 1 lists what is `missing`; `not_verified` says what could not be checked.
+6. Report units done, what `done` could not verify, and `review_queue` from `status`.
+
+`status --json`: `{"phase": "init needed|plan needed|porting|verifying|complete", "current_unit": ...,
+"blockers": [...], "next_command": "...", "open_questions": [...], "review_queue": {"todos": [...],
+"units": [...]}, "progress": {...}}`.
+
+Rules: never answer an `ask_human` question for the human; use `--defaults` only when they told you to;
+never pass `--force` or `--reviewed` yourself; never use `--run-python` unless they answered
+`run_python: yes` (it executes their code); never claim a unit is done while `done` exits 1.
+
 ## Exit codes (all commands)
 
 | code | meaning |
@@ -132,5 +166,6 @@ proven by any of this: add tests on both sides for anything that matters.
 ## MCP
 
 `python2rust mcp` serves the same operations over stdio: `translate_source`, `list_todos`,
-`explain_diagnostic`, `check_rust`, `coverage`. Each returns the JSON documents above. Paths the tools
+`explain_diagnostic`, `check_rust`, `coverage`, and the workflow tools `init_questions`, `init_apply`,
+`plan`, `next_unit`, `mark_done` (needs `--allow-compile`; never runs your Python) and `status`. Each returns the JSON documents above. Paths the tools
 read (config, coverage) are limited to `--root` (default: the working directory).

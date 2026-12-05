@@ -31,18 +31,43 @@ AGENTS.md, run `uvx python2rust init --questions --json`, ask me those questions
 `uvx python2rust status --json` until it says done. Report what needs my review.
 ````
 
-The tool carries the process, so the agent does not have to guess it:
+The tool carries the process, so the agent does not have to guess it. Every command takes `--json` (one JSON
+document on stdout; exit `0` ok, `1` something is missing, `2` usage error, `3` internal error, `4` does not
+verify), nothing is interactive:
 
-1. `init --questions` returns a short interview as JSON: what the **goal** of the port is (retire Python,
-   performance, memory safety, ...), how **strict** output equality must be (byte for byte, functionally the same,
-   or functionally the same with an AI judge for the leftovers), where the tests and captured inputs are, whether
-   your code may be run or sent to a model, and a few style choices. The agent asks you; the answers become
-   `python2rust.toml`.
-2. `plan` analyses the code and proposes an order of units, with difficulty, tests found and review flags.
-3. `next` hands the agent one unit as a self-contained brief; `verify` checks it (compiles, tests, equal output);
-   `done` records it only if the checks passed. `status` always says what to do next.
+```bash
+uvx python2rust init --questions --json      # 1. the interview, as JSON
+# the agent asks the human ALL questions in ONE message: options, consequences and defaults
+uvx python2rust init --answers answers.json  # 2. writes python2rust.toml and .python2rust/state.json
+uvx python2rust plan --json                  # 3. units in dependency order, with difficulty and tests found
+uvx python2rust next --json                  # 4. one unit as a brief: files, decisions, commands, acceptance
+#   port the unit with the commands from the brief (port, todos, apply, verify)
+uvx python2rust done UNIT --json             # 5. recorded only if the checks of your output tier pass
+uvx python2rust status --json                # any time: phase, blockers, the exact next command, review queue
+```
 
-> Planned for 0.1: the interview, `plan`, `next`, `done` and `status` are being built right now.
+Repeat 4 and 5 until `status` says `complete`.
+
+- **`init --questions`** asks about the goal of the port, the scope, how strict output equality must be (byte for
+  byte, functionally the same, or functionally the same with an AI judge for the leftovers), where trusted
+  examples come from, whether your code may be **run** (equivalence executes it) or **sent to a model** (nothing
+  leaves the machine unless you choose a backend), and a few style choices. Questions marked `ask_human` need
+  your decision: the agent must never answer them for you. `init --answers FILE`, repeated `--answer id=value`
+  or `--defaults` validate the answers (a bad id or value is exit 2 naming the allowed values) and write the
+  config. Re-running `init` refuses to overwrite unless you pass `--force`.
+- **`plan`** reads the code with `ast` only (your code is never imported or run): import cycles become one unit,
+  units are ordered leaves first, easy first. Per unit it reports size, async code, exception classes, tests
+  found, an estimate of what translates mechanically, risk flags and a difficulty score with reasons.
+- **`next`** hands over the next unit as a self-contained brief (JSON, or markdown without `--json`) and keeps
+  `PORTING.md` current: decisions from your answers, type and crate mapping notes, open questions.
+- **`done UNIT`** runs the checks your output tier needs (`draft`: compiles; `verified`: plus the same output as
+  the Python when you allowed running it; `production`: plus clippy and tests) and records the unit only if
+  they pass. Otherwise it exits 1 with the exact list of what is missing, and it states what it could not verify.
+  Work flagged for human review stays in the review queue until a human runs `done UNIT --reviewed`.
+- **`status`** always answers: phase (`init needed`, `plan needed`, `porting`, `verifying`, `complete`), current
+  unit, blockers, the exact next command, open questions and the review queue.
+
+The same operations are MCP tools (`init_questions`, `init_apply`, `plan`, `next_unit`, `mark_done`, `status`).
 
 ## Why
 
