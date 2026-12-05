@@ -14,12 +14,13 @@ regex = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 md-5 = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
+serde = { version = "1", features = ["derive"] }
 
 [features]
 default = []
 regex = ["dep:regex"]  # re.*: the regex crate (no look-around or backreferences: drift)
 hash = ["dep:sha2", "dep:md-5"]  # hashlib.sha256 / md5
 base64 = ["dep:base64"]  # base64.b64encode and friends
-pydantic = ["dep:serde"]  # validating model fields like Pydantic does
+pydantic = []  # validating model fields like Pydantic does
+arc = []  # Shared<T> is an Arc<RwLock<T>> (Send + Sync) instead of an Rc<RefCell<T>>
 all = ["regex", "hash", "base64", "pydantic"]
