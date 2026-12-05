@@ -251,7 +251,7 @@ def test_doctor_validates_config(cli, tmp_path):
 def test_mcp_without_sdk_prints_json_error_and_exits_3():
     code = (
         "import sys; sys.modules['mcp'] = None\n"
-        "from python2rust.cli import main\n"
+        "from python2rust.cli.main import main\n"
         "sys.exit(main(['mcp', '--json']))"
     )
     import subprocess
@@ -281,7 +281,7 @@ def test_directory_walk_does_not_follow_symlinks_out_of_the_tree(cli, tmp_path):
 
 
 def test_a_broken_pipe_is_a_failure_not_success(monkeypatch, clean_py):
-    from python2rust import cli
+    from python2rust.cli import main as cli
 
     def gone(*a, **k):
         raise BrokenPipeError

@@ -16,11 +16,12 @@ from typing import Any
 
 import pytest
 
-from python2rust import equiv, ladder, ops
-from python2rust.agents import Completion
-from python2rust.check import CheckModule
-from python2rust.equiv_compare import Profile
-from python2rust.equiv_types import hypothesis_available
+from python2rust.agent.agents import Completion
+from python2rust.cli import ops
+from python2rust.verify import equiv, ladder
+from python2rust.verify.check import CheckModule
+from python2rust.verify.equiv.compare import Profile
+from python2rust.verify.equiv.types import hypothesis_available
 
 pytestmark = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 

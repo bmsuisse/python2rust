@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from python2rust import _core, inputs, ops
+from python2rust import _core
+from python2rust.cli import inputs, ops
 from python2rust.errors import InternalError
 from tests.fake_core import make_core
 

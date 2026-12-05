@@ -11,9 +11,10 @@ from typing import Any
 
 import pytest
 
-from python2rust import _core, loop, port
+from python2rust import _core
+from python2rust.agent import loop, port
+from python2rust.agent.patches import strip_noise
 from python2rust.core import Config, TranslateResult
-from python2rust.patches import strip_noise
 from tests.conftest import run_cli
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")

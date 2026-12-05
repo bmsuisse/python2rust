@@ -7,8 +7,8 @@ import shutil
 
 import pytest
 
-from python2rust import ladder
-from python2rust.check import CheckModule
+from python2rust.verify import ladder
+from python2rust.verify.check import CheckModule
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 needs_rustfmt = pytest.mark.skipif(shutil.which("rustfmt") is None, reason="rustfmt not installed")

@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from python2rust import agents
+from python2rust.agent import agents
 from python2rust.errors import UsageError
 
 KEY = "sk-test-secret-123"

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from python2rust import patches
+from python2rust.agent import patches
 from python2rust.errors import UsageError
 from tests.conftest import run_cli
 
@@ -205,9 +205,9 @@ def test_todo_ids_are_matched_whole_not_as_a_prefix():
 
 
 def test_overlay_splices_a_statement_todo_and_leaves_its_twin_open(tmp_path):
-    from python2rust import ops
+    from python2rust.cli import ops
+    from python2rust.cli.inputs import Source
     from python2rust.core import translate_source
-    from python2rust.inputs import Source
 
     first = next(t for t in translate_source(CORE_SRC, "m.py").todos if t.code == "PY2RS019")
     store = patches.PatchStore(tmp_path)

@@ -34,8 +34,8 @@ dev = [
 ]
 
 [project.scripts]
-python2rust = "python2rust.cli:main"
-py2rust = "python2rust.cli:main"
+python2rust = "python2rust.cli.main:main"
+py2rust = "python2rust.cli.main:main"
 
 [project.urls]
 Homepage = "https://github.com/bmsuisse/python2rust"

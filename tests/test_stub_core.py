@@ -11,10 +11,11 @@ import dataclasses
 import jsonschema
 import pytest
 
-from python2rust import _core, ops
+from python2rust import _core
+from python2rust.cli import ops
+from python2rust.cli.inputs import Source
 from python2rust.core import Diagnostic, Todo
-from python2rust.inputs import Source
-from python2rust.schemas import SCHEMAS
+from python2rust.report.schemas import SCHEMAS
 from tests import _stub_core
 
 pytestmark = pytest.mark.stub
@@ -49,7 +50,7 @@ def test_translate_document_from_the_stub_validates():
 
 
 def test_constructs_come_from_whatever_core_is_active():
-    from python2rust import constructs
+    from python2rust.report import constructs
 
     doc = constructs.constructs_doc()
     jsonschema.validate(doc, SCHEMAS["constructs"])

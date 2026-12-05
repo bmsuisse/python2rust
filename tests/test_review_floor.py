@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from python2rust.review import apply_floor
+from python2rust.agent.review import apply_floor
 
 
 def todo(snippet: str, needs_review: bool = False, reason: str | None = None) -> dict:

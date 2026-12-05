@@ -10,7 +10,8 @@ import sys
 
 import pytest
 
-from python2rust import corpus, inputs
+from python2rust.cli import inputs
+from python2rust.report import corpus
 from tests.conftest import CLEAN, DYNAMIC, run_cli
 
 HAS_CARGO = shutil.which("cargo") is not None

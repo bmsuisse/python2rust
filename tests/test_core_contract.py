@@ -11,7 +11,8 @@ from pathlib import Path
 
 import jsonschema
 
-from python2rust import ops
+from python2rust.cli import ops
+from python2rust.cli.inputs import Source
 from python2rust.core import (
     CONSTRUCTS,
     DIAGNOSTIC_CODES,
@@ -22,8 +23,7 @@ from python2rust.core import (
     TranslateResult,
 )
 from python2rust.core.emit import SourceMapEntry
-from python2rust.inputs import Source
-from python2rust.schemas import SCHEMAS
+from python2rust.report.schemas import SCHEMAS
 
 DEFS = SCHEMAS["translate"]["$defs"]
 DATA = Path(__file__).parent / "data"

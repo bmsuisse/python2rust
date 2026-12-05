@@ -8,7 +8,7 @@ import textwrap
 
 import pytest
 
-from python2rust.equiv_procs import PythonRunner
+from python2rust.verify.equiv.procs import PythonRunner
 
 INT, STR = ["int"], ["str"]
 

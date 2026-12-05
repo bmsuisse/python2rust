@@ -7,8 +7,8 @@ import random
 
 import pytest
 
-from python2rust import equiv_harness as h
-from python2rust import equiv_types as t
+from python2rust.verify.equiv import harness as h
+from python2rust.verify.equiv import types as t
 
 
 def ann(text: str, models: set[str] | None = None) -> t.Ty:

@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from python2rust import _core, apply
+from python2rust import _core
+from python2rust.agent import apply
+from python2rust.agent.patches import PatchStore
 from python2rust.core import Config, Todo, TranslateResult
-from python2rust.patches import PatchStore
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 

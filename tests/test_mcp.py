@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from python2rust.mcp_server import build_server
+from python2rust.server.mcp_server import build_server
 from tests.conftest import CLEAN, DYNAMIC
 
 TOOLS = {
@@ -280,7 +280,7 @@ def test_path_dependencies_with_build_scripts_or_proc_macros_need_an_opt_in(tmp_
         {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"},
     )
     assert refused["ok"] is False and "--allow-build-scripts" in refused["error"]["message"]
-    from python2rust import check
+    from python2rust.verify import check
 
     deps = check.read_dependencies(
         str(tmp_path / "Cargo.toml"), root=tmp_path, allow_build_scripts=True

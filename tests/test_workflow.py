@@ -16,7 +16,9 @@ from typing import Any
 
 import pytest
 
-from python2rust import finish, interview, workflow
+from python2rust.agent import finish
+from python2rust.workflow import interview
+from python2rust.workflow import state as workflow
 from tests.conftest import run_cli
 from tests.test_port import agent_cmd
 
@@ -202,8 +204,8 @@ def test_full_answers_write_toml_and_state(proj, schema_check):
 
 
 def test_generated_toml_is_read_by_the_existing_code(proj):
-    from python2rust.equiv_compare import load_profile
-    from python2rust.patches import gate_allowlist
+    from python2rust.agent.patches import gate_allowlist
+    from python2rust.verify.equiv.compare import load_profile
 
     init(proj, equivalence="strict")
     cfg = str(proj / "python2rust.toml")
@@ -592,7 +594,7 @@ def test_init_without_arguments_is_a_usage_error(proj):
 
 def _mcp(proj: Path, allow_compile: bool = False):
     pytest.importorskip("mcp")
-    from python2rust.mcp_server import build_server
+    from python2rust.server.mcp_server import build_server
     from tests import test_mcp
 
     server = build_server(str(proj), allow_compile=allow_compile)

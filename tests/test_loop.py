@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from python2rust import loop
-from python2rust.loop import Budget, Candidate, Failure, Report
+from python2rust.agent import loop
+from python2rust.agent.loop import Budget, Candidate, Failure, Report
 
 
 class FakeWorkspace:

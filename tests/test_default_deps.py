@@ -6,8 +6,8 @@ import shutil
 
 import pytest
 
-from python2rust import check
 from python2rust.core import runtime_source
+from python2rust.verify import check
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 

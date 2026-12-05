@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from python2rust.equiv_compare import Profile, compare_case, load_profile
-from python2rust.equiv_procs import parse_reply
 from python2rust.errors import UsageError
+from python2rust.verify.equiv.compare import Profile, compare_case, load_profile
+from python2rust.verify.equiv.procs import parse_reply
 
 INT, FLOAT, STR = ("int",), ("float",), ("str",)
 

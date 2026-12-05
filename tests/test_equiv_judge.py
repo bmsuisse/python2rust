@@ -11,14 +11,8 @@ from typing import Any
 
 import pytest
 
-from python2rust.agents import BackendError, Completion
-from python2rust.equiv_judge import (
-    PROMPT_VERSION,
-    VERDICTS,
-    Judge,
-    JudgeCase,
-    load_prompts,
-)
+from python2rust.agent.agents import BackendError, Completion
+from python2rust.verify.equiv.judge import PROMPT_VERSION, VERDICTS, Judge, JudgeCase, load_prompts
 
 # (python_output, rust_output, expected)
 CALIBRATION: list[tuple[Any, Any, str]] = [
@@ -133,7 +127,7 @@ def test_prompt_file_sections():
     assert "unsure" in prompts["system"] and "different" in prompts["system"]
     from importlib.resources import files
 
-    text = files("python2rust").joinpath("prompts/judge_v1.md").read_text(encoding="utf-8")
+    text = files("python2rust").joinpath("agent/prompts/judge_v1.md").read_text(encoding="utf-8")
     assert PROMPT_VERSION in text.splitlines()[0]
     assert VERDICTS == ("same", "different", "unsure")
 

@@ -20,8 +20,9 @@ from typing import Any
 import pytest
 
 import python2rust
-from python2rust import cli, ladder
+from python2rust.cli import main as cli
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK
+from python2rust.verify import ladder
 from tests.conftest import Run, run_cli
 
 # Marker text is built at run time inside the source, so the literal never appears in the source:
@@ -343,7 +344,7 @@ def test_in_process_commands_never_execute_the_input(env, tmp_path, watched, cap
 
 
 def test_in_process_ops_layer_never_executes_the_input(env, tmp_path, watched):
-    from python2rust import inputs, ops
+    from python2rust.cli import inputs, ops
 
     py, _ = env
     sources = inputs.collect([str(py)])
@@ -399,14 +400,14 @@ SRC = Path(python2rust.__file__).resolve().parent
 # the mcp 1.x FastMCP location. Anything else (or a non-constant name) fails.
 IMPORT_MODULE_ALLOWLIST = {
     ("_core.py", "python2rust.core"),
-    ("mcp_server.py", "mcp.server.fastmcp"),
+    ("server/mcp_server.py", "mcp.server.fastmcp"),
 }
 FORBIDDEN_CALLS = {"exec", "eval", "compile", "__import__"}
 FORBIDDEN_IMPORTS = {"runpy", "code", "codeop", "marshal"}
 FORBIDDEN_ATTRS = {"exec_module", "load_module", "spec_from_file_location", "module_from_spec"}
 # The ONLY modules allowed to load user code: the sandboxed child-process script of `verify --level
-# equiv --run-python`. It is started as `python -I equiv_runner.py` and never imported (checked below).
-RUNNER_MODULES = {"equiv_runner.py"}
+# equiv --run-python`. It is started as `python -I runner.py` and never imported (checked below).
+RUNNER_MODULES = {"verify/equiv/runner.py"}
 
 
 def scan(tree: ast.AST, filename: str) -> tuple[list[str], set[tuple[str, str]]]:
@@ -496,21 +497,21 @@ def test_python2rust_never_execs_evals_or_compiles():
 
 
 def test_only_the_equiv_runner_loads_user_code_and_nothing_imports_it():
-    runner = SRC / "equiv_runner.py"
+    runner = SRC / "verify" / "equiv" / "runner.py"
     tree = ast.parse(runner.read_text(encoding="utf-8"))
     used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)} & FORBIDDEN_ATTRS
-    assert used, "stale allow-list entry: equiv_runner.py no longer loads user code"
-    others = [f for f in sorted(SRC.rglob("*.py")) if f.name != "equiv_runner.py"]
+    assert used, "stale allow-list entry: runner.py no longer loads user code"
+    others = [f for f in sorted(SRC.rglob("*.py")) if f != runner]
     for f in others:
         for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             names = (
                 [a.name for a in node.names]
                 if isinstance(node, ast.Import)
-                else [node.module or "", *(a.name for a in node.names)]
+                else [node.module or "", *(f"{node.module}.{a.name}" for a in node.names)]
                 if isinstance(node, ast.ImportFrom)
                 else []
             )
-            assert not any(n.split(".")[-1] == "equiv_runner" for n in names), f.name
+            assert not any(n == "python2rust.verify.equiv.runner" for n in names), f.name
     # the parent only starts it as a script, with isolated mode
-    procs = (SRC / "equiv_procs.py").read_text(encoding="utf-8")
+    procs = (SRC / "verify" / "equiv" / "procs.py").read_text(encoding="utf-8")
     assert '"-I"' in procs and "RUNNER" in procs

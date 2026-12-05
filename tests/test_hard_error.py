@@ -34,7 +34,7 @@ def test_the_package_ships_no_stand_in_core():
 
 
 def test_doctor_reports_the_missing_core_as_a_failure(no_core):
-    from python2rust import doctor
+    from python2rust.cli import doctor
 
     doc, code = doctor.doctor_doc()
     core = next(c for c in doc["checks"] if c["name"] == "core")
@@ -45,7 +45,7 @@ def test_cli_exits_3_with_json_error_and_no_silent_fallback(tmp_path, schema_che
     src = tmp_path / "a.py"
     src.write_text("X: int = 1\n", encoding="utf-8")
     # `sys.modules[name] = None` makes `import name` fail exactly like a wheel without the core
-    boot = "import sys; sys.modules['python2rust.core'] = None; from python2rust.cli import main; sys.exit(main())"
+    boot = "import sys; sys.modules['python2rust.core'] = None; from python2rust.cli.main import main; sys.exit(main())"
     for cmd in (["translate", str(src)], ["coverage", str(src)], ["verify", str(src)], ["mcp"]):
         p = subprocess.run(
             [sys.executable, "-c", boot, *cmd, "--json"], capture_output=True, text=True
