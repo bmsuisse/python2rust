@@ -187,6 +187,13 @@ def _vet_table(table: dict[str, Any], where: str, vet: _Vet, base: Path, depth: 
             raise UsageError(
                 f"dependency {package!r} ({where}) is not on the allow-list of vetted crates; {_OPT_IN}"
             )
+        version = spec.get("version") if isinstance(spec, dict) else spec
+        if not isinstance(version, str) or version.strip() in ("", "*"):
+            # a registry crate without a version requirement resolves to whatever is newest
+            raise UsageError(
+                f"dependency {package!r} ({where}) has no pinned version requirement "
+                f'(`version = "1"` or tighter); {_OPT_IN}'
+            )
 
 
 def _vet_path_dependency(crate: Path, vet: _Vet, depth: int = 0) -> None:
@@ -206,11 +213,15 @@ def _vet_path_dependency(crate: Path, vet: _Vet, depth: int = 0) -> None:
         None,
         False,
     )
-    name = data.get("package", {}).get("name", crate.name)
-    if (builds or (proc_macro and name not in vet.allowed)) and not vet.allow_build_scripts:
+    # a proc-macro runs on the host at compile time: only a registry crate on the allow-list is
+    # accepted, never one that merely lives at a path, whatever its name (`async-trait` at a path
+    # is not async-trait)
+    if (builds or proc_macro) and not vet.allow_build_scripts:
         raise UsageError(
             f"path dependency {crate.name} has a build script or is a proc-macro: cargo would run "
-            f"code on this machine. Start the server with --allow-build-scripts to permit it; {_OPT_IN}"
+            f"code on this machine. Only registry proc-macros of vetted crates are accepted, never a "
+            f"path crate, whatever its name; --allow-build-scripts permits this one, or "
+            f"--allow-unvetted-deps"
         )
     _vet_manifest_tables(data, f"path dependency {crate.name}", vet.allow_build_scripts)
     if depth < 5:

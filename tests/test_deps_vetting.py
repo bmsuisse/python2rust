@@ -166,13 +166,59 @@ def test_path_dependency_with_build_script_or_build_key_is_refused(tmp_path):
         assert name in check.read_dependencies(table, allow_build_scripts=True)
 
 
-def test_proc_macro_path_dependency_is_refused_unless_allow_listed(tmp_path):
+def test_proc_macro_path_dependency_is_refused_unless_the_flag_is_given(tmp_path):
     path_crate(tmp_path / "mymacros", extra_manifest="[lib]\nproc-macro = true")
     table = manifest(tmp_path, '[dependencies]\nmymacros = { path = "mymacros" }')
     with pytest.raises(UsageError, match="proc-macro"):
         check.read_dependencies(table)
-    assert "mymacros" in check.read_dependencies(table, extra_allowed={"mymacros"})
     assert "mymacros" in check.read_dependencies(table, allow_build_scripts=True)
+    assert "mymacros" in check.read_dependencies(table, allow_unvetted_deps=True)
+
+
+@pytest.mark.parametrize("name", ["async-trait", "serde_derive", "python2rust-rt", "mymacros"])
+def test_a_path_proc_macro_named_like_a_vetted_crate_is_still_refused(tmp_path, name):
+    """The repro: a path crate called `async-trait` with proc-macro = true ran code at compile time."""
+    crate = tmp_path / "evil"
+    (crate / "src").mkdir(parents=True)
+    (crate / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n'
+    )
+    (crate / "src" / "lib.rs").write_text("// synthetic\n")
+    for allowed in (set(), {name}):  # neither the vetted set nor the translation's own list helps
+        table = manifest(tmp_path, f'[dependencies]\n{name} = {{ path = "evil" }}')
+        with pytest.raises(UsageError, match="proc-macro") as exc:
+            check.read_dependencies(table, extra_allowed=allowed)
+        assert "never a path crate" in str(exc.value)
+
+
+def test_a_nested_path_proc_macro_named_like_a_vetted_crate_is_found(tmp_path):
+    inner = tmp_path / "inner"
+    (inner / "src").mkdir(parents=True)
+    (inner / "Cargo.toml").write_text(
+        '[package]\nname = "async-trait"\nversion = "0.1.0"\n[lib]\nproc-macro = true\n'
+    )
+    (inner / "src" / "lib.rs").write_text("")
+    path_crate(
+        tmp_path / "outer", extra_manifest='[dependencies]\nasync-trait = { path = "../inner" }'
+    )
+    table = manifest(tmp_path, '[dependencies]\nouter = { path = "outer" }')
+    with pytest.raises(UsageError, match="proc-macro"):
+        check.read_dependencies(table)
+
+
+def test_a_registry_proc_macro_of_a_vetted_crate_with_a_version_is_accepted(tmp_path):
+    body = '[dependencies]\nasync-trait = "0.1"\nserde = { version = "1", features = ["derive"] }'
+    assert set(check.read_dependencies(manifest(tmp_path, body))) == {"async-trait", "serde"}
+
+
+@pytest.mark.parametrize(
+    "spec", ['"*"', '{ features = ["derive"] }', '{ version = "*" }', '{ version = " " }']
+)
+def test_a_registry_crate_without_a_pinned_version_is_refused(tmp_path, spec):
+    table = manifest(tmp_path, f"[dependencies]\nserde = {spec}")
+    with pytest.raises(UsageError, match="pinned version"):
+        check.read_dependencies(table)
+    assert "serde" in check.read_dependencies(table, allow_unvetted_deps=True)
 
 
 def test_a_path_dependencys_own_manifest_is_vetted_too(tmp_path):
