@@ -130,3 +130,68 @@ pub fn lazy(xs: Vec<i64>) -> i64 {
 pub fn pick(d: IndexMap<String, Option<i64>>, k: String) -> Option<i64> {
     d.get(&k).cloned().flatten()
 }
+
+pub fn narrow(s: Option<String>) -> i64 {
+    let s = {
+        match s.clone() {
+            Some(v) => v,
+            None => {
+                return -1;
+            }
+        }
+    };
+    s.chars().count() as i64
+}
+
+pub fn narrow_assert(n: Option<i64>) -> i64 {
+    let n = n.clone().expect("AssertionError: n is not None");
+    rt::add(n, 1)
+}
+
+pub fn narrow_loop(xs: Vec<Option<i64>>) -> i64 {
+    let mut total: i64 = 0;
+    for x in xs.iter().cloned() {
+        let x = {
+            match x.clone() {
+                Some(v) => v,
+                None => {
+                    continue;
+                }
+            }
+        };
+        total = rt::add(total, x);
+    }
+    total
+}
+
+pub fn titles(s: String) -> Vec<String> {
+    vec![rt::title(s.as_str()), rt::capitalize(s.as_str())]
+}
+
+pub fn rounding(x: f64) -> Vec<f64> {
+    vec![rt::round_digits(x, 2), rt::round_digits(x, 0)]
+}
+
+pub fn grouped(n: i64, x: f64) -> String {
+    format!(
+        "{:}|{:}|{:>12}",
+        rt::group_int(n),
+        rt::group_float(x, 2),
+        rt::group_int(n)
+    )
+}
+
+pub fn prefixes(s: String) -> Vec<bool> {
+    vec![
+        s.starts_with("a") || s.starts_with("b"),
+        s.ends_with("x") || s.ends_with("yz"),
+    ]
+}
+
+pub fn apply(f: impl Fn(i64) -> i64, n: i64) -> i64 {
+    f(n)
+}
+
+pub fn use_apply(n: i64) -> i64 {
+    apply(|v| v * 3, n)
+}

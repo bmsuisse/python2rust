@@ -168,6 +168,11 @@ class TypeMapper:
             return T(MAP, STR, self._any(node))
         if head in ("tuple", "Tuple"):
             return self._tuple(args, node, hint)
+        if head == "Callable" and len(args) == 2 and isinstance(args[0], ast.List):
+            inputs = ", ".join(self.map(a, hint).rust() for a in args[0].elts)
+            output = self.map(args[1], hint)
+            arrow = "" if output == UNIT else f" -> {output.rust()}"
+            return T(f"impl Fn({inputs}){arrow}")
         return self._unknown(node)
 
     def _tuple(self, args: list[ast.expr], node: ast.expr, hint: str) -> RType:

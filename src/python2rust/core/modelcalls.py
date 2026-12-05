@@ -183,3 +183,13 @@ class ModelCalls(CallLowerer):
 
     def m_str_rjust(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         return self._justify("rjust", node, s, args)
+
+    def m_str_title(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        self.drift("PY2RS044", node, "title()")
+        return self._rt_str("title", node, s, self._argc(node, args, 0), STR)
+
+    def m_str_capitalize(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self.drift("PY2RS044", node, "capitalize()")
+        return self._rt_str("capitalize", node, s, self._argc(node, args, 0), STR)

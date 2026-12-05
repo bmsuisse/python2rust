@@ -9,7 +9,7 @@ from . import ir
 from .lowerer import Lowerer, Unsupported
 from .rtypes import BOOL, FLOAT, INT, STR, peel
 
-SPEC = re.compile(r"^(?:(.)?([<>^]))?([+-])?(0)?(\d+)?(?:\.(\d+))?([dfFsxXbo])?$")
+SPEC = re.compile(r"^(?:(.)?([<>^]))?([+-])?(0)?(\d+)?(,)?(?:\.(\d+))?([dfFsxXbo])?$")
 
 
 def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
@@ -34,7 +34,21 @@ def _rust_spec(lw: Lowerer, spec: str, e: ir.RExpr, node: ast.AST | None) -> tup
     ty = peel(e.ty)
     if not m or m[1] in ("{", "}"):
         raise Unsupported("PY2RS022", f"format spec {spec!r}", node)
-    fill, align, sign, zero, width, prec, kind = m.groups()
+    fill, align, sign, zero, width, comma, prec, kind = m.groups()
+    if comma:
+        if ty not in (INT, FLOAT) or sign or zero or kind not in (None, "d", "f", "F"):
+            raise Unsupported("PY2RS022", f"format spec {spec!r}", node)
+        if ty == FLOAT and kind not in ("f", "F"):
+            raise Unsupported("PY2RS022", f"',' on a float without 'f' ({spec!r})", node)
+        number = e if ty == INT else ir.Cast(operand=e, ty=FLOAT)
+        digits = int(prec or 6) if kind in ("f", "F") else 0
+        value = ir.Cast(operand=number, ty=FLOAT) if ty == INT and kind in ("f", "F") else e
+        if kind in ("f", "F"):
+            grouped = ir.rt("group_float", value, ir.lit("int", digits, INT), ty=STR)
+        else:
+            grouped = ir.rt("group_int", e, ty=STR)
+        layout = f"{fill or ''}{align or '>'}{width}" if width else ""
+        return layout, grouped
     lit = ir.lit_int(e)
     if kind in ("x", "X", "b", "o") and (lit is None or lit < 0):
         raise Unsupported(

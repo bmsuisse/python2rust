@@ -54,6 +54,7 @@ class StmtLowerer(ExceptionLowerer):
         super().__init__(*a, **kw)
         self.hoisted: dict[str, Var] = {}
         self.leaky: set[str] = set()
+        self.reassigned: set[str] = set()  # names bound more than once (no type narrowing)
         self._tmp = 0
 
     # -- blocks ---------------------------------------------------------------------------
@@ -171,6 +172,14 @@ class StmtLowerer(ExceptionLowerer):
         return ir.Call(func=ir.Path(path="Ok"), args=[value])
 
     def st_Assert(self, s: ast.Assert) -> list[ir.RStmt]:
+        found = self._narrowable(s.test, ast.IsNot) if s.msg is None else None
+        if found is not None:  # the assert also narrows the type
+            name, var = found
+            inner = arg(var.ty)
+            value = ir.CloneX(operand=self.var(var), ty=var.ty)
+            checked = expect(value, f"AssertionError: {name} is not None", inner)
+            narrowed = self.declare(name, inner)
+            return [ir.Let(ir.PVar(narrowed.rust, name in self.mutated), None, checked)]
         args = [self.cond(s.test)]
         if s.msg is not None:
             args.append(fstrings.display(self, self.expr(s.msg), s))
@@ -212,7 +221,7 @@ class StmtLowerer(ExceptionLowerer):
             return [ir.Assign(self.var(hv), e)]
         ty = declared or et
         new = self.declare(name, ty)
-        note = ty if ty.name not in ("?", "Fn", "Iter") else None
+        note = ty if ty.name not in ("?", "Fn", "Iter") and "impl " not in ty.rust() else None
         return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
 
     def assign_to(self, target: ast.expr, e: ir.RExpr) -> list[ir.RStmt]:
@@ -362,7 +371,48 @@ class StmtLowerer(ExceptionLowerer):
     def _lets(self, binds: list[tuple[str, ast.expr]]) -> list[ir.RStmt]:
         return [st for name, value in binds for st in self.bind(name, self.expr(value))]
 
+    def _narrowable(self, test: ast.expr, op: type) -> tuple[str, Var] | None:
+        """`x is None` / `x is not None` where x is an Option local that is never reassigned."""
+        if not (
+            isinstance(test, ast.Compare)
+            and len(test.ops) == 1
+            and isinstance(test.ops[0], op)
+            and isinstance(test.left, ast.Name)
+            and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value is None
+        ):
+            return None
+        var = self.lookup(test.left.id)
+        if var is None or var.ty.name != "Option" or test.left.id in self.reassigned:
+            return None
+        return test.left.id, var
+
+    def _narrow_guard(self, s: ast.If) -> list[ir.RStmt] | None:
+        """`if x is None: return` -> `let x = match x.clone() { Some(v) => v, None => { return } };`"""
+        found = self._narrowable(s.test, ast.Is)
+        exits = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+        if found is None or s.orelse or not isinstance(s.body[-1], exits):
+            return None
+        name, var = found
+        inner = arg(var.ty)
+        body = self.scoped(s.body, s.lineno)
+        value = ir.Var(name="v", ty=inner)
+        arms = [
+            ir.Arm(
+                ir.PExpr(ir.Call(func=ir.Path(path="Some"), args=[value])),
+                [ir.Return(value, tail=True)],
+            ),
+            ir.Arm(ir.PExpr(ir.Lit(kind="none")), body),
+        ]
+        subject = ir.CloneX(operand=self.var(var), ty=var.ty)
+        narrowed = self.declare(name, inner)
+        init = ir.BlockX(stmts=[ir.MatchS(subject, arms)], ty=inner)
+        return [ir.Let(ir.PVar(narrowed.rust, name in self.mutated), None, init)]
+
     def st_If(self, s: ast.If) -> list[ir.RStmt]:
+        guard = self._narrow_guard(s)
+        if guard is not None:
+            return guard
         binds, test = self._hoist(s.test, True, s)
         return [*self._lets(binds), self._if_chain(s, test)]
 
