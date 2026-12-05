@@ -17,6 +17,7 @@ from python2rust import __version__
 from python2rust._core import core_name
 from python2rust.cli import inputs, ops
 from python2rust.errors import SCHEMA_VERSION, UsageError
+from python2rust.workflow import layout
 from python2rust.workflow.interview import review_patterns as default_patterns
 from python2rust.workflow.staticscan import ModuleFacts, scan
 
@@ -107,13 +108,14 @@ def discover(
     """(modules in scope, test files, kept-Python module names, unparsable files, warnings)."""
     mods: dict[str, Mod] = {}
     unparsable: list[dict[str, str]] = []
-    warnings: list[str] = []
+    roots, warnings = layout.source_roots(root)
     for path in scope:
         if not path.resolve().is_relative_to(root):
             raise UsageError(f"{path} is outside the project root {root}")
-        base = _base_of(path.resolve())
+        scope_base = _base_of(path.resolve())
         for src in inputs.collect([str(path)]):
             file = Path(src.display).resolve()
+            base = layout.base_for(file, roots, scope_base)
             rel = file.relative_to(root)
             if (
                 _TEST_FILE.match(file.name)
