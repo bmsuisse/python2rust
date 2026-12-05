@@ -64,11 +64,29 @@ _cli_unsandboxed_ok: bool | None = None
 _warned = False
 
 
-def find() -> str | None:
-    """Path of the sandbox tool for this OS, or None. Looked up on every call."""
+@functools.lru_cache(maxsize=8)
+def _works(tool: str) -> bool:
+    """Whether `tool` can actually confine a process here. Present is not enough: bwrap fails
+    where unprivileged user namespaces are off (some CI images, containers), and sandbox-exec
+    fails when already running inside a sandbox. One probe per process."""
+    true = shutil.which("true") or "/usr/bin/true"
     if sys.platform == "darwin":
-        return shutil.which("sandbox-exec")
-    return shutil.which("bwrap") if sys.platform.startswith("linux") else None
+        argv = [tool, "-p", "(version 1)(allow default)", true]
+    else:
+        argv = [tool, "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", true]
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=30).returncode == 0
+    except OSError, subprocess.SubprocessError:
+        return False
+
+
+def find() -> str | None:
+    """Path of the sandbox tool for this OS if it exists and works, else None."""
+    if sys.platform == "darwin":
+        tool = shutil.which("sandbox-exec")
+    else:
+        tool = shutil.which("bwrap") if sys.platform.startswith("linux") else None
+    return tool if tool and _works(tool) else None
 
 
 def confined() -> bool:

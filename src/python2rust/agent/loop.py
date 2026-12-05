@@ -23,7 +23,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from python2rust.agent.patches import constant_body_warnings, gate, strip_noise
+from python2rust.agent.patches import (
+    constant_body_violations,
+    constant_body_warnings,
+    gate,
+    strip_noise,
+)
 
 
 @dataclass(frozen=True)
@@ -300,12 +305,16 @@ def run(
                     (key, fx, Attempt(fx.name, "error" if error else "no-candidate", error))
                 )
                 continue
+            sig = before.failures[key]
             # an unbalanced body is reported as `invalid` below, not as a gate verdict
             violations = [
                 v
                 for v in gate(cand.body, allow)
                 if v["token"] != "structure" or not brace_problem(cand.body)
             ]
+            # a body that is only a constant and ignores what the Python uses is a placeholder, as
+            # in `apply`: it compiles, which is exactly why it is not accepted
+            violations += constant_body_violations(cand.body, sig.rust, sig.python, allow)
             if violations:
                 entry["gate_rejected"] += 1
                 v = violations[0]
@@ -317,7 +326,6 @@ def run(
                 entry["invalid"] += 1
                 failed.append((key, fx, Attempt(fx.name, "invalid", reason, cand.body)))
                 continue
-            sig = before.failures[key]
             entry["gate_warnings"] += len(constant_body_warnings(cand.body, sig.rust, sig.python))
             ws.stage(key, cand.body)
             staged.append((key, fx, cand))

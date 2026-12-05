@@ -38,7 +38,8 @@ def register(
         ask_human answers are errors naming the id and the allowed values. Set defaults=true ONLY when the
         human told you to take the defaults. Refuses to overwrite an existing setup unless force=true.
         `run_python` (the user's consent to execute their code) cannot be answered here: leave it out, it
-        stays `no`; passing it is an error. Next call: plan.
+        defaults to `no`; passing it is an error. The user configures model backends, commands,
+        model names, and functional-judge mode through the CLI. Next call: plan.
         """
         return await run(
             lambda: workflow.init_apply(

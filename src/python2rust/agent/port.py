@@ -78,6 +78,7 @@ class CrateWorkspace:
         # with `only`, the whole project is in the crate but only these files are repaired
         self.only = only
         self.foreign_errors = 0
+        self.unverified: dict[str, dict[str, str]] = {}  # model fixes saved this run (id -> what)
         self.offline, self.timeout, self.target_dir = offline, timeout, target_dir
         self.by_name = {f.display: f for f in files}
         self.checks = 0
@@ -265,17 +266,23 @@ class CrateWorkspace:
         f.rust, f.smap, f.todos = replace_function_body(
             f.rust, f.smap, f.todos, info["start"], info["end"], body
         )
-        if (
-            tier != "autofix"
-        ):  # deterministic fixes are cheap to re-derive; models' fixes are remembered
+        if tier != "autofix":  # deterministic fixes are cheap to re-derive; models' fixes are kept
+            # ... but NOT as accepted: compiling is the only thing the loop established. The fix
+            # waits, `unverified`, for the full `apply` pipeline (the project's tests, equivalence
+            # where it applies, the whole gate); `translate` does not splice it and `done` refuses
+            # the unit until it is promoted
             self.store.save(
                 fid, body,
                 {
                     "kind": "function-body", "file": f.display, "function": info["name"],
-                    "python_snippet_sha256": sha(info["snippet"]), "status": "accepted",
-                    "author": f"port:{tier}", "verified_level": "check", "note": note,
+                    "python_snippet_sha256": sha(info["snippet"]), "status": "unverified",
+                    "author": f"port:{tier}", "verified_level": "none", "note": note,
                 },
             )  # fmt: skip
+            self.unverified[fid] = {
+                "id": fid, "file": f.display, "function": info["name"],
+                "patch_path": (self.store.dir / f"{fid}.rs").as_posix(),
+            }  # fmt: skip
 
     def signatures(self, failure: loop.Failure) -> list[str]:
         return signatures_for(failure, {f.display: f.current()[0] for f in self.files})
@@ -378,7 +385,7 @@ def translate_all(
                 rust,
                 smap,
                 todos,
-                py_function_ids(src.text),
+                py_function_ids(src.text, src.display),
                 required_crates=entry.get("required_crates"),
             )
         )
@@ -548,7 +555,18 @@ def port_doc(
             for f in broken
         ],
         tasks=result.tasks,
+        unverified_patches=list(ws.unverified.values()),
         notes=notes
+        + (
+            [
+                f"{len(ws.unverified)} model fix(es) compile but are stored UNVERIFIED "
+                "(.python2rust/patches/): `translate` does not apply them and `done` refuses the unit "
+                "until each passes `python2rust apply ID --patch PATCH_PATH --unit UNIT` (the "
+                "project's tests, equivalence where it applies, the whole anti-cheat gate)"
+            ]
+            if ws.unverified
+            else []
+        )
         + ([ws.cargo_note] if ws.cargo_note else [])
         + (
             [

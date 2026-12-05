@@ -346,7 +346,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("todo_id", metavar="TODO_ID", help="the id from `todos`")
     p.add_argument(
-        "--patch", required=True, metavar="FILE", help="Rust replacing the todo!() ; - for stdin"
+        "--patch",
+        metavar="FILE",
+        help="Rust replacing the todo!() ; - for stdin. Omitted for an id `fn-...` that `port` stored: "
+        "the stored fix goes through the full pipeline (project tests, equivalence, gate) and, if it "
+        "passes, is accepted",
     )
     p.add_argument(
         "--source",
@@ -784,6 +788,10 @@ def _modules(
             vendor_runtime=args.vendor_runtime,
             project=_project(args),
             per_file=args.per_file,
+            # a built-in error is a Result the equivalence rung can compare by kind
+            builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS
+            if getattr(args, "level", None) == "equiv"
+            else None,
         )
         if py
         else []
@@ -878,7 +886,9 @@ def cmd_verify(args: argparse.Namespace) -> Outcome:
 def cmd_apply(args: argparse.Namespace) -> Outcome:
     from python2rust.agent import apply
 
-    if args.patch == "-":
+    if args.patch is None:
+        patch = None
+    elif args.patch == "-":
         patch = sys.stdin.read()
     else:
         try:
@@ -1122,6 +1132,10 @@ def main(argv: list[str] | None = None) -> int:
             check.ALLOW_UNVETTED_DEFAULT = (
                 True  # every --deps-from read in this run is accepted as is
             )
+        if args.command != "mcp" and hasattr(args, "allow_unsandboxed_compile"):
+            from python2rust.verify import sandbox
+
+            sandbox.configure_cli(args.allow_unsandboxed_compile)  # every cargo run is confined
         out = args.func(args)
         if args.command != "mcp":
             _emit(out, args)
@@ -1130,10 +1144,6 @@ def main(argv: list[str] | None = None) -> int:
         return _fail("usage", str(exc), EXIT_USAGE, as_json, quiet)
     except RustSideError as exc:
         return _fail("rust_openapi", str(exc), EXIT_COMPILE, as_json, quiet)
-        if args.command != "mcp" and hasattr(args, "allow_unsandboxed_compile"):
-            from python2rust.verify import sandbox
-
-            sandbox.configure_cli(args.allow_unsandboxed_compile)  # every cargo run is confined
     except InternalError as exc:
         return _fail(exc.kind, str(exc), EXIT_INTERNAL, as_json, quiet)
     except BrokenPipeError:

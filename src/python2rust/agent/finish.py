@@ -78,7 +78,6 @@ def _equiv_options(a: dict[str, Any], config: str | None, root: Path) -> Any:
         compare="strict" if a["equivalence"] == "strict" else "functional",
         profile=load_profile(config),
         backend=backend,
-        accept_judged=True,  # judged passes count, and are queued for a human (see review_pending)
         judge_cache=root / ".python2rust" / "cache" / "judge",
     )
 
@@ -117,6 +116,38 @@ def todo_findings(module: CheckModule) -> list[dict[str, Any]]:
     ]  # fmt: skip
 
 
+# stored fixes the translation did not splice, and why: each leaves its function unported
+_NOT_APPLIED = {
+    "not-applied-unverified": "was stored but never verified (`port` fixes compile and nothing more)",
+    "tampered": "no longer matches the hash recorded when it was stored",
+    "rejected-by-gate": "now fails the anti-cheat gate",
+}
+
+
+def patch_findings(entry: dict[str, Any], unit_id: str) -> list[dict[str, Any]]:
+    """A unit with a stored fix that is not in its Rust is not done: say which, and how to promote it.
+
+    An unverified fix is promoted by sending it through the whole `apply` pipeline (the project's
+    tests, equivalence where it applies, the gate); `done` itself accepts nothing it did not run.
+    """
+    out = []
+    for p in entry.get("patches", ()):
+        if p["status"] not in _NOT_APPLIED:
+            continue
+        cmd = shlex.join(
+            ["python2rust", "apply", p["todo_id"], "--patch", f".python2rust/patches/{p['todo_id']}.rs",
+             "--unit", unit_id, "--project", ".", "--config", "python2rust.toml", "--json"]
+        )  # fmt: skip
+        out.append(
+            {
+                "rung": "patches", "file": entry["file"], "id": p["todo_id"], "line": None,
+                "reason": f"the stored fix {p['todo_id']} {_NOT_APPLIED[p['status']]}: run "
+                f"`{cmd}` (add --run-python or --no-equiv as the project's answers say), or delete it",
+            }
+        )  # fmt: skip
+    return out
+
+
 def _function_notes(fl: dict[str, Any], rung: str) -> list[str]:
     out = []
     for fn in fl["functions"]:
@@ -147,7 +178,7 @@ def unhealed_not_clean(entry: dict[str, Any], python: str) -> list[str]:
         # a patched TODO healed its item; an open one is already reported as a `todo` finding
         if smap and (hit := map_line(smap, t["rust_line"])):
             healed.add(str(hit.get("item") or ""))
-    names = py_function_ids(python)
+    names = {**py_function_ids(python), **py_function_ids(python, entry.get("file"))}
     for p in entry.get("patches", ()):
         if p["status"] == "applied" and p["todo_id"] in names:
             healed.add(names[p["todo_id"]]["name"].split(".")[-1])
@@ -219,13 +250,17 @@ def verify_unit(
             for t in e["todos"]
             if t["needs_review"]
         ]
+    for e in entries:
+        if e["file"] in own:
+            missing += patch_findings(e, unit["id"])
     for mod in modules:
         if mod.name in own:
             missing += todo_findings(mod)
+    texts = texts_of(sources)
     for e in entries:
         if e["file"] not in own:
             continue
-        for item in unhealed_not_clean(e, texts_of(sources).get(e["file"], "")):
+        for item in unhealed_not_clean(e, texts.get(e["file"], "")):
             finding = {
                 "rung": "not-clean",
                 "file": e["file"],
@@ -239,7 +274,6 @@ def verify_unit(
             else:
                 missing.append(finding)
     judged_files = {f["file"] for f in result["files"]}
-    texts = {s.display: s.text or "" for s in sources}
     for f in sorted(own - judged_files - {m["file"] for m in missing}):
         if scoping.is_blank(texts[f]):
             caveats.append(f"{f}: empty module, nothing to translate")

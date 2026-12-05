@@ -95,6 +95,8 @@ mark work done while `check` fails or TODOs remain.
 stored fix, compiler suggestions, then a model) and prints a JSON round log. `--agent none` (default) is a dry run
 that lists the tasks it would send; nothing leaves the machine without `--agent cmd|anthropic|openai|azure`
 (`cmd` gets task JSON on stdin, see `python2rust schema port-task`, and prints patch JSON, see `port-patch`).
+The report's `unverified_patches` lists each model fix with its `id`, `file`, `function` and `patch_path`.
+Submit each fix with `apply` to run the acceptance checks before calling `done`.
 `python2rust contract PYTHON_OPENAPI.json RUST_CRATE_OR_OPENAPI.json` (experimental) diffs a FastAPI port's
 OpenAPI document against the Python one (stable `PY2RS-C###` codes, exit 0 identical / 1 differences).
 

@@ -257,6 +257,33 @@ def test_mcp_init_apply_cannot_set_run_python(tmp_path):
     assert state(tmp_path)["answers"]["run_python"] == "no"
 
 
+@pytest.mark.parametrize(
+    ("answer", "value"),
+    [
+        ("backend", "cmd"),
+        ("agent_cmd", "echo"),
+        ("model", "example"),
+        ("equivalence", "functional-judge"),
+    ],
+)
+def test_mcp_init_cannot_enable_execution_settings(tmp_path, answer, value):
+    call = _mcp(tmp_path)
+    result = call("init_apply", {"answers": {answer: value}, "defaults": True})
+    assert result["ok"] is False
+    assert "must be" in result["error"]["message"]
+    assert not (tmp_path / "python2rust.toml").exists()
+
+
+def test_mcp_force_preserves_user_backend_and_command(tmp_path):
+    make(tmp_path, {"m.py": "x: int = 1\n"}, backend="cmd", agent_cmd="echo",
+         budget_tokens=1, budget_seconds=1)  # fmt: skip
+    call = _mcp(tmp_path)
+    result = call("init_apply", {"defaults": True, "force": True})
+    assert result["ok"] is True
+    assert result["answers"]["backend"] == "cmd"
+    assert result["answers"]["agent_cmd"] == "echo"
+
+
 def test_mcp_force_keeps_the_users_own_run_python_consent(tmp_path):
     make(tmp_path, {"m.py": "def f(a: int) -> int:\n    return a\n"}, run_python="yes")
     call = _mcp(tmp_path)
@@ -337,7 +364,6 @@ def test_every_command_in_the_brief_survives_a_hostile_project(tmp_path):
     out.mkdir()
     for u in plan["units"]:
         cmds = {c["step"]: c["command"] for c in brief.commands(u, answers, proj)}
-        (file,) = u["files"]
         agent = ["--agent", "cmd", "--agent-cmd", answers["agent_cmd"],
                  "--budget-tokens", "7", "--budget-seconds", "9"]  # fmt: skip
         cfg = ["--project", ".", "--config", "python2rust.toml"]

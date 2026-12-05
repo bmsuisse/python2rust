@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -223,3 +225,77 @@ def test_check_sandboxes_by_default_when_a_tool_exists(
     )
     assert code == 0, capsys.readouterr()
     assert seen and seen[0][1] == "check"
+
+
+# --- a tool that is installed but cannot confine does not count ------------------------------------
+
+
+@pytest.fixture
+def fake_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    sandbox._works.cache_clear()
+
+    def make(exit_code: int) -> Path:
+        tool = tmp_path / "fake-sandbox"
+        tool.write_text(f"#!/bin/sh\nexit {exit_code}\n", encoding="utf-8")
+        tool.chmod(0o755)
+        monkeypatch.setattr(
+            shutil,
+            "which",
+            lambda name, *a, **k: str(tool) if name in ("sandbox-exec", "bwrap") else None,
+        )
+        return tool
+
+    yield make
+    sandbox._works.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="no sandbox tool on this OS")
+def test_a_tool_that_works_is_found(fake_tool) -> None:
+    tool = fake_tool(0)
+    assert sandbox.find() == str(tool)
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "linux"), reason="no sandbox tool on this OS")
+def test_a_tool_that_exits_non_zero_is_not_a_sandbox(fake_tool) -> None:
+    """bwrap without user namespaces, or sandbox-exec inside another sandbox: the probe fails."""
+    fake_tool(1)
+    assert sandbox.find() is None
+    sandbox.configure_cli(False)
+    with pytest.raises(UsageError, match="--allow-unsandboxed-compile"):
+        sandbox.resolve()
+
+
+def test_the_probe_runs_once_per_tool(fake_tool) -> None:
+    if sys.platform not in ("darwin", "linux"):
+        pytest.skip("no sandbox tool on this OS")
+    fake_tool(0)
+    sandbox.find()
+    sandbox.find()
+    assert sandbox._works.cache_info().misses == 1
+
+
+# --- the MCP tests fail, not fall back, without a sandbox ---------------------------------------
+
+
+def _pytest_mcp_guard(
+    tmp_path: Path, extra_env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    empty = tmp_path / "empty-path"
+    empty.mkdir(exist_ok=True)
+    env = {"PATH": str(empty), "HOME": str(tmp_path), **extra_env}  # no sandbox tool on PATH
+    node = "tests/test_mcp.py::test_the_machine_has_a_compile_sandbox_or_the_run_says_it_is_unsandboxed"
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", node, "-q", "-p", "no:cacheprovider"],
+        cwd=Path(__file__).parent.parent, env=env, capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+
+
+def test_test_mcp_fails_on_a_machine_without_a_sandbox_tool(tmp_path: Path) -> None:
+    run = _pytest_mcp_guard(tmp_path, {})
+    assert run.returncode == 1, run.stdout
+    assert "PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED=1" in run.stdout
+
+
+def test_test_mcp_runs_unsandboxed_only_when_the_run_says_so(tmp_path: Path) -> None:
+    run = _pytest_mcp_guard(tmp_path, {"PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED": "1"})
+    assert run.returncode == 0, run.stdout

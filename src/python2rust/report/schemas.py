@@ -710,6 +710,13 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             ),
             "review_queue": {"type": "array", "items": {"type": "object"}},
             "tasks": {"type": "array", "items": {"$ref": "#/$defs/port_task_full"}},
+            "unverified_patches": {
+                "type": "array",
+                "description": "Model fixes to submit through the apply pipeline.",
+                "items": _obj(
+                    {key: {"type": "string"} for key in ("id", "file", "function", "patch_path")}
+                ),
+            },
             "notes": {"type": "array", "items": {"type": "string"}},
         },
     ),

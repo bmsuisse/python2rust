@@ -320,6 +320,21 @@ def test_nothing_executes_the_users_code(proj):
 # --- next ----------------------------------------------------------------------------------------
 
 
+def test_done_requires_explicit_judged_acceptance(tmp_path):
+    answers = {
+        **ANSWERS,
+        "equivalence": "functional-judge",
+        "backend": "cmd",
+        "agent_cmd": "echo",
+        "model": "",
+    }
+    config = tmp_path / "python2rust.toml"
+    config.write_text("[equivalence]\n", encoding="utf-8")
+    assert not finish._equiv_options(answers, str(config), tmp_path).judged_accepted
+    config.write_text("[equivalence]\naccept_judged = true\n", encoding="utf-8")
+    assert finish._equiv_options(answers, str(config), tmp_path).judged_accepted
+
+
 def test_next_is_a_self_contained_brief_and_writes_porting_md(proj, schema_check):
     ready(proj)
     r = p2r(proj, "next")
@@ -477,13 +492,16 @@ def test_done_passes_for_a_clean_unit_with_real_cargo(proj, target_dir):
 
 
 AGENT = """\
-import json, sys
+import json, re, sys
 
 req = json.load(sys.stdin)
 fn = req["task"]["rust"]["function"]  # the generated signature: answer with a body of its type
 ret = fn.split("->", 1)[1].split("{")[0].strip() if "->" in fn else ""
-body = "Ok(0)" if ret.startswith("Result<i64") else "0" if ret == "i64" else "()"
-print(json.dumps({"replacement": body, "tokens": 100}))
+value = "Ok(0)" if ret.startswith("Result<i64") else "0" if ret == "i64" else "()"
+params = re.findall(r"(\\w+)\\s*:(?!:)", fn.split("(", 1)[1].rsplit(")", 1)[0].split("{")[0])
+# a body that uses its inputs: a bare constant is a placeholder the gate rejects
+uses = f"let _inputs = ({', '.join('&' + p for p in params)},);\\n" if params else ""
+print(json.dumps({"replacement": uses + value, "tokens": 100}))
 """
 
 
@@ -491,7 +509,11 @@ def brief_argv(brief: dict[str, Any], step: str, target_dir: str) -> list[str]:
     """A brief command exactly as printed, as an argv for this interpreter (+ offline cargo)."""
     argv = shlex.split(next(c["command"] for c in brief["commands"] if c["step"] == step))
     assert argv[0] == "python2rust"
-    extra = ["--offline", "--target-dir", target_dir] if step in ("port", "verify", "done") else []
+    extra = (
+        ["--offline", "--target-dir", target_dir]
+        if step in ("port", "verify", "done", "apply")
+        else []
+    )
     return [sys.executable, "-m", "python2rust", *argv[1:], *extra]
 
 
@@ -500,6 +522,37 @@ def run_brief(proj: Path, argv: list[str]) -> tuple[int, dict[str, Any]]:
     return r.returncode, json.loads(r.stdout) if r.stdout.lstrip().startswith("{") else {
         "err": r.stderr
     }
+
+
+def promote_the_ports_fixes(
+    proj: Path, brief: dict[str, Any], port: dict[str, Any], target_dir: str, schema_check
+) -> None:
+    """`port` only proves a model's fix compiles: it is stored unverified, `done` refuses the unit,
+    and each fix is promoted by the brief's own `apply` (project tests, gate, equivalence rule)."""
+    fixes = port["unverified_patches"]
+    for f in fixes:
+        stored = read_patch_record(proj, f["id"])
+        assert stored["status"] == "unverified" and stored["author"].startswith("port:")
+    if not fixes:
+        return
+    code, refused = run_brief(proj, brief_argv(brief, "done", target_dir))
+    schema_check("done", refused)
+    assert code == 1 and refused["recorded"] is False
+    assert {m["id"] for m in refused["missing"] if m["rung"] == "patches"} == {
+        f["id"] for f in fixes
+    }
+    for f in fixes:
+        argv = brief_argv(brief, "apply", target_dir)
+        argv[argv.index("TODO_ID")] = f["id"]
+        argv[argv.index("FILE")] = f["patch_path"]
+        code, applied = run_brief(proj, argv)
+        assert code == 0 and applied["status"] == "accepted", (f, applied)
+        assert applied["equiv"]["status"] in ("opted-out", "not-applicable")  # run_python=no
+        assert read_patch_record(proj, f["id"])["status"] == "accepted"
+
+
+def read_patch_record(proj: Path, pid: str) -> dict[str, Any]:
+    return json.loads((proj / ".python2rust/patches" / f"{pid}.json").read_text(encoding="utf-8"))
 
 
 def crate_file(unit: dict[str, Any], rel: str) -> str:
@@ -560,6 +613,7 @@ def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema
             assert any("was refused" in b for b in status["blockers"])
         code, port = run_brief(proj, brief_argv(brief, "port", target_dir))
         assert code == 0 and port["status"] == "converged", port
+        promote_the_ports_fixes(proj, brief, port, target_dir, schema_check)
         _, verify = run_brief(proj, brief_argv(brief, "verify", target_dir))
         # parse and check pass for every file (the `fmt` rung is not judged here: an applied patch
         # body is spliced without rustfmt's indentation, a patch-pipeline matter outside `done`)
@@ -586,7 +640,7 @@ def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema
     assert final["review_queue"]["units"] == ["shop.secure"]
     assert any("wait for a human" in b for b in final["blockers"])
     r = p2r(proj, "done", "shop.secure", "--reviewed", "--target-dir", target_dir, "--offline")
-    assert r.code == 0 and r.json["reviewed"] is True
+    assert r.code == 0 and r.json["reviewed"] is True, r.json["missing"]
     assert p2r(proj, "status").json["review_queue"]["units"] == []
 
 

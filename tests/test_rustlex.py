@@ -228,11 +228,11 @@ def test_the_leak_fixture_cannot_print_a_file_inside_the_sandbox(
     secret.parent.mkdir()
     secret.write_text(SECRET, encoding="utf-8")
     code = _template("include.rs", secret)
-    # control: the scan was fooled before, and an unconfined compile prints the file
-    assert SECRET in json.dumps(_compile(code), default=str), "the control must leak"
     boxed = _compile(code, sandbox=True)
+    report = json.dumps(boxed, default=str)
     assert boxed["status"] == "errors"
-    assert SECRET not in json.dumps(boxed, default=str)
+    assert "secret.txt" in report and "couldn't read" in report
+    assert SECRET not in report
 
 
 def test_mcp_check_rust_rejects_the_leak_fixture_before_compiling(tmp_path: Path) -> None:

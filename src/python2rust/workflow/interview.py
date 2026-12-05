@@ -90,7 +90,7 @@ QUESTIONS: list[dict[str, Any]] = [
         ("openapi-contract", "an OpenAPI contract", "diffed against the Rust service with `python2rust contract`")],
        ["existing-tests", "doctests", "generated-cases"], True, kind="multi"),
     _q("run_python", "May python2rust run your Python code to compare outputs?",
-       "Equivalence testing executes your modules (top-level code included) in a sandboxed child process. "
+       "Equivalence testing executes your modules (top-level code included) in a child process with best-effort limits. "
        "Even with `yes`, nothing runs unless the command itself carries `--run-python`.",
        [("yes", "yes, I trust this code", "the briefs show `done UNIT --run-python`; only a run with that flag executes your code"),
         ("no", "no, never run it", "nothing is executed; `done` records the unit at the tier that ran and says equivalence was not verified")],

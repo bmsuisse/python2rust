@@ -149,14 +149,16 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         vflags = ["--run-python", "--compare", compare]
         vflags += flags if a["equivalence"] == "functional-judge" else []
     deps = ["--deps-from", f"{crate}/Cargo.toml"] if (root / crate / "Cargo.toml").is_file() else []
-    patch_flag = ["--run-python"] if a["run_python"] == "yes" else []
+    # equivalence runs the user's Python: `--run-python` only with their consent; with run_python=no
+    # the fix is accepted at check+tests and records that equivalence was not compared (--no-equiv)
+    patch_flag = ["--run-python"] if a["run_python"] == "yes" else ["--no-equiv"]
     return [
         {"step": "port", "purpose": "translate the project, compile and repair this unit into the crate"
          + ("" if flags else " (no backend: a dry run that lists the repair tasks for you)"),
          "command": sh("python2rust", "port", *unit, "-o", crate, *cfg, *flags, "--json")},
         {"step": "todos", "purpose": "the work list; needs_review ones are for a human",
          "command": sh("python2rust", "todos", *unit, *cfg, "--json")},
-        {"step": "apply", "purpose": "store the fix for one todo (never edit generated Rust)",
+        {"step": "apply", "purpose": "store the fix for one todo (never edit generated Rust); also promotes a fix `port` stored unverified: its id is fn-..., --patch .python2rust/patches/ID.rs",
          "command": sh("python2rust", "apply", "TODO_ID", "--patch", "FILE", *unit, *cfg, *deps, *patch_flag, "--json")},
         {"step": "verify", "purpose": f"run the ladder up to `{level}`",
          "command": sh("python2rust", "verify", *unit, "--level", level, *cfg, *deps, *vflags, "--json")},

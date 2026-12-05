@@ -1,4 +1,4 @@
-"""`port` end to end: the real workspace, the bundled stub core, real cargo, fake agents."""
+"""`port` end to end with the real core, real cargo and fake agents."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 
 from python2rust import _core
 from python2rust.agent import loop, port
-from python2rust.agent.patches import strip_noise
+from python2rust.agent.patches import py_function_ids, strip_noise
 from python2rust.core import Config, TranslateResult
 from tests.conftest import run_cli
 
@@ -22,7 +22,7 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
 SHOP = (
     "MAX: int = 10\n\n"
     "def add(a: int, b: int) -> int:\n    return a + b\n\n"
-    "def get(o, name: str):\n    return getattr(o, name)\n\n"
+    "def get(o: str, name: str) -> str:\n    return getattr(o, name)\n\n"
     "def pick(xs: list[int]) -> int:\n    return eval('xs[0]')\n"
 )
 
@@ -31,8 +31,8 @@ import json, sys
 req = json.load(sys.stdin)
 with open({log!r}, "a") as fh:
     fh.write(req["task"]["task_id"] + "\\n")
-fn = req["task"]["rust"]["function"]
-body = {body!r} if {body!r} else ("0" if "-> i64" in fn else "()")
+fn = req["task"]["task_id"]
+body = {body!r} or ('format!("{{o}}{{name}}")' if "::get#" in fn else "xs[0]")
 print(json.dumps({{"replacement": body, "tokens": 100}}))
 """
 
@@ -69,6 +69,11 @@ def port_cli(proj: Path, *extra: str, agent: str | None = None):
     if agent:
         args += ["--agent", "cmd", "--agent-cmd", agent]
     return run_cli(*args, *extra)
+
+
+def test_function_patch_ids_distinguish_identical_functions_in_different_modules():
+    source = "def value() -> int:\n    return 1\n"
+    assert py_function_ids(source, "a.py").keys().isdisjoint(py_function_ids(source, "b.py").keys())
 
 
 def test_dry_run_prints_the_tasks_and_sends_nothing(proj, schema_check):
@@ -109,9 +114,20 @@ def test_converges_with_a_cmd_agent_and_the_crate_compiles(proj, tmp_path, schem
 
 
 @needs_cargo
-def test_second_run_reuses_the_overlay_and_calls_no_agent(proj):
+def test_second_run_reuses_only_promoted_fixes(proj):
     cmd, log = agent_cmd(proj)
-    assert port_cli(proj, agent=cmd).code == 0
+    candidate = port_cli(proj, agent=cmd)
+    assert candidate.code == 0
+    target = str(proj / "src")
+    original = run_cli("translate", target, "--project", str(proj), "--json").json
+    assert original["summary"]["todo_count"] == 2
+    for fix in candidate.json["unverified_patches"]:
+        applied = run_cli(
+            "apply", fix["id"], "--source", target, "--project", str(proj),
+            "--no-equiv", "--offline", "--json",
+        )  # fmt: skip
+        assert applied.code == 0, applied.json
+        assert applied.json["status"] == "accepted"
     first = len(calls(log))
     r = port_cli(proj, agent=cmd)
     doc = r.json

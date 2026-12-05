@@ -940,8 +940,8 @@ def splice(
 # --- function-body patches (written by `port`) ---------------------------------------------------
 
 
-def py_function_ids(python: str | None) -> dict[str, dict[str, Any]]:
-    """Stable id per Python function: a hash of its normalised source (changes when it changes)."""
+def py_function_ids(python: str | None, file: str | None = None) -> dict[str, dict[str, Any]]:
+    """Hash the file and normalised function source. Omit file to read legacy patch IDs."""
     if not python:
         return {}
     try:
@@ -952,7 +952,8 @@ def py_function_ids(python: str | None) -> dict[str, dict[str, Any]]:
 
     def add(node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str) -> None:
         name = prefix + node.name
-        digest = hashlib.sha256(f"{name}\n{ast.unparse(node)}".encode()).hexdigest()[:10]
+        source = f"{name}\n{ast.unparse(node)}"
+        digest = sha(source if file is None else f"{file}\n{source}")[:10]
         start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
         out[f"fn-{digest}"] = {
             "name": name,
@@ -1097,7 +1098,7 @@ def apply_overlay(
             continue
         todos = [{**t, "state": "patched"} if t["id"] == todo["id"] else t for t in todos]
         report.append({"todo_id": todo["id"], "status": "applied", "detail": None})
-    fn_ids = py_function_ids(python)
+    fn_ids = {**py_function_ids(python), **py_function_ids(python, file)}
     for pid in store.ids():
         found = store.load(pid)
         if not found or found[1].get("file") != file or pid in skip:

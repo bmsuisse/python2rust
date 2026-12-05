@@ -140,8 +140,7 @@ def init_apply(
     force: bool = False,
     human: bool = True,
 ) -> tuple[dict[str, Any], int]:
-    """Write the answers. `human=False` (the MCP path, a model) cannot answer `run_python`: that
-    consent is the user's, so it stays what it was (`no` for a new project)."""
+    """Write the answers, preserving user-only execution choices on the MCP path."""
     root = project_root(project)
     exist = [p for p in (TOML, f"{STATE_DIR}/state.json") if (root / p).exists()]
     if exist and not force:
@@ -157,7 +156,29 @@ def init_apply(
                 "consent to execute their code. Leave it out (it stays 'no'); the user sets it with "
                 "`python2rust init --answer run_python=yes --force` in a terminal"
             )
-        given = {**given, "run_python": old["answers"].get("run_python", "no") if old else "no"}
+        prior = old["answers"] if old else {}
+        for key in ("agent_cmd", "model"):
+            if key in given:
+                raise UsageError(
+                    f"the answer {key!r} must be set by the user with `python2rust init`"
+                )
+        if given.get("backend", "none") != "none":
+            raise UsageError("the answer 'backend' must be set by the user with `python2rust init`")
+        if (
+            given.get("equivalence") == "functional-judge"
+            and prior.get("equivalence") != "functional-judge"
+        ):
+            raise UsageError(
+                "the 'functional-judge' mode must be enabled by the user with `python2rust init`"
+            )
+        given = {
+            **given,
+            "run_python": prior.get("run_python", "no"),
+            "backend": prior.get("backend", "none"),
+        }
+        for key in ("agent_cmd", "model"):
+            if key in prior and interview.applies(interview.BY_ID[key], given):
+                given[key] = prior[key]
     values, sources = interview.resolve(given, defaults=defaults)
     state = {
         "schema_version": 1, "tool_version": __version__,

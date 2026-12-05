@@ -258,7 +258,7 @@ def test_constant_body_override_is_the_allow_list_token():
 
 def _function_body_todo():
     return {
-        "id": "fn-abc",
+        "id": "tabc1234",
         "kind": "function-body",
         "code": "PY2RS000",
         "rust_context": "pub fn scale(x: f64, k: f64) -> f64 {",
@@ -276,7 +276,7 @@ def _apply_with(monkeypatch, tmp_path, patch, **kw):
     entry = {"rust": "pub fn scale() {}\n", "source_map": None, "todos": [_function_body_todo()]}
     monkeypatch.setattr(apply.ops, "run_translate", lambda *a, **k: [entry])
     return apply.apply_patch(
-        "fn-abc", patch, paths=[str(py)], config_path=kw.pop("config_path", None),
+        "tabc1234", patch, paths=[str(py)], config_path=kw.pop("config_path", None),
         project=str(tmp_path), author="t", **kw,
     )  # fmt: skip
 

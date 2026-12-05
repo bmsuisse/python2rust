@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from contextlib import asynccontextmanager
 from typing import Any
@@ -16,8 +17,19 @@ from python2rust.server.mcp_server import build_server
 from python2rust.verify import sandbox
 from tests.conftest import CLEAN, DYNAMIC
 
-# compile with the OS sandbox where the machine has one; elsewhere the server must be told to go on
-COMPILE = {"allow_compile": True, "allow_unsandboxed_compile": sandbox.find() is None}
+# These tests compile through the server's OS sandbox. A machine without one FAILS them (a silent
+# fallback would leave the sandbox path untested on exactly the machines that lack it) unless
+# PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED=1 says the run is deliberately unsandboxed.
+UNSANDBOXED_OK = os.environ.get("PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED") == "1"
+COMPILE = {"allow_compile": True, "allow_unsandboxed_compile": UNSANDBOXED_OK}
+
+
+def test_the_machine_has_a_compile_sandbox_or_the_run_says_it_is_unsandboxed():
+    assert sandbox.find() is not None or UNSANDBOXED_OK, (
+        "no compile sandbox tool (sandbox-exec on macOS, a working bwrap on Linux): install one, "
+        "or set PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED=1 to run these tests unsandboxed on purpose"
+    )
+
 
 TOOLS = {
     "translate_source",

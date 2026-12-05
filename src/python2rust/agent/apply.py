@@ -15,9 +15,12 @@ from python2rust.agent.patches import (
     check_id,
     constant_body_violations,
     constant_body_warnings,
+    function_span,
     gate,
     gate_allowlist,
     index_lookup,
+    py_function_ids,
+    replace_function_body,
     sha,
     splice,
 )
@@ -250,9 +253,43 @@ def _open_sources(
     return inputs.collect(list(dict.fromkeys(widened))), False
 
 
+FUNCTION_ID = "fn-"  # ids of the function-body fixes `port` stores (not a core TODO id)
+
+
+def _function_target(
+    sources: list[Any], entries: list[dict[str, Any]], fid: str, legacy_file: str | None
+) -> tuple[int, dict[str, Any], dict[str, Any]] | None:
+    """(source index, the function, a stand-in TODO) for a `port` function-body fix, or None.
+
+    The stand-in carries what the pipeline reads of a TODO: the Rust function header (the
+    constant-body rule reads its parameters), the Python function, and whether it needs review.
+    """
+    for i, (src, entry) in enumerate(zip(sources, entries, strict=True)):
+        info = py_function_ids(src.text, src.display).get(fid)
+        if info is None and src.display == legacy_file:
+            info = py_function_ids(src.text).get(fid)
+        span = (
+            function_span(entry["rust"], entry["source_map"], info["start"], info["end"])
+            if info and entry["rust"]
+            else None
+        )
+        if info is None or span is None:
+            continue
+        start, b0, _ = span
+        inside = [t for t in entry["todos"] if info["start"] <= t["line"] <= info["end"]]
+        todo = {
+            "id": fid, "kind": "function-body", "code": "function-body",
+            "rust_context": entry["rust"][start:b0], "python_snippet": info["snippet"],
+            "rust_line": entry["rust"].count("\n", 0, start) + 1,
+            "needs_review": any(t["needs_review"] for t in inside),
+        }  # fmt: skip
+        return i, info, todo
+    return None
+
+
 def apply_patch(
     todo_id: str,
-    patch: str,
+    patch: str | None,
     *,
     paths: list[str],
     config_path: str | None,
@@ -281,6 +318,12 @@ def apply_patch(
     `require_equiv` is the old spelling of the default and changes nothing.
     """
     check_id(todo_id)
+    store = PatchStore(project)
+    found = store.load(todo_id) if patch is None or todo_id.startswith(FUNCTION_ID) else None
+    if patch is None:
+        if found is None or not store.authentic(todo_id, *found):
+            raise UsageError(f"no --patch given and no authenticated stored patch for {todo_id}")
+        patch = found[0]
     if not patch.strip():
         raise UsageError("the patch is empty")
     if no_equiv and (equiv is not None or require_equiv):
@@ -292,14 +335,20 @@ def apply_patch(
             sources, config_path, project=project, skip=frozenset({todo_id}),
             builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
         )  # fmt: skip
-    hit = next(
-        ((i, t) for i, e in enumerate(entries) for t in e["todos"] if t["id"] == todo_id),
-        None,
-    )
+    info: dict[str, Any] | None = None
+    if todo_id.startswith(FUNCTION_ID):
+        legacy_file = found[1].get("file") if found and store.authentic(todo_id, *found) else None
+        target = _function_target(sources, entries, todo_id, legacy_file)
+        hit = (target[0], target[2]) if target else None
+        info = target[1] if target else None
+    else:
+        hit = next(
+            ((i, t) for i, e in enumerate(entries) for t in e["todos"] if t["id"] == todo_id), None
+        )
     if hit is None:
         where = f"unit {unit}" if unit else ", ".join(paths) or "the planned project"
         raise UsageError(
-            f"no TODO with id {todo_id} in {where}: ids change when the Python snippet "
+            f"no TODO or function with id {todo_id} in {where}: ids change when the Python snippet "
             "changes; run `python2rust todos` for the current ids"
         )
     pi, todo = hit
@@ -346,12 +395,29 @@ def apply_patch(
         )  # fmt: skip
 
     try:
-        rust, smap, todos = splice(entry["rust"], entry["source_map"], entry["todos"], todo, patch)
+        if info is None:
+            rust, smap, todos = splice(
+                entry["rust"], entry["source_map"], entry["todos"], todo, patch
+            )
+            marker_line = rust[: rust.index(f"python2rust:{todo_id}{{")].count("\n") + 1
+            # the spliced TODO is fixed now: only other open todo!()s still stub a function or panic
+            todos = [{**t, "state": "patched"} if t["id"] == todo_id else t for t in todos]
+        else:  # a whole function body: every TODO inside it goes with it
+            rust, smap, todos = replace_function_body(
+                entry["rust"],
+                entry["source_map"],
+                entry["todos"],
+                info["start"],
+                info["end"],
+                patch,
+            )
+            marker_line = 0
+            todos = [
+                {**t, "state": "patched"} if info["start"] <= t["line"] <= info["end"] else t
+                for t in todos
+            ]
     except SpliceError as exc:
         raise UsageError(str(exc)) from exc
-    marker_line = rust[: rust.index(f"python2rust:{todo_id}{{")].count("\n") + 1
-    # the spliced TODO is fixed now: only other open todo!()s still stub a function or panic in tests
-    todos = [{**t, "state": "patched"} if t["id"] == todo_id else t for t in todos]
     module = CheckModule(
         src.display, rust, todos, src.text, smap, entry.get("required_crates"),
         (entry.get("module") or {}).get("crate_path"), entry.get("tests") or [],
@@ -371,7 +437,7 @@ def apply_patch(
         target_dir=target_dir,
     )
     fl = verdict["files"][mi]
-    function = ladder.Unit(module).fn_of(marker_line) or ladder.MODULE
+    function = info["name"] if info else ladder.Unit(module).fn_of(marker_line) or ladder.MODULE
     fn = next((f for f in fl["functions"] if f["function"] == function), None)
     rungs = fn["rungs"] if fn else {k: v["status"] for k, v in fl["rungs"].items()}
     verification = {
@@ -392,8 +458,9 @@ def apply_patch(
             todo_id, "failed", EXIT_COMPILE, **common,
             reason="the patched function does not pass the ladder; nothing was stored",
         )  # fmt: skip
-    store = PatchStore(root)
     meta = _meta(todo, src, author, rungs)
+    if info is not None:
+        meta = {**meta, "kind": "function-body", "function": function}
     if rungs.get("check") != "pass":
         why = fl["rungs"]["check"]["detail"] or "cargo is not available"
         return _doc(

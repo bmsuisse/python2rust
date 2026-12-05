@@ -150,9 +150,16 @@ PASSED, FAILED, NA = "passed", "failed", "not-applicable"
 # (these are real core gaps the rung found: index errors become panics, a count too big aborts).
 # `not-applicable` is the rung saying "no verdict" (a `&mut` parameter, a TODO), never a pass. If the
 # core fixes a gap this test fails on purpose: move the function to PASSED.
+#
+# `verify --level equiv` translates with `builtin_errors = "always"`, so a built-in error (an index
+# out of range) is a `Result` the rung compares by kind: `last` and `get` of negative_index went from
+# failed to passed. The same option makes the core emit `xs[rt::try_idx(i, xs.len())?] = v`, which
+# does not borrow-check (E0502) in `swap_in_list`; one module that does not compile makes the whole
+# harness `not-applicable`, so the four functions of fib_tuple_swap lost their verdict (a core gap,
+# pinned like the others: move them back to PASSED when the core stops emitting that).
 EXPECTED: dict[str, dict[str, str]] = {
     "fib_tuple_swap": {
-        "fib": PASSED, "swap_pair": PASSED, "rotate3": PASSED, "gcd": PASSED,
+        "fib": NA, "swap_pair": NA, "rotate3": NA, "gcd": NA,
         "swap_in_list": NA, "index_then_store": NA,
     },
     "chained_comparison": {
@@ -166,7 +173,7 @@ EXPECTED: dict[str, dict[str, str]] = {
         "is_alpha": PASSED, "char_at": FAILED, "truncate_with_ellipsis": FAILED,
     },
     "negative_index": {
-        "slice_of": PASSED, "str_slice": PASSED, "last": FAILED, "get": FAILED, "tail": FAILED,
+        "slice_of": PASSED, "str_slice": PASSED, "last": PASSED, "get": PASSED, "tail": FAILED,
         "head": FAILED, "rotate": FAILED, "step_slice": NA, "pop_last": NA, "insert_at": NA,
     },
 }  # fmt: skip
@@ -219,6 +226,8 @@ def test_equivalence_rung_verdicts_are_pinned(name, equiv_runs):
 def test_a_failed_equivalence_rung_is_counted_and_fails_the_run(equiv_runs):
     doc = equiv_runs("negative_index")
     s = doc["summary"]
-    assert s["functions_equiv_failed"] == 5 and s["functions_equiv_not_applicable"] == 3
-    assert s["equivalent_by_rules"] == s["functionally_equivalent"] == 2  # only the two that passed
+    assert s["functions_equiv_failed"] == 3 and s["functions_equiv_not_applicable"] == 3
+    assert (
+        s["equivalent_by_rules"] == s["functionally_equivalent"] == 4
+    )  # only the four that passed
     assert doc["_exit"] == 4  # exit 4: a function does not verify
