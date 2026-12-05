@@ -84,13 +84,16 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS056": "Drift: Pydantic accepts integers beyond i64 and the Rust model rejects them; add ge/le bounds or set i64_models.",
     "PY2RS057": "Drift: an int stored where a float is annotated stays an int in Python (prints 3, serialises 3) but is a float in Rust (3.0).",
     "PY2RS058": "Drift: statements and values computed at import time run in py2rs_module_init() (once), not when the module is loaded.",
+    "PY2RS059": "Drift: a generator whose elements can raise is evaluated eagerly; a short-circuiting consumer (any/all/next) may raise where Python stops early.",
 }
 DRIFT_CODES = frozenset(
     {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)}
-    | {"PY2RS053", "PY2RS056", "PY2RS057", "PY2RS058"}
+    | {"PY2RS053", "PY2RS056", "PY2RS057", "PY2RS058", "PY2RS059"}
 )
 # Behaviour that is dropped or not enforced: an item with one of these is never counted as clean.
-UNENFORCED = frozenset({"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056", "PY2RS057"})
+UNENFORCED = frozenset(
+    {"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056", "PY2RS057", "PY2RS059"}
+)
 
 
 @dataclass(frozen=True)

@@ -9,12 +9,16 @@ pub struct Item {
     pub name: String,
     #[serde(default = "default_item_qty")]
     pub qty: i64,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    #[serde(default = "default_item_tags")]
+    pub tags: rt::Shared<Vec<String>>,
 }
 
 pub fn default_item_qty() -> i64 {
     1
+}
+
+pub fn default_item_tags() -> rt::Shared<Vec<String>> {
+    rt::Shared::new(Vec::new())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,31 +73,32 @@ pub fn default_order_status() -> OrderStatus {
     OrderStatus::New
 }
 
-pub fn make(name: String) -> Item {
-    Item {
+pub fn make(name: String) -> rt::Shared<Item> {
+    rt::Shared::new(Item {
         name: name.clone(),
         qty: 2,
-        tags: Default::default(),
-    }
+        tags: default_item_tags(),
+    })
 }
 
-pub fn order(i: i64) -> Order {
-    Order {
+pub fn order(i: i64) -> rt::Shared<Order> {
+    rt::Shared::new(Order {
         ident: i,
         status: OrderStatus::Paid,
         note: Some("x".to_string()),
-    }
+    })
 }
 
-pub fn read(o: Order, it: Item) -> String {
+pub fn read(o: rt::Shared<Order>, it: rt::Shared<Item>) -> String {
     format!(
         "{}{}",
-        format!("{}{}", it.name, o.ident.to_string()),
-        (it.tags.len() as i64).to_string()
+        format!("{}{}", it.borrow().name, o.borrow().ident.to_string()),
+        (it.borrow().tags.borrow().len() as i64).to_string()
     )
 }
 
-pub fn rename(it: &mut Item) {
-    it.name = "changed".to_string();
-    it.qty = rt::add(it.qty, 1);
+pub fn rename(mut it: rt::Shared<Item>) {
+    it.borrow_mut().name = "changed".to_string();
+    let rhs = rt::add(it.borrow().qty, 1);
+    it.borrow_mut().qty = rhs;
 }

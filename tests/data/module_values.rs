@@ -11,31 +11,17 @@ pub static DATE: LazyLock<rt::re::Pattern> =
 pub static WORDS: LazyLock<rt::re::Pattern> =
     LazyLock::new(|| rt::re::Pattern::new("\\w+".to_string().as_str(), (2 | 8)));
 
-pub static STOP: LazyLock<IndexSet<String>> = LazyLock::new(|| {
-    IndexSet::from(["a".to_string(), "the".to_string()])
-        .into_iter()
-        .collect::<IndexSet<String>>()
-});
+thread_local! { pub static STOP: rt::Shared<IndexSet<String>> = rt::Shared::new(rt::Shared::new(IndexSet::from(["a".to_string(), "the".to_string()])).borrow().iter().cloned().collect::<Vec<_>>().into_iter().collect::<IndexSet<String>>()); }
 
-pub static ORDER: LazyLock<Vec<String>> = LazyLock::new(|| {
-    vec!["x".to_string(), "y".to_string()]
-        .into_iter()
-        .collect::<Vec<String>>()
-});
+thread_local! { pub static ORDER: rt::Shared<Vec<String>> = rt::Shared::new(rt::Shared::new(vec!["x".to_string(), "y".to_string()]).borrow().iter().cloned().collect::<Vec<_>>().into_iter().collect::<Vec<String>>()); }
 
-pub static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| vec!["k".to_string(), "v".to_string()]);
+thread_local! { pub static NAMES: rt::Shared<Vec<String>> = rt::Shared::new(vec!["k".to_string(), "v".to_string()]); }
 
-pub static TABLE: LazyLock<IndexMap<String, i64>> = LazyLock::new(|| {
-    vec!["a".to_string(), "b".to_string()]
-        .into_iter()
-        .zip(vec![1, 2].into_iter())
-        .collect::<IndexMap<String, i64>>()
-});
+thread_local! { pub static TABLE: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(rt::Shared::new(vec!["a".to_string(), "b".to_string()]).borrow().iter().cloned().collect::<Vec<_>>().into_iter().zip(rt::Shared::new(vec![1, 2]).borrow().iter().cloned().collect::<Vec<_>>().into_iter()).collect::<IndexMap<String, i64>>()); }
 
-pub static EMPTY: LazyLock<IndexMap<String, i64>> = LazyLock::new(|| IndexMap::new());
+thread_local! { pub static EMPTY: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::new()); }
 
-pub static PREFIXES: LazyLock<Vec<String>> =
-    LazyLock::new(|| vec!["id-".to_string(), "ref-".to_string()]);
+thread_local! { pub static PREFIXES: rt::Shared<Vec<String>> = rt::Shared::new(vec!["id-".to_string(), "ref-".to_string()]); }
 
 pub const LIMIT: i64 = rt::mul(2, 5);
 
@@ -50,50 +36,81 @@ pub fn year(s: String) -> String {
     "".to_string()
 }
 
-pub fn words(s: String) -> Vec<String> {
-    (&*WORDS)
-        .findall(s.as_str())
-        .into_iter()
-        .filter_map(|w| {
-            if !(&*STOP).contains(&w) {
-                Some(w.clone())
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<String>>()
+pub fn words(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(
+        rt::Shared::new((&*WORDS).findall(s.as_str()))
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|w| {
+                if !STOP.with(rt::Shared::clone).borrow().contains(&w) {
+                    Some(w.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<String>>(),
+    )
 }
 
 pub fn lookup(k: String) -> i64 {
-    (&*TABLE).get(&k).cloned().unwrap_or(LIMIT)
+    TABLE
+        .with(rt::Shared::clone)
+        .borrow()
+        .get(&k)
+        .cloned()
+        .unwrap_or(LIMIT)
 }
 
 pub fn direct(k: String) -> i64 {
-    rt::add((&*TABLE)[&k], (&*EMPTY).len() as i64)
+    rt::add(
+        TABLE.with(rt::Shared::clone).borrow()[&k],
+        EMPTY.with(rt::Shared::clone).borrow().len() as i64,
+    )
 }
 
 pub fn joined() -> String {
     let mut out: String = "".to_string();
-    for name in (&*ORDER).iter().cloned() {
+    let tmp1 = ORDER.with(rt::Shared::clone);
+    let mut tmp2 = 0;
+    while tmp2 < tmp1.borrow().len() {
+        let name = tmp1.borrow()[tmp2].clone();
+        tmp2 += 1;
         out.push_str(name.as_str());
     }
     format!(
         "{}{}",
-        format!("{}{}", out, (&*NAMES).join("")),
-        rt::sorted((&*STOP).iter().cloned(), false).join(",")
+        format!("{}{}", out, NAMES.with(rt::Shared::clone).borrow().join("")),
+        rt::Shared::new(rt::sorted(
+            STOP.with(rt::Shared::clone)
+                .borrow()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter(),
+            false
+        ))
+        .borrow()
+        .join(",")
     )
 }
 
 pub fn prefixed(s: String) -> bool {
-    (&*PREFIXES)
+    PREFIXES
+        .with(rt::Shared::clone)
+        .borrow()
         .iter()
         .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
         .map(|p| s.starts_with(&p))
         .any(|b| b)
-        && ((&*PREFIXES).len() as i64) == 2
+        && (PREFIXES.with(rt::Shared::clone).borrow().len() as i64) == 2
 }
 
-pub fn copied() -> Vec<String> {
-    let names: Vec<String> = (&*NAMES).to_vec();
+pub fn copied() -> rt::Shared<Vec<String>> {
+    let names: rt::Shared<Vec<String>> = NAMES.with(rt::Shared::clone).clone();
     names
 }

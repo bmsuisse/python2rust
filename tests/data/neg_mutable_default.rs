@@ -9,6 +9,6 @@ fn py2rs_todo_t20d400d6() {
     )
 }
 
-pub fn read_only(a: i64, seen: Vec<i64>) -> i64 {
-    rt::add(a, seen.len() as i64)
+pub fn read_only(a: i64, seen: rt::Shared<Vec<i64>>) -> i64 {
+    rt::add(a, seen.borrow().len() as i64)
 }

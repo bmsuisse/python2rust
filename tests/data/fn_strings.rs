@@ -11,18 +11,20 @@ pub fn shout(name: String) -> String {
     format!("{}{}", name.to_uppercase(), "?".repeat(3 as usize))
 }
 
-pub fn join_words(words: Vec<String>) -> String {
-    words.join(" ")
+pub fn join_words(words: rt::Shared<Vec<String>>) -> String {
+    words.borrow().join(" ")
 }
 
-pub fn split_csv(line: String) -> Vec<String> {
-    line.split(",")
-        .map(|p| p.to_string())
-        .collect::<Vec<String>>()
+pub fn split_csv(line: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(
+        line.split(",")
+            .map(|p| p.to_string())
+            .collect::<Vec<String>>(),
+    )
 }
 
 pub fn first_word(line: String) -> String {
-    rt::split_whitespace(line.as_str())[0].clone()
+    rt::Shared::new(rt::split_whitespace(line.as_str())).borrow()[0].clone()
 }
 
 pub fn clean(text: String) -> String {

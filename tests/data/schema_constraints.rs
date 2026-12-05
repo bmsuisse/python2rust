@@ -29,9 +29,12 @@ pub struct Limits {
     #[serde(deserialize_with = "check_limits_name")]
     #[schema(pattern = "^[a-z]+$", min_length = 1, max_length = 80)]
     pub name: String,
-    #[serde(default, deserialize_with = "check_limits_tags")]
-    #[schema(min_items = 0, max_items = 10)]
-    pub tags: Vec<String>,
+    #[serde(
+        default = "default_limits_tags",
+        deserialize_with = "check_limits_tags"
+    )]
+    #[schema(min_items = 0, max_items = 10, value_type = Vec<String>)]
+    pub tags: rt::Shared<Vec<String>>,
     #[serde(default = "default_limits_label")]
     #[schema(default = "x", example = "alpha", deprecated)]
     pub label: String,
@@ -62,8 +65,11 @@ struct __LimitsWire {
     pub step: i64,
     #[serde(deserialize_with = "check_limits_name")]
     pub name: String,
-    #[serde(default, deserialize_with = "check_limits_tags")]
-    pub tags: Vec<String>,
+    #[serde(
+        default = "default_limits_tags",
+        deserialize_with = "check_limits_tags"
+    )]
+    pub tags: rt::Shared<Vec<String>>,
     #[serde(default = "default_limits_label")]
     pub label: String,
     #[serde(
@@ -141,7 +147,13 @@ pub fn check_limits_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Strin
     )
 }
 
-pub fn check_limits_tags<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+pub fn default_limits_tags() -> rt::Shared<Vec<String>> {
+    rt::Shared::new(Vec::new())
+}
+
+pub fn check_limits_tags<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<rt::Shared<Vec<String>>, D::Error> {
     rt::pydantic::field(
         d,
         &[

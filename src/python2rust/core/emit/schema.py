@@ -64,8 +64,18 @@ def _object(ty: RType) -> RType:
     return RType(ty.name, tuple(_object(a) for a in ty.args))
 
 
+def _unshared(ty: RType) -> RType:
+    while ty.name == "Shared":
+        ty = ty.args[0]
+    return RType(ty.name, tuple(_unshared(a) for a in ty.args))
+
+
 def value_type(ty: RType) -> list[ir.Arg]:
     """`value_type`/`format` attributes for types utoipa cannot derive (Value, bytes)."""
+    if "rt::Shared<" in ty.rust():  # utoipa knows the value, not the handle around it
+        plain = _unshared(ty)
+        extra = value_type(plain)
+        return extra or [("value_type", plain)]
     if "serde_json::Value" in ty.rust():
         return [("value_type", _object(ty))]
     inner = peel(ty.args[0]) if ty.name == "Option" else ty

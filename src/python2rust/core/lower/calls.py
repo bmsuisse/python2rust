@@ -423,7 +423,7 @@ class CallLowerer(ExprLowerer):
         if isinstance(target, ast.Name):
             var = self.lookup(target.id)
             if var and not var.ty.known and var.ty.name != "&mut":
-                var.ty = ty
+                var.ty = self.store_ty(ty)
 
     def _receiver(self, node: ast.Call) -> ast.expr:
         assert isinstance(node.func, ast.Attribute)
@@ -656,6 +656,8 @@ class CallLowerer(ExprLowerer):
         x = self._argc(node, args, 1)[0]
         if peel(x.ty) == STR:
             return ir.rt("repr_str", self.as_str(x), ty=STR)
+        if peel(x.ty).name == "rt::PyError":  # `KeyError('k')`, `ValueError('bad value')`
+            return ir.method(x, "repr", ty=STR)
         return self.b_str(node, args, kw)
 
     def b_list(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1047,23 +1049,24 @@ class CallLowerer(ExprLowerer):
         k, v = ir.Var(name="k"), ir.Var(name="v")
         body = ir.TupleX(elems=[ir.method(k, "clone"), ir.method(v, "clone")])
         pair = ir.Closure(params=[ir.PTuple([ir.PVar("k"), ir.PVar("v")])], body=body)
-        return ir.method(
-            ir.method(d, "iter"), "map", pair, ty=T("Iter", T("tuple", *peel(d.ty).args))
-        )
+        item = T("Iter", T("tuple", *peel(d.ty).args))
+        return self._snapshot(d, ir.method(ir.method(d, "iter"), "map", pair, ty=item), item)
 
     def m_dict_keys(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return ir.method(ir.method(d, "keys"), "cloned", ty=T("Iter", arg(d.ty, 0)))
+        item = T("Iter", arg(d.ty, 0))
+        return self._snapshot(d, ir.method(ir.method(d, "keys"), "cloned", ty=item), item)
 
     def m_dict_values(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        return ir.method(ir.method(d, "values"), "cloned", ty=T("Iter", arg(d.ty, 1)))
+        item = T("Iter", arg(d.ty, 1))
+        return self._snapshot(d, ir.method(ir.method(d, "values"), "cloned", ty=item), item)
 
     def m_dict_update(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
         (other,) = self._argc(node, args, 1)
-        return ir.method(d, "extend", other, ty=UNIT)
+        return ir.method(d, "extend", self.m_dict_items(node, other, [], kw), ty=UNIT)
 
     def m_dict_clear(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag

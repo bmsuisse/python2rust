@@ -73,8 +73,8 @@ pub struct Req {
     pub ratio: f64,
     #[serde(default = "default_req_step", deserialize_with = "check_req_step")]
     pub step: i64,
-    #[serde(default, deserialize_with = "check_req_tags")]
-    pub tags: Vec<String>,
+    #[serde(default = "default_req_tags", deserialize_with = "check_req_tags")]
+    pub tags: rt::Shared<Vec<String>>,
     #[serde(default, deserialize_with = "check_req_flag")]
     pub flag: bool,
     #[serde(deserialize_with = "check_req_maybe")]
@@ -96,8 +96,8 @@ struct __ReqWire {
     pub ratio: f64,
     #[serde(default = "default_req_step", deserialize_with = "check_req_step")]
     pub step: i64,
-    #[serde(default, deserialize_with = "check_req_tags")]
-    pub tags: Vec<String>,
+    #[serde(default = "default_req_tags", deserialize_with = "check_req_tags")]
+    pub tags: rt::Shared<Vec<String>>,
     #[serde(default, deserialize_with = "check_req_flag")]
     pub flag: bool,
     #[serde(deserialize_with = "check_req_maybe")]
@@ -178,7 +178,13 @@ pub fn check_req_step<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::
     )
 }
 
-pub fn check_req_tags<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+pub fn default_req_tags() -> rt::Shared<Vec<String>> {
+    rt::Shared::new(Vec::new())
+}
+
+pub fn check_req_tags<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<rt::Shared<Vec<String>>, D::Error> {
     rt::pydantic::field(d, &[rt::pydantic::Rule::MaxLength(2)])
 }
 
@@ -264,10 +270,14 @@ pub fn check_shown_camel_out<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i
 pub fn row(s: String) -> String {
     let res1: Result<(), rt::PyError> = 'try1: {
         return serde_json::to_string(
-            &(match serde_json::from_str::<Row>(s.as_str()).map_err(|e| rt::validation_error(&e)) {
-                Ok(v) => v,
-                Err(e) => break 'try1 Err(e),
-            }),
+            &*rt::Shared::new(
+                match serde_json::from_str::<Row>(s.as_str()).map_err(|e| rt::validation_error(&e))
+                {
+                    Ok(v) => v,
+                    Err(e) => break 'try1 Err(e),
+                },
+            )
+            .borrow(),
         )
         .expect("serialisable model");
         Ok(())
@@ -287,10 +297,14 @@ pub fn row(s: String) -> String {
 pub fn req(s: String) -> String {
     let res1: Result<(), rt::PyError> = 'try1: {
         return serde_json::to_string(
-            &(match serde_json::from_str::<Req>(s.as_str()).map_err(|e| rt::validation_error(&e)) {
-                Ok(v) => v,
-                Err(e) => break 'try1 Err(e),
-            }),
+            &*rt::Shared::new(
+                match serde_json::from_str::<Req>(s.as_str()).map_err(|e| rt::validation_error(&e))
+                {
+                    Ok(v) => v,
+                    Err(e) => break 'try1 Err(e),
+                },
+            )
+            .borrow(),
         )
         .expect("serialisable model");
         Ok(())
@@ -310,11 +324,15 @@ pub fn req(s: String) -> String {
 pub fn shown(s: String) -> String {
     let res1: Result<(), rt::PyError> = 'try1: {
         return serde_json::to_string(
-            &(match serde_json::from_str::<Shown>(s.as_str()).map_err(|e| rt::validation_error(&e))
-            {
-                Ok(v) => v,
-                Err(e) => break 'try1 Err(e),
-            }),
+            &*rt::Shared::new(
+                match serde_json::from_str::<Shown>(s.as_str())
+                    .map_err(|e| rt::validation_error(&e))
+                {
+                    Ok(v) => v,
+                    Err(e) => break 'try1 Err(e),
+                },
+            )
+            .borrow(),
         )
         .expect("serialisable model");
         Ok(())

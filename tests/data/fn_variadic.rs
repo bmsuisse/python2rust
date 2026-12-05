@@ -6,27 +6,41 @@ use python2rust_rt as rt;
 
 pub fn total(nums: Vec<i64>) -> i64 {
     let mut s: i64 = 0;
-    for n in nums.iter().cloned() {
+    let tmp1 = rt::Shared::new(nums.clone());
+    let mut tmp2 = 0;
+    while tmp2 < tmp1.borrow().len() {
+        let n = tmp1.borrow()[tmp2];
+        tmp2 += 1;
         s = rt::add(s, n);
     }
     s
 }
 
-pub fn build(name: String, extra: IndexMap<String, String>) -> IndexMap<String, String> {
-    let mut out: IndexMap<String, String> = IndexMap::from([("name".to_string(), name.clone())]);
-    for (k, v) in extra.iter().map(|(k, v)| (k.clone(), v.clone())) {
-        out.insert(k.clone(), v.clone());
+pub fn build(
+    name: String,
+    extra: IndexMap<String, String>,
+) -> rt::Shared<IndexMap<String, String>> {
+    let mut out: rt::Shared<IndexMap<String, String>> =
+        rt::Shared::new(IndexMap::from([("name".to_string(), name.clone())]));
+    for (k, v) in rt::Shared::new(extra.clone())
+        .borrow()
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect::<Vec<_>>()
+        .into_iter()
+    {
+        out.borrow_mut().insert(k.clone(), v.clone());
     }
     out
 }
 
 pub fn r#use() -> i64 {
-    let d: IndexMap<String, String> = build(
+    let d: rt::Shared<IndexMap<String, String>> = build(
         "x".to_string(),
         IndexMap::from([
             ("a".to_string(), "1".to_string()),
             ("b".to_string(), "2".to_string()),
         ]),
     );
-    rt::add(total(vec![1, 2, 3]), d.len() as i64)
+    rt::add(total(vec![1, 2, 3]), d.borrow().len() as i64)
 }

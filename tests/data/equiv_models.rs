@@ -14,8 +14,8 @@ pub struct Point {
     pub y: i64,
     #[serde(default)]
     pub label: Option<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    #[serde(default = "default_point_tags")]
+    pub tags: rt::Shared<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -26,8 +26,8 @@ struct __PointWire {
     pub y: i64,
     #[serde(default)]
     pub label: Option<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    #[serde(default = "default_point_tags")]
+    pub tags: rt::Shared<Vec<String>>,
 }
 
 impl From<rt::pydantic::Object<__PointWire>> for Point {
@@ -45,59 +45,76 @@ pub fn check_point_y<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::E
     rt::pydantic::field(d, &[])
 }
 
+pub fn default_point_tags() -> rt::Shared<Vec<String>> {
+    rt::Shared::new(Vec::new())
+}
+
 pub fn dumps(x: i64) -> String {
-    serde_json::to_string(&Point {
-        x: x,
-        y: Default::default(),
-        label: None,
-        tags: vec!["a".to_string()],
-    })
+    serde_json::to_string(
+        &*rt::Shared::new(Point {
+            x: x,
+            y: Default::default(),
+            label: None,
+            tags: rt::Shared::new(vec!["a".to_string()]),
+        })
+        .borrow(),
+    )
     .expect("serialisable model")
 }
 
 pub fn dumps_clean(x: i64) -> String {
     rt::strip_none(
-        serde_json::to_value(&Point {
-            x: x,
-            y: Default::default(),
-            label: None,
-            tags: Default::default(),
-        })
+        serde_json::to_value(
+            &*rt::Shared::new(Point {
+                x: x,
+                y: Default::default(),
+                label: None,
+                tags: default_point_tags(),
+            })
+            .borrow(),
+        )
         .expect("serialisable model"),
     )
     .to_string()
 }
 
 pub fn dump_key(x: i64) -> i64 {
-    let d: serde_json::Value = serde_json::to_value(&Point {
-        x: x,
-        y: 2,
-        label: None,
-        tags: Default::default(),
-    })
+    let d: serde_json::Value = serde_json::to_value(
+        &*rt::Shared::new(Point {
+            x: x,
+            y: 2,
+            label: None,
+            tags: default_point_tags(),
+        })
+        .borrow(),
+    )
     .expect("serialisable model");
     rt::value_len(&d)
 }
 
 pub fn dump_text(x: i64) -> String {
     rt::json_dumps(
-        &serde_json::to_value(&Point {
-            x: x,
-            y: Default::default(),
-            label: None,
-            tags: Default::default(),
-        })
+        &serde_json::to_value(
+            &*rt::Shared::new(Point {
+                x: x,
+                y: Default::default(),
+                label: None,
+                tags: default_point_tags(),
+            })
+            .borrow(),
+        )
         .expect("serialisable model"),
     )
 }
 
 pub fn parse(s: String) -> String {
     let res1 = 'try1: {
-        let p: Point =
+        let p: rt::Shared<Point> = rt::Shared::new(
             match serde_json::from_str::<Point>(s.as_str()).map_err(|e| rt::validation_error(&e)) {
                 Ok(v) => v,
                 Err(e) => break 'try1 Err(e),
-            };
+            },
+        );
         Ok((p.clone(),))
     };
     let (p,) = {
@@ -111,25 +128,33 @@ pub fn parse(s: String) -> String {
             }
         }
     };
-    format!("{},{},{}", p.x, p.y, p.tags.len() as i64)
+    format!(
+        "{},{},{}",
+        p.borrow().x,
+        p.borrow().y,
+        p.borrow().tags.borrow().len() as i64
+    )
 }
 
 pub fn moved(x: i64) -> String {
-    let p: Point = Point {
+    let p: rt::Shared<Point> = rt::Shared::new(Point {
         x: x,
         y: 1,
         label: None,
-        tags: Default::default(),
-    };
-    let q: Point = Point { y: 5, ..p.clone() };
-    let r: Point = p.clone();
-    format!("{},{},{}", p.y, q.y, r.x)
+        tags: default_point_tags(),
+    });
+    let q: rt::Shared<Point> = rt::Shared::new(Point {
+        y: 5,
+        ..p.borrow().clone()
+    });
+    let r: rt::Shared<Point> = rt::Shared::new(p.borrow().clone());
+    format!("{},{},{}", p.borrow().y, q.borrow().y, r.borrow().x)
 }
 
-pub fn strings(s: String) -> Vec<String> {
+pub fn strings(s: String) -> rt::Shared<Vec<String>> {
     let (head, sep, tail): (String, String, String) = rt::partition(s.as_str(), "=");
     let (a, b, c): (String, String, String) = rt::rpartition(s.as_str(), "=");
-    vec![
+    rt::Shared::new(vec![
         head.clone(),
         sep.clone(),
         tail.clone(),
@@ -140,7 +165,7 @@ pub fn strings(s: String) -> Vec<String> {
         rt::zfill(s.as_str(), 8),
         rt::ljust(s.as_str(), 6, "."),
         rt::rjust(s.as_str(), 6, " "),
-    ]
+    ])
 }
 
 pub fn position(s: String) -> i64 {
@@ -171,26 +196,28 @@ pub fn escape(s: String) -> String {
     rt::html_escape(s.clone().as_str())
 }
 
-pub fn encode(s: String) -> Vec<String> {
-    vec![
+pub fn encode(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(vec![
         rt::url_quote(s.clone().as_str(), "/".to_string().as_str()),
         rt::url_quote(s.clone().as_str(), "".to_string().as_str()),
         rt::url_quote_plus(s.clone().as_str(), "".to_string().as_str()),
         rt::url_unquote(rt::url_quote(s.clone().as_str(), "/".to_string().as_str()).as_str()),
         rt::urlencode(
-            IndexMap::from([
+            rt::Shared::new(IndexMap::from([
                 ("q".to_string(), s.clone()),
                 ("n".to_string(), "1".to_string()),
-            ])
+            ]))
+            .borrow()
+            .clone()
             .iter(),
         ),
-    ]
+    ])
 }
 
-pub fn finite(x: f64) -> Vec<bool> {
-    vec![
+pub fn finite(x: f64) -> rt::Shared<Vec<bool>> {
+    rt::Shared::new(vec![
         (x as f64).is_finite(),
         (x as f64).is_nan(),
         (x as f64).is_infinite(),
-    ]
+    ])
 }

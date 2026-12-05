@@ -144,12 +144,13 @@ def rust_value(value: Any, ann: Any) -> str:
     if origin is tuple:
         return "(" + ", ".join(rust_value(v, a) for v, a in zip(value, args, strict=True)) + ",)"
     if origin is list:
-        return f"vec![{', '.join(rust_value(v, args[0]) for v in value)}]"
+        return f"rt::Shared::new(vec![{', '.join(rust_value(v, args[0]) for v in value)}])"
     if origin is dict:
         pairs = ", ".join(
             f"({rust_value(k, args[0])}, {rust_value(v, args[1])})" for k, v in value.items()
         )
-        return f"IndexMap::from([{pairs}])" if pairs else "IndexMap::new()"
+        built = f"IndexMap::from([{pairs}])" if pairs else "IndexMap::new()"
+        return f"rt::Shared::new({built})"
     if ann is bool:
         return "true" if value else "false"
     if ann is int:
@@ -193,7 +194,7 @@ def _harness(
     stem: str, cases: list[tuple[str, list[Any], Any]], fallible: set[str], coroutines: set[str]
 ) -> str:
     ref = _load_reference(stem)
-    lines = ["use indexmap::IndexMap;", f"mod {stem};", "fn main() {"]
+    lines = ["use indexmap::IndexMap;", "use python2rust_rt as rt;", f"mod {stem};", "fn main() {"]
     lines.append(
         "    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();"
     )

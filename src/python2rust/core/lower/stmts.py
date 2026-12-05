@@ -160,10 +160,10 @@ class StmtLowerer(ExceptionLowerer):
             stub = ir.Call(func=ir.Path(path=f"py2rs_todo_{payload}"), args=[], ty=UNIT)
             return [ir.ExprS(stub)]
         assert isinstance(payload, tuple)
-        value_ast, ty = payload  # ty: the cell's type
+        value_ast, ty, local = payload  # ty: the cell's type
         value = self.coerce(self.expr(value_ast), ty)
         cell = ir.Ref(operand=ir.Path(path=const_name(name)))
-        return [ir.ExprS(ir.rt("module_set", cell, value, ty=UNIT))]
+        return [ir.ExprS(ir.rt("module_set_tl" if local else "module_set", cell, value, ty=UNIT))]
 
     def st_Expr(self, s: ast.Expr) -> list[ir.RStmt]:
         if isinstance(s.value, ast.Constant):
@@ -234,14 +234,15 @@ class StmtLowerer(ExceptionLowerer):
             var = None  # Python rebinding to another type: shadow with a new let
         if var is not None and declared is None:
             if not var.ty.known:
-                var.ty = unify(var.ty, et)
+                var.ty = self.store_ty(unify(peel(var.ty), et))
             return [ir.Assign(self.var(var), self.coerce(e, var.ty))]
         if name in self.hoist and name not in self.hoisted and declared is None:
-            hv = self.hoisted[name] = Var(local_name(name), et)
+            hv = self.hoisted[name] = Var(local_name(name), self.store_ty(et))
             self.frames[0][name] = hv
             return [ir.Assign(self.var(hv), e)]
         ty = declared or et
         new = self.declare(name, ty)
+        ty = self.store_ty(ty)
         note = (
             ty
             if ty.name not in ("?", "Fn", "Iter", "Future") and "impl " not in ty.rust()
@@ -262,9 +263,16 @@ class StmtLowerer(ExceptionLowerer):
         if isinstance(target, ast.Attribute):
             self._frozen_check(target)
         if isinstance(target, (ast.Subscript, ast.Attribute)):
-            pre, lhs = self._place(self.expr(target))
+            pre, lhs = self._place(self._place_of(self.expr(target)))
             return [*pre, ir.Assign(lhs, self.coerce(e, lhs.ty))]
         raise Unsupported("PY2RS003", f"assignment to {type(target).__name__}", target)
+
+    def _place_of(self, e: ir.RExpr) -> ir.RExpr:
+        """The place a store goes to: a field or element holding a handle is assigned as a whole
+        (`h.items = other`), not through the borrow of the object it holds."""
+        if isinstance(e, ir.Borrow) and isinstance(e.operand, ir.Attr | ir.Index):
+            return e.operand
+        return e
 
     def _frozen_check(self, target: ast.Attribute) -> None:
         """Assigning to a field of a frozen model or dataclass raises in Python."""
@@ -287,8 +295,8 @@ class StmtLowerer(ExceptionLowerer):
 
     def _alias_check(self, targets: list[ast.expr], value: ast.expr, e: ir.RExpr) -> None:
         """`b = a` shares one list in Python; Rust clones it, so later mutation would diverge."""
-        if not isinstance(value, (ast.Name, ast.Attribute, ast.Subscript)):
-            return
+        if self.shared or not isinstance(value, (ast.Name, ast.Attribute, ast.Subscript)):
+            return  # with handles `b = a` shares the object, as in Python
         ty = peel(e.ty)
         if ty.name not in MUTABLE_TYPES and self.ctx.model_by_rust(ty.name) is None:
             return
@@ -305,8 +313,17 @@ class StmtLowerer(ExceptionLowerer):
         value = self.expr(s.value)
         self._alias_check(s.targets, s.value, value)
         out: list[ir.RStmt] = []
+        handle: ir.RExpr | None = None
+        if self.shared and len(s.targets) > 1 and isinstance(value, ir.Borrow):
+            # `a = b = []`: one object, two names (not two evaluations)
+            tmp = self._tmp_name()
+            out.append(ir.Let(ir.PVar(tmp), None, value))
+            handle = ir.Var(name=tmp, ty=value.operand.ty)
         for i, target in enumerate(s.targets):
-            e = value if i == 0 else ir.dup(value)
+            if handle is not None:
+                e: ir.RExpr = ir.Borrow(operand=ir.dup(handle), ty=value.ty)
+            else:
+                e = value if i == 0 else ir.dup(value)
             out += (
                 self._unpack(target, e, s)
                 if isinstance(target, (ast.Tuple, ast.List))
@@ -328,7 +345,8 @@ class StmtLowerer(ExceptionLowerer):
                 ir.PVar(self.declare(n.id, t).rust, n.id in self.mutated)
                 for n, t in zip(names, ty.args, strict=False)
             ]
-            return [ir.Let(ir.PTuple(list(pats)), ty if ty.known else None, e)]
+            note = self.store_ty(ty) if ty.known else None
+            return [ir.Let(ir.PTuple(list(pats)), note, e)]
         temps = [self._tmp_name() for _ in target.elts]
         out: list[ir.RStmt] = [ir.Let(ir.PTuple([ir.PVar(t) for t in temps]), None, e)]
         for x, tmp, t in zip(target.elts, temps, ty.args, strict=False):
@@ -364,7 +382,7 @@ class StmtLowerer(ExceptionLowerer):
                 return [ir.Assign(slot, value, f"{ARITH_SYM[op]}=")]
         if isinstance(tgt, ast.Attribute):
             self._frozen_check(tgt)
-        pre, cur = self._place(self.expr(tgt))
+        pre, cur = self._place(self._place_of(self.expr(tgt)))
         tc, tr = peel(cur.ty), peel(rhs.ty)
         if pre:
             return [*pre, *self._aug(s, op, tgt, cur, tc, tr, rhs)]
@@ -486,7 +504,16 @@ class StmtLowerer(ExceptionLowerer):
         if any(isinstance(n, ast.Name) and n.id in self.leaky for n in ast.walk(s.target)):
             raise Unsupported("PY2RS039", "loop variable used after the loop", s)
         inplace = self._inplace_iter(s)
-        it = inplace or self.as_iter(self.expr(s.iter), s.iter)
+        source = None if inplace else self.expr(s.iter)
+        if (
+            source is not None
+            and self.shared
+            and isinstance(source, ir.Borrow)
+            and peel(source.ty).name == "Vec"
+            and not isinstance(s.target, ast.Starred)
+        ):
+            return self._index_loop(s, source)
+        it = inplace or self.as_iter(source if source is not None else self.expr(s.iter), s.iter)
         self.push()
         try:
             pat, rebinds = self._loop_target(s.target, arg(it.ty))
@@ -494,6 +521,36 @@ class StmtLowerer(ExceptionLowerer):
         finally:
             self.pop()
         return [ir.ForS(pat, it, [*rebinds, *body])]
+
+    def _index_loop(self, s: ast.For, source: ir.Borrow) -> list[ir.RStmt]:
+        """`for x in xs` over a list is index-based, like Python's list iterator: elements added
+        during the loop are visited, and no borrow is held while the body runs."""
+        out: list[ir.RStmt] = []
+        handle = source.operand
+        if not isinstance(handle, ir.Var):  # evaluate `for x in f():` once
+            seq = self._tmp_name()
+            out.append(ir.Let(ir.PVar(seq), None, handle))
+            handle = ir.Var(name=seq, ty=handle.ty)
+        idx = self._tmp_name()
+        out.append(ir.Let(ir.PVar(idx, True), None, ir.lit("int", 0, T("usize"), None)))
+        elem = arg(source.ty)
+        size = ir.method(ir.Borrow(operand=ir.dup(handle), ty=source.ty), "len", ty=T("usize"))
+        cond = ir.Bin(op="<", left=ir.Var(name=idx, ty=T("usize")), right=size, ty=BOOL)
+        item = ir.Index(
+            base=ir.Borrow(operand=ir.dup(handle), ty=source.ty),
+            index=ir.Var(name=idx, ty=T("usize")),
+            ty=elem,
+        )
+        self.push()
+        try:
+            pat, rebinds = self._loop_target(s.target, elem)
+            step = ir.Assign(
+                ir.Var(name=idx, ty=T("usize")), ir.lit("int", 1, T("usize"), None), "+="
+            )
+            body = [ir.Let(pat, None, item), step, *rebinds, *self.block(s.body, after=s.lineno)]
+        finally:
+            self.pop()
+        return [*out, ir.WhileS(cond, body)]
 
     def _inplace_iter(self, s: ast.For) -> ir.RExpr | None:
         """`for a in accs: a.total += 5` changes the elements of `accs`, so the loop borrows them

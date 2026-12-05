@@ -20,25 +20,31 @@ pub fn eq_none(value: serde_json::Value) -> bool {
     value.is_null()
 }
 
-pub fn optional_object(value: Option<serde_json::Value>) -> Vec<bool> {
-    vec![
+pub fn optional_object(value: Option<serde_json::Value>) -> rt::Shared<Vec<bool>> {
+    rt::Shared::new(vec![
         !value.as_ref().is_some_and(|v| !v.is_null()),
         value.as_ref().is_some_and(|v| !v.is_null()),
-    ]
+    ])
 }
 
-pub fn last_seen(xs: Vec<i64>) -> i64 {
+pub fn last_seen(xs: rt::Shared<Vec<i64>>) -> i64 {
     let mut x: i64 = 0;
-    for x_item in xs.iter().cloned() {
+    let mut tmp1 = 0;
+    while tmp1 < xs.borrow().len() {
+        let x_item = xs.borrow()[tmp1];
+        tmp1 += 1;
         x = x_item;
     }
     x
 }
 
-pub fn last_pair(pairs: Vec<(i64, String)>) -> String {
+pub fn last_pair(pairs: rt::Shared<Vec<(i64, String)>>) -> String {
     let mut n: i64 = -1;
     let mut s: String = "none".to_string();
-    for (n_item, s_item) in pairs.iter().cloned() {
+    let mut tmp1 = 0;
+    while tmp1 < pairs.borrow().len() {
+        let (n_item, s_item) = pairs.borrow()[tmp1].clone();
+        tmp1 += 1;
         n = n_item;
         s = s_item.clone();
         if n > 5 {
@@ -48,8 +54,11 @@ pub fn last_pair(pairs: Vec<(i64, String)>) -> String {
     format!("{}{}", n, s)
 }
 
-pub fn param_loop(mut x: i64, xs: Vec<i64>) -> i64 {
-    for x_item in xs.iter().cloned() {
+pub fn param_loop(mut x: i64, xs: rt::Shared<Vec<i64>>) -> i64 {
+    let mut tmp1 = 0;
+    while tmp1 < xs.borrow().len() {
+        let x_item = xs.borrow()[tmp1];
+        tmp1 += 1;
         x = x_item;
     }
     x
@@ -93,8 +102,8 @@ pub fn strip_all(s: String) -> String {
     )
 }
 
-pub fn words(s: String) -> Vec<String> {
-    rt::split_whitespace(s.as_str())
+pub fn words(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::split_whitespace(s.as_str()))
 }
 
 pub fn spaces(s: String) -> bool {
@@ -122,13 +131,19 @@ pub fn parse_float(s: String) -> f64 {
     rt::or_panic(rt::try_float(s.as_str()))
 }
 
-pub fn lazy(xs: Vec<i64>) -> i64 {
-    let r#gen = xs.iter().cloned().map(|x| rt::mul(x, 2));
+pub fn lazy(xs: rt::Shared<Vec<i64>>) -> i64 {
+    let r#gen = xs
+        .borrow()
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|x| rt::mul(x, 2));
     rt::sum(r#gen)
 }
 
-pub fn pick(d: IndexMap<String, Option<i64>>, k: String) -> Option<i64> {
-    d.get(&k).cloned().flatten()
+pub fn pick(d: rt::Shared<IndexMap<String, Option<i64>>>, k: String) -> Option<i64> {
+    d.borrow().get(&k).cloned().flatten()
 }
 
 pub fn narrow(s: Option<String>) -> i64 {
@@ -148,9 +163,12 @@ pub fn narrow_assert(n: Option<i64>) -> i64 {
     rt::add(n, 1)
 }
 
-pub fn narrow_loop(xs: Vec<Option<i64>>) -> i64 {
+pub fn narrow_loop(xs: rt::Shared<Vec<Option<i64>>>) -> i64 {
     let mut total: i64 = 0;
-    for x in xs.iter().cloned() {
+    let mut tmp1 = 0;
+    while tmp1 < xs.borrow().len() {
+        let x = xs.borrow()[tmp1].clone();
+        tmp1 += 1;
         let x = {
             match x.clone() {
                 Some(v) => v,
@@ -164,12 +182,12 @@ pub fn narrow_loop(xs: Vec<Option<i64>>) -> i64 {
     total
 }
 
-pub fn titles(s: String) -> Vec<String> {
-    vec![rt::title(s.as_str()), rt::capitalize(s.as_str())]
+pub fn titles(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(vec![rt::title(s.as_str()), rt::capitalize(s.as_str())])
 }
 
-pub fn rounding(x: f64) -> Vec<f64> {
-    vec![rt::round_digits(x, 2), rt::round_digits(x, 0)]
+pub fn rounding(x: f64) -> rt::Shared<Vec<f64>> {
+    rt::Shared::new(vec![rt::round_digits(x, 2), rt::round_digits(x, 0)])
 }
 
 pub fn grouped(n: i64, x: f64) -> String {
@@ -181,11 +199,11 @@ pub fn grouped(n: i64, x: f64) -> String {
     )
 }
 
-pub fn prefixes(s: String) -> Vec<bool> {
-    vec![
+pub fn prefixes(s: String) -> rt::Shared<Vec<bool>> {
+    rt::Shared::new(vec![
         s.starts_with("a") || s.starts_with("b"),
         s.ends_with("x") || s.ends_with("yz"),
-    ]
+    ])
 }
 
 pub fn apply(f: impl Fn(i64) -> i64, n: i64) -> i64 {
@@ -197,19 +215,19 @@ pub fn use_apply(n: i64) -> i64 {
 }
 
 pub fn mixed(n: i64) -> String {
-    let row: IndexMap<String, serde_json::Value> = IndexMap::from([
+    let row: rt::Shared<IndexMap<String, serde_json::Value>> = rt::Shared::new(IndexMap::from([
         ("n".to_string(), serde_json::json!(n)),
         ("name".to_string(), serde_json::json!("x".to_string())),
         ("ok".to_string(), serde_json::json!(n > 0)),
-    ]);
+    ]));
     format!(
         "{}{}",
-        rt::json_dumps(&serde_json::json!(vec![
+        rt::json_dumps(&serde_json::json!(rt::Shared::new(vec![
             serde_json::json!(n > 0),
             serde_json::json!(n),
             serde_json::json!("s".to_string()),
             serde_json::Value::Null
-        ])),
+        ]))),
         rt::json_dumps(&serde_json::json!(row.clone()))
     )
 }

@@ -15,8 +15,11 @@ pub fn divmod2(a: i64, b: i64) -> (i64, i64) {
     (q, r)
 }
 
-pub fn first_pair(pairs: Vec<(i64, String)>) -> String {
-    for (n, s) in pairs.iter().cloned() {
+pub fn first_pair(pairs: rt::Shared<Vec<(i64, String)>>) -> String {
+    let mut tmp1 = 0;
+    while tmp1 < pairs.borrow().len() {
+        let (n, s) = pairs.borrow()[tmp1].clone();
+        tmp1 += 1;
         if n > 0 {
             return s;
         }

@@ -32,6 +32,8 @@ def todo_item(
 
 def convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
     """How a parameter is passed: "" by value, "&mut" when the body mutates it in place."""
+    if ctx.cfg.shared != "off":
+        return ""  # objects are handles: the callee gets a clone of the handle, not a &mut
     if name in ana.reassigned and name not in ana.method_mut:
         return ""
     if name in ana.method_mut and ty.name in ("Vec", MAP, SET):
@@ -201,8 +203,8 @@ def _body(
     lw.container_mut = ana.method_mut | ana.attr_mut
     lw.reassigned = ana.reassigned
     lw.late_bound = ana.late_bound
-    lw.loop_inplace = ana.loop_inplace
-    lw.alias_hazards = find_hazards(node)
+    lw.loop_inplace = set() if lw.shared else ana.loop_inplace
+    lw.alias_hazards = {} if lw.shared else find_hazards(node)
     lw.fallible = sig.fallible
     if sig.propagates:  # a caller catches these: they are Results here even outside a try
         lw.catch_stack.append(set(sig.propagates))

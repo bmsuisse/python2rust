@@ -138,7 +138,8 @@ def lower_const(
     declared = mapper.map(ann, rust) if ann is not None else None
     try:
         if (
-            isinstance(value, (ast.List, ast.Tuple))
+            not lw.shared
+            and isinstance(value, (ast.List, ast.Tuple))
             and value.elts
             and len({_literal_kind(e) for e in value.elts}) == 1
             and _literal_kind(value.elts[0])
@@ -155,6 +156,14 @@ def lower_const(
             ty = declared
         if ty.name in ("Iter", "Fn", "Future"):
             raise Unsupported("PY2RS032", f"module value {name} is a lazy {ty.name}", stmt)
+        if ty.known and lw.shared and lw.mutable_ty(ty):
+            # a Python object at module level: one handle for the whole program (one thread)
+            stored, init = lw.store_ty(ty), ownership.expr(e, True)
+            if ctx.cfg.shared == "arc":
+                ctx.consts[name] = ConstInfo(f"(&*{rust}).clone()", stored, False)
+                return [ir.Const(rust, stored, init, "static", "pub ", span=span)]
+            ctx.consts[name] = ConstInfo(f"{rust}.with(rt::Shared::clone)", stored, False)
+            return [ir.Const(rust, stored, init, "thread_static", "pub ", span=span)]
         if ty.known and not (_const_evaluable(e) and ty in (INT, FLOAT, BOOL, STR)):
             if name in ctx.mutated_globals:
                 raise Unsupported(
@@ -778,20 +787,28 @@ def lower_cell(
     except Unsupported as exc:
         return [todo_item(ctx, "PY2RS032", stmt, exc.construct, "const")]
     accessor = f"py2rs_get_{rust.lower()}"
+    local = lw.shared and lw.mutable_ty(ty) and ctx.cfg.shared != "arc"  # Rc is not Sync
+    ty = lw.store_ty(ty)
+    ctx.value_steps[name] = ("cell", (value, ty, local), stmt.lineno)
+    args: list[ir.RExpr] = [
+        ir.Ref(operand=ir.Path(path=rust)),
+        ir.lit("str", name, STR),
+        ir.Path(path="py2rs_module_init"),
+    ]
+    if local:
+        ctx.consts[name] = ConstInfo(f"{accessor}()", ty, False, accessor)
+        cell_ty = T(f"std::cell::OnceCell<{ty.rust()}>")
+        cell = ir.Const(
+            rust, cell_ty, ir.Path(path="std::cell::OnceCell::new()"), "thread_static", "pub ",
+            span=span,
+        )  # fmt: skip
+        fetch = ir.Call(func=ir.Path(path="rt::module_value_tl"), args=args, ty=ty)
+        return [cell, ir.Function(accessor, [], ty, [ir.Return(fetch, True)])]
     ctx.consts[name] = ConstInfo(f"{accessor}()", ty, True, accessor)
-    ctx.value_steps[name] = ("cell", (value, ty), stmt.lineno)
     cell = ir.Const(rust, ty, ir.Path(path="std::sync::OnceLock::new()"), "cell", "pub ", span=span)
-    fetch = ir.Call(
-        func=ir.Path(path="rt::module_value"),
-        args=[
-            ir.Ref(operand=ir.Path(path=rust)),
-            ir.lit("str", name, STR),
-            ir.Path(path="py2rs_module_init"),
-        ],
-        ty=T(f"&'static {ty.rust()}"),
-    )
-    getter = ir.Function(accessor, [], T(f"&'static {ty.rust()}"), [ir.Return(fetch, True)])
-    return [cell, getter]
+    ref_ty = T(f"&'static {ty.rust()}")
+    fetch = ir.Call(func=ir.Path(path="rt::module_value"), args=args, ty=ref_ty)
+    return [cell, ir.Function(accessor, [], ref_ty, [ir.Return(fetch, True)])]
 
 
 def _alias(

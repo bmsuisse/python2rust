@@ -14,9 +14,9 @@ pub static TIMEOUT: rt::ExcKind = rt::ExcKind {
     parent: Some(&APP_ERROR),
 };
 
-pub fn first(xs: Vec<i64>) -> i64 {
+pub fn first(xs: rt::Shared<Vec<i64>>) -> i64 {
     let res1: Result<(), rt::PyError> = 'try1: {
-        return xs[match rt::try_idx(0, xs.len()) {
+        return xs.borrow()[match rt::try_idx(0, xs.borrow().len()) {
             Ok(v) => v,
             Err(e) => break 'try1 Err(e),
         }];
@@ -34,9 +34,9 @@ pub fn first(xs: Vec<i64>) -> i64 {
     unreachable!("first: the body ended without a return");
 }
 
-pub fn by_key(d: IndexMap<String, i64>, k: String) -> i64 {
+pub fn by_key(d: rt::Shared<IndexMap<String, i64>>, k: String) -> i64 {
     let res1: Result<(), rt::PyError> = 'try1: {
-        return match d.get(&k).cloned().ok_or_else(|| rt::key_error(&k)) {
+        return match d.borrow().get(&k).cloned().ok_or_else(|| rt::key_error(&k)) {
             Ok(v) => v,
             Err(e) => break 'try1 Err(e),
         };
@@ -354,19 +354,29 @@ pub fn finally_propagates(n: i64) -> Result<i64, rt::PyError> {
     Ok(count)
 }
 
-pub fn suppressed(d: IndexMap<String, i64>) -> i64 {
+pub fn suppressed(d: rt::Shared<IndexMap<String, i64>>) -> i64 {
     let mut total: i64 = 0;
     let res1: Result<(), rt::PyError> = 'try1: {
         total = rt::add(
             total,
-            match d.get("a").cloned().ok_or_else(|| rt::key_error(&"a")) {
+            match d
+                .borrow()
+                .get("a")
+                .cloned()
+                .ok_or_else(|| rt::key_error(&"a"))
+            {
                 Ok(v) => v,
                 Err(e) => break 'try1 Err(e),
             },
         );
         total = rt::add(
             total,
-            match d.get("b").cloned().ok_or_else(|| rt::key_error(&"b")) {
+            match d
+                .borrow()
+                .get("b")
+                .cloned()
+                .ok_or_else(|| rt::key_error(&"b"))
+            {
                 Ok(v) => v,
                 Err(e) => break 'try1 Err(e),
             },

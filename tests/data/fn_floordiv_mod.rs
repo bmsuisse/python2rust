@@ -11,12 +11,12 @@ pub fn wrap(a: i64, n: i64) -> i64 {
     rt::floormod(a, n)
 }
 
-pub fn count_pages(items: Vec<i64>, size: i64) -> i64 {
-    rt::floordiv(rt::sub(rt::add(items.len() as i64, size), 1), size)
+pub fn count_pages(items: rt::Shared<Vec<i64>>, size: i64) -> i64 {
+    rt::floordiv(rt::sub(rt::add(items.borrow().len() as i64, size), 1), size)
 }
 
-pub fn positive_half(items: Vec<i64>) -> i64 {
-    (items.len() as i64) / 2
+pub fn positive_half(items: rt::Shared<Vec<i64>>) -> i64 {
+    (items.borrow().len() as i64) / 2
 }
 
 pub fn fdiv(a: f64, b: f64) -> f64 {

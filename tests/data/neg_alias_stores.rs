@@ -2,6 +2,7 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -11,90 +12,80 @@ pub struct M {
 }
 
 pub fn append_then_mutate() -> i64 {
-    let mut rows: Vec<Vec<i64>> = Vec::new();
-    let mut row: Vec<i64> = Vec::new();
-    todo!(
-        "python2rust t516aa58c PY2RS040: aliasing: row is stored and then changed; Python shares the object, Rust would copy it at neg_alias_stores.py:12"
-    );
-    row.push(1);
-    rows[0].len() as i64
+    let mut rows: rt::Shared<Vec<rt::Shared<Vec<i64>>>> = rt::Shared::new(Vec::new());
+    let mut row: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    rows.borrow_mut().push(row.clone());
+    row.borrow_mut().push(1);
+    rows.borrow()[0].borrow().len() as i64
 }
 
 pub fn model_then_mutate() -> i64 {
-    let mut ms: Vec<M> = Vec::new();
-    let mut m: M = M {
+    let mut ms: rt::Shared<Vec<rt::Shared<M>>> = rt::Shared::new(Vec::new());
+    let mut m: rt::Shared<M> = rt::Shared::new(M {
         n: Default::default(),
-    };
-    todo!(
-        "python2rust tfb0a5fd0 PY2RS040: aliasing: m is stored and then changed; Python shares the object, Rust would copy it at neg_alias_stores.py:20"
-    );
-    m.n = 7;
-    ms[0].n
+    });
+    ms.borrow_mut().push(m.clone());
+    m.borrow_mut().n = 7;
+    ms.borrow()[0].borrow().n
 }
 
 pub fn dict_value_then_mutate() -> i64 {
-    let mut d: IndexMap<String, Vec<i64>> = IndexMap::new();
-    let mut v: Vec<i64> = Vec::new();
-    todo!(
-        "python2rust t250bd320 PY2RS040: aliasing: v is stored and then changed; Python shares the object, Rust would copy it at neg_alias_stores.py:28"
-    );
-    v.push(3);
-    d["a"].len() as i64
+    let mut d: rt::Shared<IndexMap<String, rt::Shared<Vec<i64>>>> =
+        rt::Shared::new(IndexMap::new());
+    let mut v: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    d.borrow_mut().insert("a".to_string(), v.clone());
+    v.borrow_mut().push(3);
+    d.borrow()["a"].borrow().len() as i64
 }
 
 pub fn mutate_through_container() -> i64 {
-    let mut d: IndexMap<String, Vec<i64>> = IndexMap::new();
-    let v: Vec<i64> = Vec::new();
-    todo!(
-        "python2rust tef37d406 PY2RS040: aliasing: v is stored in d, which is changed while v is used; Python shares the object, Rust would copy it at neg_alias_stores.py:36"
-    );
-    d["a"].push(3);
-    v.len() as i64
+    let mut d: rt::Shared<IndexMap<String, rt::Shared<Vec<i64>>>> =
+        rt::Shared::new(IndexMap::new());
+    let v: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    d.borrow_mut().insert("a".to_string(), v.clone());
+    d.borrow()["a"].borrow_mut().push(3);
+    v.borrow().len() as i64
 }
 
 pub fn second_name() -> i64 {
-    let a: Vec<i64> = vec![1];
-    let mut b = todo!(
-        "python2rust t0b08a367 PY2RS040: aliasing: a is stored in b, which is changed while a is used; Python shares the object, Rust would copy it at neg_alias_stores.py:43"
-    );
-    todo!(
-        "python2rust te0ad41d5 PY2RS019: method .append() on a value of type _ at neg_alias_stores.py:44"
-    );
-    a.len() as i64
+    let a: rt::Shared<Vec<i64>> = rt::Shared::new(vec![1]);
+    let mut b: rt::Shared<Vec<i64>> = a.clone();
+    b.borrow_mut().push(2);
+    a.borrow().len() as i64
 }
 
 pub fn literal_twice() -> i64 {
-    let mut row: Vec<i64> = Vec::new();
-    let pair = todo!(
-        "python2rust td07e92a9 PY2RS040: aliasing: row is stored and then changed; Python shares the object, Rust would copy it at neg_alias_stores.py:50"
-    );
-    row.push(1);
-    todo!(
-        "python2rust ta08117f1 PY2RS019: subscript on a value of type _ at neg_alias_stores.py:52"
-    );
-    unreachable!("literal_twice: the body ended without a return");
+    let mut row: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    let pair: rt::Shared<Vec<rt::Shared<Vec<i64>>>> =
+        rt::Shared::new(vec![row.clone(), row.clone()]);
+    row.borrow_mut().push(1);
+    pair.borrow()[0].borrow().len() as i64
 }
 
 pub fn closure_capture() -> i64 {
-    let mut xs: Vec<i64> = Vec::new();
-    let f = todo!(
-        "python2rust t95b9b475 PY2RS040: aliasing: xs is stored and then changed; Python shares the object, Rust would copy it at neg_alias_stores.py:57"
-    );
-    xs.push(1);
+    let mut xs: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    let f = {
+        let xs = xs.clone();
+        move || xs.borrow().len() as i64
+    };
+    xs.borrow_mut().push(1);
     f()
 }
 
-pub fn loop_var_over_param(items: &mut Vec<Vec<i64>>) -> i64 {
-    for it in items.iter_mut() {
-        it.push(1);
+pub fn loop_var_over_param(mut items: rt::Shared<Vec<rt::Shared<Vec<i64>>>>) -> i64 {
+    let mut tmp1 = 0;
+    while tmp1 < items.borrow().len() {
+        let mut it = items.borrow()[tmp1].clone();
+        tmp1 += 1;
+        it.borrow_mut().push(1);
     }
-    items[0].len() as i64
+    items.borrow()[0].borrow().len() as i64
 }
 
 pub fn untouched_after_store() -> i64 {
-    let mut rows: Vec<Vec<i64>> = Vec::new();
-    let mut row: Vec<i64> = Vec::new();
-    row.push(1);
-    rows.push(row.clone());
-    rows[0].len() as i64
+    let mut rows: rt::Shared<Vec<rt::Shared<Vec<i64>>>> = rt::Shared::new(Vec::new());
+    let mut row: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    row.borrow_mut().push(1);
+    rows.borrow_mut().push(row.clone());
+    rows.borrow()[0].borrow().len() as i64
 }

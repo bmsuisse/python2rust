@@ -3,22 +3,24 @@
 
 use python2rust_rt as rt;
 
-pub fn first_pos(xs: Vec<i64>) -> i64 {
-    let n: i64 = xs.len() as i64;
+pub fn first_pos(xs: rt::Shared<Vec<i64>>) -> i64 {
+    let n: i64 = xs.borrow().len() as i64;
     if n > 0 {
         return n;
     }
     -1
 }
 
-pub fn drain(xs: &mut Vec<i64>) -> i64 {
+pub fn drain(mut xs: rt::Shared<Vec<i64>>) -> i64 {
     let mut total: i64 = 0;
     loop {
-        let n: i64 = xs.len() as i64;
+        let n: i64 = xs.borrow().len() as i64;
         if !(n > 3) {
             break;
         }
-        xs.pop().expect("IndexError: pop from empty list");
+        xs.borrow_mut()
+            .pop()
+            .expect("IndexError: pop from empty list");
         total = rt::add(total, n);
     }
     total

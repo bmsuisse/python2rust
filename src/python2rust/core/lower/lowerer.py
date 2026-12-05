@@ -15,12 +15,14 @@ from ..frontend.names import mangle, snake
 from ..ir import nodes as ir
 from ..ir.rtypes import (
     BOOL,
+    BYTES,
     FLOAT,
     INT,
     MAP,
     SET,
     STR,
     UNIT,
+    UNKNOWN,
     VALUE,
     RType,
     T,
@@ -98,6 +100,7 @@ class Lowerer:
         self.closure_depth = (
             0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
         )
+        self.plain: set[str] = set()  # Rust names of locals lowered to plain owned values
         self.comp_vars: list[set[str]] = []  # variables of the comprehensions being lowered
         self.loop_inplace: set[str] = set()  # loop variables that the body changes in place
         self.alias_hazards: dict[
@@ -142,7 +145,45 @@ class Lowerer:
                 return frame[name]
         return None
 
+    # -- Python objects are handles ------------------------------------------------------------
+    @property
+    def shared(self) -> bool:
+        return self.ctx.cfg.shared != "off"
+
+    def mutable_ty(self, ty: RType) -> bool:
+        """Is a value of this (value) type a shared, mutable Python object?"""
+        ty = peel(ty)
+        if ty.name in ("Vec", MAP, SET):
+            return ty != BYTES
+        model = self.ctx.model_by_rust(ty.name) if ty.args == () else None
+        return model is not None and not model.frozen
+
+    def elem_ty(self, ty: RType) -> RType:
+        """Storage form of a type held inside a container, tuple or Option: objects are handles."""
+        if ty.name == "Shared":
+            return T("Shared", self.inner_ty(ty.args[0]))
+        if self.mutable_ty(ty) and ty.name not in ("&", "&mut"):
+            return T("Shared", self.inner_ty(ty))
+        if ty.name in ("tuple", "Option", "Result") and ty.args:
+            return T(ty.name, *(self.elem_ty(a) for a in ty.args))
+        return ty
+
+    def inner_ty(self, ty: RType) -> RType:
+        """A container type with the storage form of its elements."""
+        if ty.name in ("Vec", MAP, SET) and ty != BYTES:
+            return T(ty.name, *(self.elem_ty(a) for a in ty.args))
+        return ty
+
+    def store_ty(self, ty: RType) -> RType:
+        """The type of a variable or field holding a value of type `ty`."""
+        if not self.shared or ty.name in ("&", "&mut", "Iter", "Fn", "?"):
+            return ty
+        if ty.name == "Shared":
+            return self.elem_ty(ty)
+        return self.elem_ty(ty)
+
     def declare(self, name: str, ty: RType) -> Var:
+        ty = self.store_ty(ty)
         var = Var(local_name(name), ty)
         self.frames[-1][name] = var
         return var
@@ -159,6 +200,18 @@ class Lowerer:
 
         `promote=True` is arithmetic promotion (the result is a float in Python too); otherwise an
         int that becomes a float is a stored value that Python would keep as an int (PY2RS057)."""
+        if target.name == "Shared":  # the dispatcher makes the handles; coerce the value
+            target = target.args[0]
+        if (
+            target.name in ("Vec", MAP, SET)
+            and isinstance(e, ir.Borrow)
+            and isinstance(e.operand, ir.Call)
+            and isinstance(e.operand.func, ir.Path)
+            and e.operand.func.path == "rt::Shared::new"
+        ):  # a fresh list/dict/instance: coerce what it holds (`xs: list[float] = [1, 2]`)
+            fresh = e.operand
+            fresh.args = [self.coerce(fresh.args[0], target, promote=promote)]
+            return e
         if target.unknown:
             return e
         if target == VALUE and is_none(e):
@@ -267,6 +320,14 @@ class Lowerer:
             )
         return ir.method(e, "is_some", ty=BOOL)
 
+    def _snapshot(self, source: ir.RExpr, it: ir.RExpr, item: RType) -> ir.RExpr:
+        """Iterating a shared object must not hold its borrow: the body may change it (Python lets
+        a list grow and a dict value change while it is iterated)."""
+        if not isinstance(source, ir.Borrow):
+            return it
+        owned = ir.method(it, "collect", ty=T("Vec", arg(item)), turbofish=T("Vec", UNKNOWN))
+        return ir.method(owned, "into_iter", ty=item)
+
     def as_iter(self, e: ir.RExpr, node: ast.AST | None = None) -> ir.RExpr:
         """`e` as a Rust iterator yielding owned items."""
         ty = peel(e.ty)
@@ -275,10 +336,10 @@ class Lowerer:
         item = T("Iter", arg(ty))
         if ty.name in ("Vec", SET):
             if ir.is_place(e) or e.ty.name in ("&", "&mut") or _is_ref_item(e):
-                return ir.method(ir.method(e, "iter"), "cloned", ty=item)
+                return self._snapshot(e, ir.method(ir.method(e, "iter"), "cloned", ty=item), item)
             return ir.method(e, "into_iter", ty=item)
         if ty.name == MAP:
-            return ir.method(ir.method(e, "keys"), "cloned", ty=item)
+            return self._snapshot(e, ir.method(ir.method(e, "keys"), "cloned", ty=item), item)
         if ty == STR:
             c = ir.Var(name="c", ty=T("char"))
             to_s = ir.Closure(params=[ir.PVar("c")], body=ir.method(c, "to_string", ty=STR))

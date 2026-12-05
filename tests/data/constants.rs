@@ -18,14 +18,12 @@ pub const SECONDS_PER_DAY: i64 = rt::mul(rt::mul(24, 60), 60);
 
 pub const NEGATIVE: i64 = -5;
 
-pub static WEEKDAYS: LazyLock<Vec<String>> =
-    LazyLock::new(|| vec!["mon".to_string(), "tue".to_string(), "wed".to_string()]);
+thread_local! { pub static WEEKDAYS: rt::Shared<Vec<String>> = rt::Shared::new(vec!["mon".to_string(), "tue".to_string(), "wed".to_string()]); }
 
-pub const PRIMES: &[i64] = &[2, 3, 5, 7];
+pub static PRIMES: LazyLock<(i64, i64, i64, i64)> = LazyLock::new(|| (2, 3, 5, 7));
 
-pub static TABLE: LazyLock<IndexMap<String, i64>> =
-    LazyLock::new(|| IndexMap::from([("a".to_string(), 1), ("b".to_string(), 2)]));
+thread_local! { pub static TABLE: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::from([("a".to_string(), 1), ("b".to_string(), 2)])); }
 
-pub static SEEN: LazyLock<IndexSet<i64>> = LazyLock::new(|| IndexSet::from([1, 2, 3]));
+thread_local! { pub static SEEN: rt::Shared<IndexSet<i64>> = rt::Shared::new(IndexSet::from([1, 2, 3])); }
 
 pub const TYPED: i64 = 42;

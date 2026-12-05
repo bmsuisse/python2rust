@@ -4,61 +4,102 @@
 use indexmap::IndexMap;
 use python2rust_rt as rt;
 
-pub fn lookup(d: IndexMap<String, i64>, key: String) -> i64 {
-    d.get(&key).cloned().unwrap_or(0)
+pub fn lookup(d: rt::Shared<IndexMap<String, i64>>, key: String) -> i64 {
+    d.borrow().get(&key).cloned().unwrap_or(0)
 }
 
-pub fn maybe(d: IndexMap<String, i64>, key: String) -> Option<i64> {
-    d.get(&key).cloned()
+pub fn maybe(d: rt::Shared<IndexMap<String, i64>>, key: String) -> Option<i64> {
+    d.borrow().get(&key).cloned()
 }
 
-pub fn bump(counts: &mut IndexMap<String, i64>, key: String) {
-    counts.insert(
-        key.clone(),
-        rt::add(counts.get(&key).cloned().unwrap_or(0), 1),
-    );
+pub fn bump(mut counts: rt::Shared<IndexMap<String, i64>>, key: String) {
+    {
+        let arg_0 = key.clone();
+        let arg_1 = rt::add(counts.borrow().get(&key).cloned().unwrap_or(0), 1);
+        counts.borrow_mut().insert(arg_0, arg_1)
+    };
 }
 
-pub fn tally(words: Vec<String>) -> IndexMap<String, i64> {
-    let mut out: IndexMap<String, i64> = IndexMap::new();
-    for w in words.iter().cloned() {
-        out.insert(w.clone(), rt::add(out.get(&w).cloned().unwrap_or(0), 1));
+pub fn tally(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<String, i64>> {
+    let mut out: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::new());
+    let mut tmp1 = 0;
+    while tmp1 < words.borrow().len() {
+        let w = words.borrow()[tmp1].clone();
+        tmp1 += 1;
+        {
+            let arg_0 = w.clone();
+            let arg_1 = rt::add(out.borrow().get(&w).cloned().unwrap_or(0), 1);
+            out.borrow_mut().insert(arg_0, arg_1)
+        };
     }
     out
 }
 
-pub fn group(words: Vec<String>) -> IndexMap<i64, Vec<String>> {
-    let mut out: IndexMap<i64, Vec<String>> = IndexMap::new();
-    for w in words.iter().cloned() {
-        out.entry(w.chars().count() as i64)
-            .or_insert(Vec::new())
+pub fn group(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<i64, rt::Shared<Vec<String>>>> {
+    let mut out: rt::Shared<IndexMap<i64, rt::Shared<Vec<String>>>> =
+        rt::Shared::new(IndexMap::new());
+    let mut tmp1 = 0;
+    while tmp1 < words.borrow().len() {
+        let w = words.borrow()[tmp1].clone();
+        tmp1 += 1;
+        out.borrow_mut()
+            .entry(w.chars().count() as i64)
+            .or_insert(rt::Shared::new(Vec::new()))
             .clone()
+            .borrow_mut()
             .push(w.clone());
     }
     out
 }
 
-pub fn drop(d: &mut IndexMap<String, i64>, key: String) -> i64 {
-    let v: i64 = d.shift_remove(&key).unwrap_or(-1);
+pub fn drop(mut d: rt::Shared<IndexMap<String, i64>>, key: String) -> i64 {
+    let v: i64 = d.borrow_mut().shift_remove(&key).unwrap_or(-1);
     v
 }
 
-pub fn has(d: IndexMap<String, i64>, key: String) -> bool {
-    d.contains_key(&key) && d[&key] > 0
+pub fn has(d: rt::Shared<IndexMap<String, i64>>, key: String) -> bool {
+    d.borrow().contains_key(&key) && d.borrow()[&key] > 0
 }
 
-pub fn listing(d: IndexMap<String, i64>) -> Vec<String> {
-    [
-        d.keys().cloned().collect::<Vec<String>>(),
-        d.values()
-            .cloned()
-            .map(|v| v.to_string())
-            .collect::<Vec<String>>(),
-    ]
-    .concat()
+pub fn listing(d: rt::Shared<IndexMap<String, i64>>) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(
+        rt::Shared::new(
+            d.borrow()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .collect::<Vec<String>>(),
+        )
+        .borrow()
+        .iter()
+        .chain(
+            rt::Shared::new(
+                d.borrow()
+                    .values()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<String>>(),
+            )
+            .borrow()
+            .iter(),
+        )
+        .cloned()
+        .collect::<Vec<_>>(),
+    )
 }
 
-pub fn merge(a: &mut IndexMap<String, i64>, b: IndexMap<String, i64>) {
-    a.extend(b.clone());
-    a.shift_remove("x").expect("KeyError");
+pub fn merge(mut a: rt::Shared<IndexMap<String, i64>>, b: rt::Shared<IndexMap<String, i64>>) {
+    {
+        let arg_0 = b
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter();
+        a.borrow_mut().extend(arg_0)
+    };
+    a.borrow_mut().shift_remove("x").expect("KeyError");
 }

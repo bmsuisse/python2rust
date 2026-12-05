@@ -16,16 +16,25 @@ pub fn run(n: i64) -> i64 {
     ratio += n as f64;
     let mut label: String = "a".to_string();
     label.push_str("b");
-    let mut xs: Vec<i64> = vec![1];
-    xs.extend(vec![2, 3].into_iter());
-    let mut counts: IndexMap<String, i64> = IndexMap::new();
-    counts.insert("a".to_string(), 0);
-    *counts.get_mut("a").expect("KeyError") = rt::add(*counts.get_mut("a").expect("KeyError"), 1);
+    let mut xs: rt::Shared<Vec<i64>> = rt::Shared::new(vec![1]);
+    {
+        let arg_0 = rt::Shared::new(vec![2, 3])
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter();
+        xs.borrow_mut().extend(arg_0)
+    };
+    let mut counts: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::new());
+    counts.borrow_mut().insert("a".to_string(), 0);
+    let rhs = rt::add(*counts.borrow_mut().get_mut("a").expect("KeyError"), 1);
+    *counts.borrow_mut().get_mut("a").expect("KeyError") = rhs;
     rt::add(
         rt::add(
             rt::add(total, label.chars().count() as i64),
-            xs.len() as i64,
+            xs.borrow().len() as i64,
         ),
-        counts["a"],
+        counts.borrow()["a"],
     )
 }

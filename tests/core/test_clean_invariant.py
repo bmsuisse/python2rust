@@ -218,7 +218,9 @@ def test_reassigned_and_mutated_module_values_are_todos() -> None:
     result = translate_source(source, "m.py")
     assert any(t.code == "PY2RS032" for t in result.todos) and result.stats["functions_clean"] == 0
     names = 'NAMES: list[str] = ["a"]\nNAMES.append("b")\n\n\ndef count() -> int:\n    return len(NAMES)\n'
-    assert any(t.code == "PY2RS032" for t in translate_source(names, "m.py").todos)
+    assert not translate_source(
+        names, "m.py"
+    ).todos  # an object at module level is one shared handle
 
 
 def test_wire_struct_names_do_not_collide_with_user_models() -> None:

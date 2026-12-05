@@ -16,7 +16,7 @@ def _needs_clone(ty) -> bool:
     return is_ref(ty) or not (is_copy(ty) or ty.name in NOT_CLONED)
 
 
-def _moved(e: ir.RExpr) -> ir.RExpr:
+def _moved_value(e: ir.RExpr) -> ir.RExpr:
     """Wrap `e` (a place or const in a moving position) so that it yields an owned value."""
     ty = peel(e.ty)
     if isinstance(e, ir.Lit):
@@ -31,8 +31,83 @@ def _moved(e: ir.RExpr) -> ir.RExpr:
     return e
 
 
+MUTATING = frozenset(
+    [
+        "push",
+        "push_back",
+        "push_front",
+        "insert",
+        "pop",
+        "remove",
+        "clear",
+        "sort",
+        "sort_by",
+        "sort_by_key",
+        "sort_unstable",
+        "reverse",
+        "truncate",
+        "push_str",
+        "insert_str",
+        "extend",
+        "extend_from_slice",
+        "drain",
+        "append",
+        "retain",
+        "retain_mut",
+        "swap",
+        "swap_remove",
+        "shift_remove",
+        "swap_remove_index",
+        "shift_insert",
+        "entry",
+        "get_mut",
+        "iter_mut",
+        "values_mut",
+        "last_mut",
+        "first_mut",
+        "dedup",
+        "rotate_left",
+        "rotate_right",
+        "split_off",
+        "resize",
+        "insert_full",
+        "pop_front",
+        "pop_back",
+        "or_insert",
+        "or_insert_with",
+        "or_default",
+    ]
+)
+
+
+def mark_mut(e: ir.RExpr) -> None:
+    """`e` is changed in place: the handle borrow it reads through becomes `borrow_mut()`."""
+    if isinstance(e, ir.Borrow):
+        e.mut = True
+    elif isinstance(e, ir.Index | ir.Attr):
+        mark_mut(e.base)
+    elif isinstance(e, ir.Deref | ir.Ref | ir.CloneX):
+        mark_mut(e.operand)
+
+
+def _fresh(e: ir.RExpr) -> bool:
+    """A value nobody else holds: moving it needs no handle clone."""
+    return isinstance(e, ir.Call | ir.Macro | ir.StructLit | ir.Method | ir.TupleX | ir.ArrayX)
+
+
+def _moved(e: ir.RExpr) -> ir.RExpr:
+    """Wrap `e` (a place or const in a moving position) so that it yields an owned value."""
+    if isinstance(e, ir.Borrow):  # moving a Python object moves a handle: a clone of the HANDLE
+        handle = e.operand
+        return handle if _fresh(handle) else ir.CloneX(operand=handle, ty=handle.ty, span=e.span)
+    return _moved_value(e)
+
+
 def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
     match e:
+        case ir.Borrow():
+            e.operand = expr(e.operand, False)
+            return _moved(e) if move else e
         case ir.Attr():
             e.base = expr(e.base, False)
         case ir.Index():
@@ -41,12 +116,23 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             ir.Deref() | ir.Cast() | ir.Un() | ir.Ref() | ir.CloneX() | ir.Question() | ir.AwaitX()
         ):
             e.operand = expr(e.operand, False)
-        case ir.Template():
-            e.args = [expr(a, True) for a in e.args]
+            if isinstance(e, ir.Ref) and e.mut:
+                mark_mut(e.operand)
+            if isinstance(e, ir.Ref) and isinstance(e.operand, ir.Borrow):
+                e.operand.deref = True  # `&*h.borrow()`: a reference to the value, not to the guard
+        case ir.Template():  # templates are written for plain values: pass a copy of the value
+            e.args = [_value(expr(a, False)) for a in e.args]
         case ir.Call():
             e.func, e.args = expr(e.func, False), [expr(a, True) for a in e.args]
         case ir.Method():
             e.recv, e.args = expr(e.recv, False), [expr(a, True) for a in e.args]
+            if e.name in MUTATING:
+                mark_mut(e.recv)
+                if (
+                    isinstance(e.recv, ir.Borrow)
+                    and any(isinstance(n, ir.Borrow) for a in e.args for n in ir.walk(a))
+                ):  # `xs.borrow_mut().push(xs.borrow().len())` would panic: evaluate arguments first
+                    return _args_first(e)
         case ir.Macro():
             by_move = e.name in ("vec", "vec_repeat", "json")
             e.args = [
@@ -55,6 +141,9 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             ]
         case ir.Bin():
             e.left, e.right = expr(e.left, False), expr(e.right, False)
+            for side in (e.left, e.right):
+                if isinstance(side, ir.Borrow):
+                    side.deref = True  # operators compare values, not guards
         case ir.RangeX():
             e.lo, e.hi = expr(e.lo, False), expr(e.hi, False)
         case ir.Closure():
@@ -74,43 +163,81 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
     return _moved(e) if move else e
 
 
+def _value(e: ir.RExpr) -> ir.RExpr:
+    """The value of a handle expression (a shallow copy), for code that takes plain values."""
+    if isinstance(e, ir.Borrow):
+        return ir.CloneX(operand=e, ty=e.ty, span=e.span)
+    return _moved(e)
+
+
+def _args_first(call: ir.Method) -> ir.RExpr:
+    """`{ let a0 = arg0; ..; recv.method(a0, ..) }`: the arguments borrow before the receiver does."""
+    stmts: list[ir.RStmt] = []
+    names: list[ir.RExpr] = []
+    for i, a in enumerate(call.args):
+        name = f"arg_{i}"
+        stmts.append(ir.Let(ir.PVar(name), None, a))
+        names.append(ir.Var(name=name, ty=a.ty))
+    call.args = names
+    return ir.BlockX(stmts=stmts, tail=call, ty=call.ty, span=call.span)
+
+
 def _opt(e: ir.RExpr | None, move: bool) -> ir.RExpr | None:
     return expr(e, move) if e is not None else None
 
 
+def _has_borrow(e: ir.RExpr) -> bool:
+    return any(isinstance(n, ir.Borrow) for n in ir.walk(e))
+
+
 def block(stmts: list[ir.RStmt]) -> None:
+    out: list[ir.RStmt] = []
     for s in stmts:
-        match s:
-            case ir.Let():
-                s.init = _opt(s.init, True)
-            case ir.Assign():
-                s.lhs, s.rhs = expr(s.lhs, False), expr(s.rhs, True)
-            case ir.ExprS():
-                s.expr = expr(s.expr, False)
-            case ir.Break():
-                s.value = _opt(s.value, True)
-            case ir.Return():
-                keep = isinstance(s.value, ir.Var) and not is_ref(
-                    s.value.ty
-                )  # the function ends: a move is fine
-                s.value = _opt(s.value, not keep)
-            case ir.IfS():
-                s.cond = expr(s.cond, False)
-                block(s.then)
-                block(s.other or [])
-            case ir.WhileS():
-                s.cond = expr(s.cond, False)
-                block(s.body)
-            case ir.LoopS():
-                block(s.body)
-            case ir.ForS():
-                s.iter = expr(s.iter, True)
-                block(s.body)
-            case ir.MatchS():
-                s.subject = expr(s.subject, False)
-                for arm in s.arms:
-                    arm.guard = _opt(arm.guard, False)
-                    block(arm.body)
+        out.append(s)
+        _statement(s, out)
+    stmts[:] = out
+
+
+def _statement(s: ir.RStmt, out: list[ir.RStmt]) -> None:
+    match s:
+        case ir.Let():
+            s.init = _opt(s.init, True)
+        case ir.Assign():
+            s.lhs, s.rhs = expr(s.lhs, False), expr(s.rhs, True)
+            mark_mut(s.lhs)
+            if _has_borrow(s.lhs) and _has_borrow(s.rhs):
+                # `m.borrow_mut().n = f(m.borrow().n)` would hold both borrows at once
+                out.insert(len(out) - 1, ir.Let(ir.PVar("rhs"), None, s.rhs))
+                s.rhs = ir.Var(name="rhs", ty=s.rhs.ty)
+        case ir.ExprS():
+            s.expr = expr(s.expr, False)
+        case ir.Break():
+            s.value = _opt(s.value, True)
+        case ir.Return():
+            keep = isinstance(s.value, ir.Var) and not is_ref(
+                s.value.ty
+            )  # the function ends: a move is fine
+            handle_local = isinstance(s.value, ir.Borrow) and isinstance(s.value.operand, ir.Var)
+            s.value = _opt(s.value, not keep)
+            if handle_local and isinstance(s.value, ir.CloneX):
+                s.value = s.value.operand  # the local dies with the function: move the handle
+        case ir.IfS():
+            s.cond = expr(s.cond, False)
+            block(s.then)
+            block(s.other or [])
+        case ir.WhileS():
+            s.cond = expr(s.cond, False)
+            block(s.body)
+        case ir.LoopS():
+            block(s.body)
+        case ir.ForS():
+            s.iter = expr(s.iter, True)
+            block(s.body)
+        case ir.MatchS():
+            s.subject = expr(s.subject, False)
+            for arm in s.arms:
+                arm.guard = _opt(arm.guard, False)
+                block(arm.body)
 
 
 def apply(fn: ir.Function) -> None:

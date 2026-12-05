@@ -3,13 +3,30 @@
 
 use python2rust_rt as rt;
 
-pub fn apply_all(xs: Vec<i64>) -> Vec<i64> {
+pub fn apply_all(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
     let double = move |x| x * 2;
-    xs.iter().cloned().map(|x| double(x)).collect::<Vec<_>>()
+    rt::Shared::new(
+        xs.borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|x| double(x))
+            .collect::<Vec<_>>(),
+    )
 }
 
-pub fn ranked(words: Vec<String>) -> Vec<String> {
-    rt::sorted_by_key(words.iter().cloned(), |w| w.chars().count() as i64, false)
+pub fn ranked(words: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::sorted_by_key(
+        words
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter(),
+        |w| w.chars().count() as i64,
+        false,
+    ))
 }
 
 pub fn adder() -> i64 {

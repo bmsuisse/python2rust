@@ -15,8 +15,8 @@ pub fn nothing() -> Option<i64> {
     None
 }
 
-pub fn first(xs: Vec<i64>) -> i64 {
-    xs[0]
+pub fn first(xs: rt::Shared<Vec<i64>>) -> i64 {
+    xs.borrow()[0]
 }
 
 #[cfg(test)]
@@ -66,11 +66,11 @@ mod tests {
     #[test]
     fn test_calc_test_raises() -> Result<(), rt::PyError> {
         rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try1: {
-            first(Vec::new());
+            first(rt::Shared::new(Vec::new()));
             Ok(())
         });
         rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try2: {
-            first(Vec::new());
+            first(rt::Shared::new(Vec::new()));
             Ok(())
         });
         Ok(())

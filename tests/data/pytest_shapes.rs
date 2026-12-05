@@ -12,12 +12,12 @@ pub fn half(x: f64) -> f64 {
     x / 2.0
 }
 
-pub fn first(xs: Vec<i64>) -> i64 {
-    xs[0]
+pub fn first(xs: rt::Shared<Vec<i64>>) -> i64 {
+    xs.borrow()[0]
 }
 
-pub fn maybe(d: IndexMap<String, i64>, k: String) -> Option<i64> {
-    d.get(&k).cloned()
+pub fn maybe(d: rt::Shared<IndexMap<String, i64>>, k: String) -> Option<i64> {
+    d.borrow().get(&k).cloned()
 }
 
 pub fn label(n: i64) -> String {
@@ -86,11 +86,18 @@ mod tests {
     #[test]
     fn test_none_and_in() -> Result<(), rt::PyError> {
         assert!(
-            maybe(IndexMap::from([("a".to_string(), 1)]), "z".to_string()).is_none(),
+            maybe(
+                rt::Shared::new(IndexMap::from([("a".to_string(), 1)])),
+                "z".to_string()
+            )
+            .is_none(),
             "assert maybe({{'a': 1}}, 'z') is None (pytest_shapes.py:56)"
         );
         assert_eq!(
-            maybe(IndexMap::from([("a".to_string(), 1)]), "a".to_string()),
+            maybe(
+                rt::Shared::new(IndexMap::from([("a".to_string(), 1)])),
+                "a".to_string()
+            ),
             Some(1),
             "assert maybe({{'a': 1}}, 'a') == 1 (pytest_shapes.py:57)"
         );
@@ -104,7 +111,7 @@ mod tests {
             "assert label(2) == 'item-2' (pytest_shapes.py:59)"
         );
         assert!(
-            !maybe(IndexMap::new(), "k".to_string()).is_some_and(|v| v != 0),
+            !maybe(rt::Shared::new(IndexMap::new()), "k".to_string()).is_some_and(|v| v != 0),
             "assert not maybe({{}}, 'k') (pytest_shapes.py:60)"
         );
         Ok(())
@@ -113,7 +120,7 @@ mod tests {
     #[test]
     fn test_raises() -> Result<(), rt::PyError> {
         rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try1: {
-            first(Vec::new());
+            first(rt::Shared::new(Vec::new()));
             Ok(())
         });
         rt::assert_raises(&rt::kinds::ZERO_DIVISION_ERROR, || 'try2: {
@@ -199,14 +206,14 @@ mod tests {
 
     #[test]
     fn test_fixture() -> Result<(), rt::PyError> {
-        let numbers: Vec<i64> = vec![1, 2, 3];
+        let numbers: rt::Shared<Vec<i64>> = rt::Shared::new(vec![1, 2, 3]);
         assert_eq!(
             first(numbers.clone()),
             1,
             "assert first(numbers) == 1 (pytest_shapes.py:82)"
         );
         assert_eq!(
-            numbers.len() as i64,
+            numbers.borrow().len() as i64,
             3,
             "assert len(numbers) == 3 (pytest_shapes.py:83)"
         );

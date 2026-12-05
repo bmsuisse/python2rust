@@ -417,6 +417,18 @@ impl PyError {
         PyError { kind, message, cause: None }
     }
 
+    /// `repr(e)`: the class name and the repr of its argument, like `KeyError('k')`.
+    pub fn repr(&self) -> String {
+        let arg = if self.kind.is_a(&kinds::KEY_ERROR) {
+            self.message.clone() // already the repr of the key
+        } else if self.message.is_empty() {
+            String::new()
+        } else {
+            repr_str(&self.message)
+        };
+        format!("{}({arg})", self.kind.name)
+    }
+
     /// An exception raised without arguments: `str(e)` is empty.
     pub fn bare(kind: &'static ExcKind) -> Self {
         PyError { kind, message: String::new(), cause: None }
@@ -1150,6 +1162,32 @@ pub fn module_value<T>(cell: &'static std::sync::OnceLock<T>, name: &str, init: 
     cell.get().unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
 }
 
+/// `module_value` for a value that is not `Sync` (a `Shared` handle): a thread-local cell; the
+/// result is a clone of the handle.
+pub fn module_value_tl<T: Clone + 'static>(
+    cell: &'static std::thread::LocalKey<std::cell::OnceCell<T>>,
+    name: &str,
+    init: fn(),
+) -> T {
+    if let Some(v) = cell.with(|c| c.get().cloned()) {
+        return v;
+    }
+    if IN_MODULE_INIT.with(|c| c.get()) {
+        panic!("NameError: name '{name}' is not defined");
+    }
+    init();
+    cell.with(|c| c.get().cloned()).unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
+}
+
+pub fn module_set_tl<T: 'static>(
+    cell: &'static std::thread::LocalKey<std::cell::OnceCell<T>>,
+    value: T,
+) {
+    cell.with(|c| {
+        let _ = c.set(value);
+    });
+}
+
 /// Assign a module value (once: the init runs once).
 pub fn module_set<T>(cell: &std::sync::OnceLock<T>, value: T) {
     let _ = cell.set(value);
@@ -1771,6 +1809,8 @@ mod tests {
         assert_eq!(key_error(&("a".to_string(), 1_i64)).message, "('a', 1)");
         assert_eq!(PyError::new(&KEY_ERROR, "k").message, "'k'");
         assert_eq!(PyError::new(&VALUE_ERROR, "k").message, "k");
+        assert_eq!(PyError::new(&VALUE_ERROR, "bad value").repr(), "ValueError('bad value')");
+        assert_eq!((PyError::new(&KEY_ERROR, "k").repr(), PyError::bare(&KEY_ERROR).repr()), ("KeyError('k')".to_string(), "KeyError()".to_string()));
         assert_eq!((PyError::new(&KEY_ERROR, "").message, PyError::bare(&KEY_ERROR).message), ("''".into(), String::new()));
         assert!(try_floordiv(1, 0).unwrap_err().is_a(&ARITHMETIC_ERROR));
         assert_eq!((try_floordiv(-7, 2).unwrap(), try_floormod(-7, 2).unwrap()), (-4, 1));

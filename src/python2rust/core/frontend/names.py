@@ -73,8 +73,8 @@ NOT_RAW = frozenset({"self", "Self", "super", "crate"})  # the only keywords tha
 
 def mangle(name: str) -> str:
     """Make `name` a legal Rust identifier: keywords become raw identifiers (`r#type`)."""
-    if not name:
-        return "_"
+    if not name or name == "_":  # `_` alone is not an identifier in Rust
+        return "underscore_"
     if name[0].isdigit():
         name = "_" + name
     if name in NOT_RAW:

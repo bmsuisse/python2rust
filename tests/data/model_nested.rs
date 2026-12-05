@@ -29,29 +29,29 @@ impl From<rt::pydantic::Object<__AddressWire>> for Address {
 #[serde(from = "rt::pydantic::Object<__PersonWire>")]
 pub struct Person {
     pub name: String,
-    pub home: Address,
-    #[serde(default)]
-    pub others: Vec<Address>,
-    #[serde(default)]
-    pub by_label: IndexMap<String, Address>,
+    pub home: rt::Shared<Address>,
+    #[serde(default = "default_person_others")]
+    pub others: rt::Shared<Vec<rt::Shared<Address>>>,
+    #[serde(default = "default_person_by_label")]
+    pub by_label: rt::Shared<IndexMap<String, rt::Shared<Address>>>,
     #[serde(default = "default_person_pair")]
     pub pair: (i64, String),
-    pub scores: IndexMap<String, f64>,
-    pub seen: IndexSet<i64>,
+    pub scores: rt::Shared<IndexMap<String, f64>>,
+    pub seen: rt::Shared<IndexSet<i64>>,
 }
 
 #[derive(Deserialize)]
 struct __PersonWire {
     pub name: String,
-    pub home: Address,
-    #[serde(default)]
-    pub others: Vec<Address>,
-    #[serde(default)]
-    pub by_label: IndexMap<String, Address>,
+    pub home: rt::Shared<Address>,
+    #[serde(default = "default_person_others")]
+    pub others: rt::Shared<Vec<rt::Shared<Address>>>,
+    #[serde(default = "default_person_by_label")]
+    pub by_label: rt::Shared<IndexMap<String, rt::Shared<Address>>>,
     #[serde(default = "default_person_pair")]
     pub pair: (i64, String),
-    pub scores: IndexMap<String, f64>,
-    pub seen: IndexSet<i64>,
+    pub scores: rt::Shared<IndexMap<String, f64>>,
+    pub seen: rt::Shared<IndexSet<i64>>,
 }
 
 impl From<rt::pydantic::Object<__PersonWire>> for Person {
@@ -75,6 +75,14 @@ impl From<rt::pydantic::Object<__PersonWire>> for Person {
             seen,
         }
     }
+}
+
+pub fn default_person_others() -> rt::Shared<Vec<rt::Shared<Address>>> {
+    rt::Shared::new(Vec::new())
+}
+
+pub fn default_person_by_label() -> rt::Shared<IndexMap<String, rt::Shared<Address>>> {
+    rt::Shared::new(IndexMap::new())
 }
 
 pub fn default_person_pair() -> (i64, String) {

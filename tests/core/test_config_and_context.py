@@ -89,14 +89,17 @@ def test_builtin_errors_are_results_only_where_a_caller_catches_them() -> None:
     plain = translate_source(
         GET + "\n\ndef use(d: dict[str, int]) -> int:\n    return get(d, 'a')\n", "m.py"
     )
-    assert "pub fn get(d: IndexMap<String, i64>, k: String) -> i64" in plain.rust  # nobody catches
+    assert (
+        "pub fn get(d: rt::Shared<IndexMap<String, i64>>, k: String) -> i64" in plain.rust
+    )  # nobody catches
     caught = GET + (
         "\n\ndef use(d: dict[str, int]) -> int:\n    try:\n        return get(d, 'a')\n"
         "    except KeyError:\n        return 0\n"
     )
     result = translate_source(caught, "m.py")
     assert (
-        "pub fn get(d: IndexMap<String, i64>, k: String) -> Result<i64, rt::PyError>" in result.rust
+        "pub fn get(d: rt::Shared<IndexMap<String, i64>>, k: String) -> Result<i64, rt::PyError>"
+        in result.rust
     )
     always = translate_source(GET, "m.py", Config(builtin_errors="always"))
     assert "-> Result<i64, rt::PyError>" in always.rust

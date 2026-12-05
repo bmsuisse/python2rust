@@ -224,7 +224,7 @@ def test_todo_ids_are_in_the_marker_and_item_todos_are_real_stubs() -> None:
 
 
 def test_long_todo_messages_survive_rustfmt_wrapping() -> None:
-    src = "def f(xs: list[int]) -> int:\n    ys = xs\n    ys.append(1)\n    return len(xs)\n"
+    src = "def f(xs: list[int]) -> int:\n    return some_unknown_function_with_a_rather_long_name(xs)\n"
     cfg = Config()
     r = translate_source(src, "a_rather_long_module_name_for_wrapping_the_marker_line.py", cfg)
     lines = r.rust.splitlines()

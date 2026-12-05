@@ -19,8 +19,8 @@ pub struct Ticket {
     pub priority: i64,
     #[serde(default, deserialize_with = "check_ticket_done")]
     pub done: bool,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    #[serde(default = "default_ticket_tags")]
+    pub tags: rt::Shared<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -34,8 +34,8 @@ struct __TicketWire {
     pub priority: i64,
     #[serde(default, deserialize_with = "check_ticket_done")]
     pub done: bool,
-    #[serde(default)]
-    pub tags: Vec<String>,
+    #[serde(default = "default_ticket_tags")]
+    pub tags: rt::Shared<Vec<String>>,
 }
 
 impl From<rt::pydantic::Object<__TicketWire>> for Ticket {
@@ -78,4 +78,8 @@ pub fn check_ticket_priority<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i
 
 pub fn check_ticket_done<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     rt::pydantic::field(d, &[])
+}
+
+pub fn default_ticket_tags() -> rt::Shared<Vec<String>> {
+    rt::Shared::new(Vec::new())
 }

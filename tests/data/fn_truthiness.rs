@@ -2,13 +2,14 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 
 pub fn check(
     s: String,
     n: i64,
     x: f64,
-    xs: &mut Vec<i64>,
-    d: IndexMap<String, i64>,
+    mut xs: rt::Shared<Vec<i64>>,
+    d: rt::Shared<IndexMap<String, i64>>,
     ok: bool,
 ) -> bool {
     if !s.is_empty() {
@@ -17,11 +18,13 @@ pub fn check(
     if !(n != 0) {
         return false;
     }
-    if x != 0.0 || !xs.is_empty() || !d.is_empty() {
+    if x != 0.0 || !xs.borrow().is_empty() || !d.borrow().is_empty() {
         return !ok;
     }
-    while !xs.is_empty() {
-        xs.pop().expect("IndexError: pop from empty list");
+    while !xs.borrow().is_empty() {
+        xs.borrow_mut()
+            .pop()
+            .expect("IndexError: pop from empty list");
     }
-    !s.is_empty() || !xs.is_empty()
+    !s.is_empty() || !xs.borrow().is_empty()
 }

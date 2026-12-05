@@ -4,29 +4,30 @@
 use indexmap::IndexMap;
 use python2rust_rt as rt;
 
-pub fn fill(out: &mut Vec<i64>, n: i64) {
+pub fn fill(mut out: rt::Shared<Vec<i64>>, n: i64) {
     for i in 0..n {
-        out.push(i);
+        out.borrow_mut().push(i);
     }
 }
 
-pub fn r#use() -> Vec<i64> {
-    let mut xs: Vec<i64> = Vec::new();
-    fill(&mut xs, 3);
-    fill(&mut xs, 2);
+pub fn r#use() -> rt::Shared<Vec<i64>> {
+    let xs: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    fill(xs.clone(), 3);
+    fill(xs.clone(), 2);
     xs
 }
 
-pub fn bump(d: &mut IndexMap<String, i64>) {
-    d.insert(
-        "n".to_string(),
-        rt::add(d.get("n").cloned().unwrap_or(0), 1),
-    );
+pub fn bump(mut d: rt::Shared<IndexMap<String, i64>>) {
+    {
+        let arg_0 = "n".to_string();
+        let arg_1 = rt::add(d.borrow().get("n").cloned().unwrap_or(0), 1);
+        d.borrow_mut().insert(arg_0, arg_1)
+    };
 }
 
-pub fn forward(xs: &mut Vec<i64>) -> i64 {
-    fill(&mut *xs, 1);
-    xs.len() as i64
+pub fn forward(xs: rt::Shared<Vec<i64>>) -> i64 {
+    fill(xs.clone(), 1);
+    xs.borrow().len() as i64
 }
 
 pub fn reassign(mut s: String, mut n: i64) -> String {

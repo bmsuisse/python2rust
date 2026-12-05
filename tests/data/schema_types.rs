@@ -22,11 +22,13 @@ pub struct Record {
     #[schema(value_type = Object)]
     pub anything: serde_json::Value,
     #[schema(value_type = IndexMap<String, Object>)]
-    pub extra: IndexMap<String, serde_json::Value>,
+    pub extra: rt::Shared<IndexMap<String, serde_json::Value>>,
     #[schema(value_type = Vec<IndexMap<String, Object>>)]
-    pub rows: Vec<IndexMap<String, serde_json::Value>>,
-    pub lookup: IndexMap<String, i64>,
-    pub names: IndexSet<String>,
+    pub rows: rt::Shared<Vec<rt::Shared<IndexMap<String, serde_json::Value>>>>,
+    #[schema(value_type = IndexMap<String, i64>)]
+    pub lookup: rt::Shared<IndexMap<String, i64>>,
+    #[schema(value_type = IndexSet<String>)]
+    pub names: rt::Shared<IndexSet<String>>,
 }
 
 #[derive(Deserialize)]
@@ -40,10 +42,10 @@ struct __RecordWire {
     #[serde(default)]
     pub maybe_blob: Option<Vec<u8>>,
     pub anything: serde_json::Value,
-    pub extra: IndexMap<String, serde_json::Value>,
-    pub rows: Vec<IndexMap<String, serde_json::Value>>,
-    pub lookup: IndexMap<String, i64>,
-    pub names: IndexSet<String>,
+    pub extra: rt::Shared<IndexMap<String, serde_json::Value>>,
+    pub rows: rt::Shared<Vec<rt::Shared<IndexMap<String, serde_json::Value>>>>,
+    pub lookup: rt::Shared<IndexMap<String, i64>>,
+    pub names: rt::Shared<IndexSet<String>>,
 }
 
 impl From<rt::pydantic::Object<__RecordWire>> for Record {

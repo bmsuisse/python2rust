@@ -17,6 +17,8 @@ class RType:
             return f"&{self.args[0].rust()}"
         if self.name == "&mut":
             return f"&mut {self.args[0].rust()}"
+        if self.name == "Shared":
+            return f"rt::Shared<{self.args[0].rust()}>"
         if self.name == "[]":
             return f"[{self.args[0].rust()}]"
         if self.name == "tuple":
@@ -52,8 +54,12 @@ def option(inner: RType) -> RType:
     return inner if inner.name == "Option" else T("Option", inner)
 
 
+SHARED = "Shared"
+
+
 def peel(ty: RType) -> RType:
-    while ty.name in ("&", "&mut"):
+    """The value type: references and Shared handles are looked through."""
+    while ty.name in ("&", "&mut", SHARED):
         ty = ty.args[0]
     return ty
 
@@ -78,8 +84,15 @@ def elem_type(ty: RType) -> RType:
     return arg(ty) if ty.name in ("Vec", SET, "Iter", MAP) else UNKNOWN
 
 
+def _unshare(ty: RType) -> RType:
+    while ty.name == SHARED:
+        ty = ty.args[0]
+    return ty
+
+
 def compatible(a: RType, b: RType) -> bool:
     """Can a variable of type `a` be assigned a value of type `b` (after None/int->float coercion)?"""
+    a, b = _unshare(a), _unshare(b)
     if a.unknown or b.unknown or a == b:
         return True
     if {a.name, b.name} <= {"i64", "f64"}:
@@ -93,6 +106,7 @@ def compatible(a: RType, b: RType) -> bool:
 
 def unify(a: RType, b: RType) -> RType:
     """Common type of two branches (None and T unify to Option<T>)."""
+    a, b = _unshare(a), _unshare(b)
     if a.unknown:
         return b
     if b.unknown or a == b:

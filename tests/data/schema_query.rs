@@ -47,12 +47,13 @@ pub fn check_list_query_top<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i6
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(from = "rt::pydantic::Object<__ListBodyWire>")]
 pub struct ListBody {
-    pub items: Vec<String>,
+    #[schema(value_type = Vec<String>)]
+    pub items: rt::Shared<Vec<String>>,
 }
 
 #[derive(Deserialize)]
 struct __ListBodyWire {
-    pub items: Vec<String>,
+    pub items: rt::Shared<Vec<String>>,
 }
 
 impl From<rt::pydantic::Object<__ListBodyWire>> for ListBody {
