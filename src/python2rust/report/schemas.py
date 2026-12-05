@@ -98,7 +98,7 @@ _DEFS: dict[str, Any] = {
     "file_result": _obj(
         {
             "file": {"type": "string"},
-            "status": {"enum": ["clean", "todo", "error", "internal_error"]},
+            "status": {"enum": ["clean", "not_clean", "todo", "error", "internal_error"]},
             "rust_path": _STR_OR_NULL,
             "rust": {**_STR_OR_NULL, "description": "Inline Rust, present unless -o wrote it."},
             "stats": {"$ref": "#/$defs/stats"},
@@ -167,6 +167,7 @@ _DEFS: dict[str, Any] = {
             "files": _INT,
             "files_clean": _INT,
             "files_with_todos": _INT,
+            "files_not_clean": _INT,
             "files_failed": _INT,
             "functions_total": _INT,
             "functions_no_todo": _INT,
@@ -177,7 +178,7 @@ _DEFS: dict[str, Any] = {
             "needs_review_count": _INT,
             "error_count": _INT,
             "warning_count": _INT,
-            "drift_count": {**_INT, "description": "Entries in the drift ledger (PY2RS041..049)."},
+            "drift_count": {**_INT, "description": "Entries in the drift ledger."},
             "not_clean_count": {
                 **_INT,
                 "description": "Items the core counts not clean (see file_result.not_clean).",

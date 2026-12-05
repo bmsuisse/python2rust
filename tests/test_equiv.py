@@ -882,3 +882,29 @@ def test_the_judge_cache_lives_outside_the_project_and_an_edit_cannot_pass_a_fai
     again = FakeBackend(lambda kind: "different")
     _, _, fns = suite.run(backend=again, judge_cache=project_cache)
     assert fns["index_of"]["equiv"] == "failed" and again.calls  # asked again, not served
+
+
+def test_shared_parameters_compare_post_call_state(tmp_path, target_dir):
+    source = """\
+def add_item(values: list[int]) -> None:
+    values.append(1)
+
+def ignored_item(values: list[int]) -> None:
+    values.append(1)
+"""
+    rust = """\
+use python2rust_rt as rt;
+
+pub fn add_item(values: rt::Shared<Vec<i64>>) {
+    values.borrow_mut().push(1);
+}
+
+pub fn ignored_item(_values: rt::Shared<Vec<i64>>) {}
+"""
+    _, _, functions = Suite(tmp_path, source, rust, target_dir).run(inputs=5, use_hypothesis=False)
+    assert functions["add_item"]["equiv"] == "passed"
+    bad = functions["ignored_item"]
+    assert bad["equiv"] == "failed"
+    counter = bad["equiv_counterexample"]
+    assert counter["python"]["args_after"] != counter["rust"]["args_after"]
+    assert counter["diff"][0]["path"].startswith("/args_after/0")

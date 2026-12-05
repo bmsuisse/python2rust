@@ -14,7 +14,7 @@ from typing import Any
 
 from python2rust import __version__
 from python2rust._core import get_core
-from python2rust.agent.patches import PatchStore, apply_overlay, gate_allowlist
+from python2rust.agent.patches import PatchStore, apply_overlay, gate_allowlist, unhealed_not_clean
 from python2rust.agent.review import apply_floor
 from python2rust.cli.inputs import Source
 from python2rust.errors import (
@@ -220,7 +220,14 @@ def _fill_entry(
     open_todos = sum(t["state"] == "open" for t in todos)
     entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats, "todo_count": open_todos}
     has_error = any(d["severity"] == "error" for d in diags)
-    entry["status"] = "error" if has_error else ("todo" if open_todos else "clean")
+    if has_error:
+        entry["status"] = "error"
+    elif open_todos:
+        entry["status"] = "todo"
+    elif unhealed_not_clean(entry, src.text or ""):
+        entry["status"] = "not_clean"
+    else:
+        entry["status"] = "clean"
     return entry
 
 
@@ -231,7 +238,7 @@ def translate_one(
     store: PatchStore | None = None,
     skip: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Translate one source on its own (status: clean | todo | error | internal_error).
+    """Translate one source on its own (status: clean | not_clean | todo | error | internal_error).
 
     With a patch `store` holding accepted patches, they are spliced into the generated Rust.
     The entry also carries `source_map` (list or None); public documents drop it.
@@ -413,6 +420,7 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "files": len(entries),
         "files_clean": status["clean"],
         "files_with_todos": status["todo"],
+        "files_not_clean": status["not_clean"],
         "files_failed": status["error"] + status["internal_error"],
         # "no TODO" is not "translated and compiling": see functions_check_clean in verify/coverage
         "functions_total": stats["functions_total"],
@@ -584,7 +592,8 @@ def coverage_markdown(doc: dict[str, Any]) -> str:
         "| metric | value |",
         "|---|---:|",
         f"| files | {t['files']} |",
-        f"| files with no TODO and no error | {t['files_clean']} |",
+        f"| files with no remaining translation findings | {t['files_clean']} |",
+        f"| files with unchecked behavior and no open TODOs | {t['files_not_clean']} |",
         f"| files with open TODOs | {t['files_with_todos']} |",
         f"| files failed | {t['files_failed']} |",
         f"| **functions check-clean** (Rust output, no todo!(), passes `cargo check`) | {_pct_text(t['functions_check_clean'], t['functions_total'])} |",

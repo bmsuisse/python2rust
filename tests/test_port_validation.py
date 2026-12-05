@@ -68,7 +68,7 @@ def outcomes(fixer: Scripted, name: str) -> list[tuple[str, str]]:
 def test_an_unbalanced_brace_is_rejected_and_the_valid_candidate_is_committed(
     tmp_path, schema_check
 ):
-    fixer = Scripted({"get": ["if true {\n    String::new()"], "pick": ["xs[0]"]})
+    fixer = Scripted({"get": ["if true {\n    String::new()"], "pick": ["xs.borrow()[0]"]})
     doc, code, crate = run_port(tmp_path, fixer)
     schema_check("port", doc)
     first = doc["rounds"][0]
@@ -87,7 +87,7 @@ def test_an_unbalanced_brace_is_rejected_and_the_valid_candidate_is_committed(
 @needs_cargo
 def test_a_body_that_does_not_parse_is_rejected_with_the_parser_message(tmp_path):
     # the braces balance, so only the parse of the spliced function can tell
-    fixer = Scripted({"get": ["let n = ;\nString::new()"], "pick": ["xs[0]"]})
+    fixer = Scripted({"get": ["let n = ;\nString::new()"], "pick": ["xs.borrow()[0]"]})
     doc, _, crate = run_port(tmp_path, fixer)
     assert doc["rounds"][0]["invalid"] == 1 and doc["rounds"][0]["fixed"] == {"agent": 1}
     outcome, detail = outcomes(fixer, "get")[0]
@@ -101,7 +101,7 @@ def test_a_body_that_does_not_parse_is_rejected_with_the_parser_message(tmp_path
 def test_a_candidate_that_aborts_the_crate_cannot_free_ride_the_others(tmp_path):
     # parses and balances, but names a macro that does not exist: rustc reports an error without a
     # code. Whatever it hides in the other functions must not be mistaken for a clean check.
-    fixer = Scripted({"get": ["nosuchmacro!();\nString::new()"], "pick": ["xs[0]"]})
+    fixer = Scripted({"get": ["nosuchmacro!();\nString::new()"], "pick": ["xs.borrow()[0]"]})
     doc, _, crate = run_port(tmp_path, fixer)
     first = doc["rounds"][0]
     assert first["invalid"] == 1 and first["fixed"] == {"agent": 1}
@@ -114,7 +114,7 @@ def test_a_candidate_that_aborts_the_crate_cannot_free_ride_the_others(tmp_path)
 
 @needs_cargo
 def test_a_fix_that_compiles_is_committed_and_the_crate_checks(tmp_path):
-    fixer = Scripted({"get": ["name.to_string()"], "pick": ["xs.first().copied().unwrap_or(0)"]})
+    fixer = Scripted({"get": ["name.to_string()"], "pick": ["xs.borrow()[0]"]})
     doc, code, crate = run_port(tmp_path, fixer)
     assert code == 0 and doc["status"] == "converged"
     assert doc["rounds"][0]["invalid"] == 0 and doc["rounds"][0]["fixed"] == {"agent": 2}
@@ -125,7 +125,7 @@ def test_a_fix_that_compiles_is_committed_and_the_crate_checks(tmp_path):
 @needs_cargo
 def test_a_candidate_with_compile_errors_is_not_committed_even_if_it_has_fewer_problems(tmp_path):
     # get has one todo!(); the candidate removes it but leaves a type error: not fixed
-    fixer = Scripted({"get": ['let n: i64 = "x";\nString::new()'], "pick": ["xs[0]"]})
+    fixer = Scripted({"get": ['let n: i64 = "x";\nString::new()'], "pick": ["xs.borrow()[0]"]})
     doc, _, crate = run_port(tmp_path, fixer)
     assert doc["rounds"][0]["fixed"] == {"agent": 1}
     assert fixer.histories["get"][0].outcome in ("not-better", "still-failing")

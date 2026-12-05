@@ -392,10 +392,11 @@ class Ctx:
 
 
 def _brief(reply: dict[str, Any]) -> Any:
+    post = {"args_after": to_wire(reply["args_after"])} if "args_after" in reply else {}
     if "ok" in reply:
-        return {"ok": to_wire(reply["ok"])}
+        return {"ok": to_wire(reply["ok"]), **post}
     if "err" in reply:
-        return {"err": reply["err"], **({"msg": reply["msg"]} if "msg" in reply else {})}
+        return {"err": reply["err"], **({"msg": reply["msg"]} if "msg" in reply else {}), **post}
     return {k: v for k, v in reply.items()}
 
 
@@ -428,10 +429,20 @@ def run_function(plan: FnPlan, doc: list[tuple[str, list[list[Any]]]], ctx: Ctx)
     compared = 0
     skipped: Counter[str] = Counter()
 
+    observe = [i for i, (_, t) in enumerate(plan.rsig.params) if t.has_shared]
+    observations = [(i, plan.params[i]) for i in observe]
+
     def evaluate(args: list[Any]) -> tuple[dict, dict, Any]:
         wire = to_wire(args)
-        py, rs = ctx.py.call(plan.name, wire), ctx.rs.call(plan.key, wire)
-        return py, rs, compare_case(args, py, rs, plan.ret, plan.name, prof, strict=strict)
+        py = (
+            ctx.py.call(plan.name, wire, observe=observe)
+            if observe
+            else ctx.py.call(plan.name, wire)
+        )
+        rs = ctx.rs.call(plan.key, wire)
+        result = compare_case(args, py, rs, plan.ret, plan.name, prof, strict=strict,
+                              observations=observations)  # fmt: skip
+        return py, rs, result
 
     def is_failure(res: Any) -> bool:
         return res.kind == "hard" or drift_fails(res, prof)

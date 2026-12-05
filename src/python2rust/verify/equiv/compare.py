@@ -18,6 +18,7 @@ import math
 import re
 import tomllib
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -372,6 +373,7 @@ def compare_case(
     profile: Profile,
     *,
     strict: bool = False,
+    observations: Sequence[tuple[int, Ty]] = (),
 ) -> CaseResult:
     """Classify one input: same, skip (cannot compare), hard / soft difference, or drift."""
     ps, rst = _status(py), _status(rs)
@@ -405,6 +407,20 @@ def compare_case(
         soft = all(d["soft"] for d in diffs) and not strict
         return CaseResult("soft" if soft else "hard", diffs)
 
+    if observations:
+        pafter, rafter = py.get("args_after", []), rs.get("args_after", [])
+        if len(pafter) != len(observations) or len(rafter) != len(observations):
+            return CaseResult("hard", [_d("/args_after", "missing-observation", pafter, rafter)])
+        diffs = []
+        for (index, ty), pvalue, rvalue in zip(observations, pafter, rafter, strict=True):
+            pointer = f"/args_after/{index}"
+            if strict:
+                if _ser(pvalue) != _ser(rvalue):
+                    diffs.append(_d(pointer, "bytes", pvalue, rvalue))
+            else:
+                diffs.extend(diff_values(pvalue, rvalue, ty, pointer, fn, profile))
+        if diffs:
+            return CaseResult("hard", diffs, "mutable argument state differs")
     if ps == "err" or rst == "err":
         if ps != rst:
             return settle([_d("", "result-vs-exception", _brief(py), _brief(rs))])

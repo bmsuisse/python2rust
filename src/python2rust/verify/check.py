@@ -650,6 +650,7 @@ class CargoRun:
     available: bool = False
     returncode: int | None = None
     messages: list[dict[str, Any]] = field(default_factory=list)  # compiler-message records
+    executables: list[str] = field(default_factory=list)
     text: str = ""  # non-JSON stdout (test output)
     stderr: str = ""
     names: list[str] = field(default_factory=list)
@@ -875,8 +876,13 @@ def _exec(cmd: list[str], sub: str, timeout: float, run: CargoRun, cwd: str | No
         except ValueError:
             text.append(raw)
             continue
-        if isinstance(msg, dict) and msg.get("reason") == "compiler-message":
-            run.messages.append(msg)
+        if isinstance(msg, dict):
+            if msg.get("reason") == "compiler-message":
+                run.messages.append(msg)
+            elif msg.get("reason") == "compiler-artifact" and isinstance(
+                msg.get("executable"), str
+            ):
+                run.executables.append(msg["executable"])
     run.text = "\n".join(text)
 
 

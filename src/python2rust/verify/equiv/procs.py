@@ -222,8 +222,8 @@ class PythonRunner:
             self.start()
         return reply
 
-    def call(self, fn: str, args: list[Any]) -> dict[str, Any]:
-        return self._send({"op": "call", "fn": fn, "args": args})
+    def call(self, fn: str, args: list[Any], *, observe: list[int] | None = None) -> dict[str, Any]:
+        return self._send({"op": "call", "fn": fn, "args": args, "observe": observe or []})
 
     def model(self, name: str, payload: Any) -> dict[str, Any]:
         return self._send({"op": "model", "name": name, "payload": payload})

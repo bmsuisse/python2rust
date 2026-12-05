@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from python2rust.agent.patches import unhealed_not_clean
 from python2rust.cli import ops
 from python2rust.verify import ladder
 from python2rust.verify.check import CheckModule, map_line
@@ -159,30 +160,6 @@ def _function_notes(fl: dict[str, Any], rung: str) -> list[str]:
 
 def texts_of(sources: list[Any]) -> dict[str, str]:
     return {s.display: s.text or "" for s in sources}
-
-
-def unhealed_not_clean(entry: dict[str, Any], python: str) -> list[str]:
-    """The items the core counts not clean, minus those with a TODO of their own (reported as `todo`)
-    and those an accepted patch has since replaced.
-
-    The core cannot see patches: after a stored fix replaces a TODO, its item is still listed.
-    An item is healed when a patched TODO sits in it (found through the source map) or a
-    function-body patch was applied to the Python function of that name.
-    """
-    from python2rust.agent.patches import py_function_ids
-    from python2rust.verify.check import map_line
-
-    healed: set[str] = set()
-    smap = sorted(entry.get("source_map") or [], key=lambda e: e["rust_line"])
-    for t in entry["todos"]:
-        # a patched TODO healed its item; an open one is already reported as a `todo` finding
-        if smap and (hit := map_line(smap, t["rust_line"])):
-            healed.add(str(hit.get("item") or ""))
-    names = {**py_function_ids(python), **py_function_ids(python, entry.get("file"))}
-    for p in entry.get("patches", ()):
-        if p["status"] == "applied" and p["todo_id"] in names:
-            healed.add(names[p["todo_id"]]["name"].split(".")[-1])
-    return [i for i in entry.get("not_clean", ()) if i not in healed]
 
 
 def verify_unit(

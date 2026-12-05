@@ -398,6 +398,10 @@ class RTy:
         ""  # int/float: i64, f64, ...; map: HashMap | BTreeMap | IndexMap; result: error type
     )
 
+    @property
+    def has_shared(self) -> bool:
+        return "python2rust_rt::Shared<" in self.owned or any(t.has_shared for t in self.args)
+
 
 _INTS = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"}
 _TOKEN = re.compile(r"&|'\w+|\(|\)|\[|\]|<|>|,|::|\w+|\S")
@@ -484,6 +488,11 @@ class _RustTypeParser:
                 if self.peek() == ",":
                     self.next()
             self.expect(">")
+        if name == "Shared" and len(generics) == 1:
+            inner = generics[0]
+            return RTy(
+                inner.kind, inner.args, f"python2rust_rt::Shared<{inner.owned}>", name=inner.name
+            )
         if name == "Vec" and len(generics) == 1:
             return RTy("vec", tuple(generics), f"Vec<{generics[0].owned}>", name="Vec")
         if name in ("HashMap", "BTreeMap", "IndexMap") and len(generics) == 2:

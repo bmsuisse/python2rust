@@ -9,11 +9,9 @@ output of the code under test is ignored by the parent because only prefixed lin
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -249,6 +247,15 @@ tuple_impl!(0 A, 1 B, 2 C; 3);
 tuple_impl!(0 A, 1 B, 2 C, 3 D; 4);
 """
 
+SHARED_IMPLS = r"""
+impl<T: FromJ> FromJ for python2rust_rt::Shared<T> {
+    fn from_j(v: &Value) -> Result<Self, String> { T::from_j(v).map(Self::new) }
+}
+impl<T: ToJ> ToJ for python2rust_rt::Shared<T> {
+    fn to_j(&self) -> Value { self.borrow().to_j() }
+}
+"""
+
 INDEXMAP_IMPLS = r"""
 use indexmap::IndexMap; // the parameter text `IndexMap<String, V>` names it unqualified
 impl<V: FromJ> FromJ for indexmap::IndexMap<String, V> {
@@ -328,10 +335,12 @@ class HarnessPlan:
 
 
 def _fn_arm(f: PlanFn, debug_err: bool) -> str:
-    decls, call_args = [], []
+    decls, call_args, observed = [], [], []
     for i, p in enumerate(f.params):
         decls.append(f"let a{i}: {p.owned} = FromJ::from_j(&args[{i}])?;")
-        call_args.append(f"&a{i}" if p.ref else f"a{i}")
+        call_args.append(f"&a{i}" if p.ref else f"a{i}.clone()" if p.has_shared else f"a{i}")
+        if p.has_shared:
+            observed.append(f"ToJ::to_j(&a{i})")
     ret = f.ret
     if ret.kind == "result":
         err = (
@@ -347,13 +356,17 @@ def _fn_arm(f: PlanFn, debug_err: bool) -> str:
     else:
         out = 'json!({"ok": ToJ::to_j(&r)})'
     decl_text = "\n            ".join(decls)
+    mut = "mut " if observed else ""
+    post = f'reply["args_after"] = json!([{", ".join(observed)}]);' if observed else ""
     return f"""        "{f.key}" => (|| -> Result<Value, String> {{
             if args.len() != {len(f.params)} {{ return Err("arity".to_string()); }}
             {decl_text}
-            Ok(match catch_unwind(AssertUnwindSafe(|| {f.module}::{f.ident}({", ".join(call_args)}))) {{
+            let {mut}reply = match catch_unwind(AssertUnwindSafe(|| {f.module}::{f.ident}({", ".join(call_args)}))) {{
                 Ok(r) => {out},
                 Err(_) => json!({{"err": "panic"}}),
-            }})
+            }};
+            {post}
+            Ok(reply)
         }})().unwrap_or_else(|e| json!({{"skip": e}})),
 """
 
@@ -391,6 +404,7 @@ def harness_source(plan: HarnessPlan, *, debug_err: bool = True) -> str:
         f"use python2rust_check::{{{uses}}};\n"
         + PRELUDE
         + (INDEXMAP_IMPLS if plan.uses_indexmap() else "")
+        + (SHARED_IMPLS if any(t.has_shared for f in plan.fns for t in [*f.params, f.ret]) else "")
         + module_init
         + dispatch
         + MAIN
@@ -459,39 +473,21 @@ def build_harness(
             harness_source(plan, debug_err=debug_err), encoding="utf-8"
         )
         for attempt_offline in dict.fromkeys([offline, True]):
-            cmd = [
-                cargo,
-                "build",
-                "--message-format=json",
-                "--color=never",
-                "--target-dir",
-                str(tdir),
+            run = chk.run_in_crate(
+                crate, "build", offline=attempt_offline, timeout=timeout, target_dir=str(tdir)
+            )
+            if run.returncode == 0 and run.executables:
+                return Build(exe=run.executables[-1], notes=build.notes)
+            errors = [
+                msg["message"]["message"]
+                for msg in run.messages
+                if str(msg.get("message", {}).get("level", "")).startswith("error")
             ]
-            cmd += ["--manifest-path", str(crate / "Cargo.toml")]
-            cmd += ["--offline"] if attempt_offline else []
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                return Build(error=f"cargo build timed out after {timeout:g}s")
-            exe, errors = None, []
-            for raw in proc.stdout.splitlines():
-                try:
-                    msg = json.loads(raw)
-                except ValueError:
-                    continue
-                if msg.get("reason") == "compiler-artifact" and msg.get("executable"):
-                    exe = msg["executable"]
-                elif msg.get("reason") == "compiler-message":
-                    d = msg["message"]
-                    if str(d.get("level", "")).startswith("error"):
-                        errors.append(d["message"])
-            if proc.returncode == 0 and exe:
-                return Build(exe=exe, notes=build.notes)
             if errors:
                 build.error = "; ".join(errors[:3])
-                break  # a rustc error: retrying offline cannot help
-            tail = " ".join(proc.stderr.strip().splitlines()[-2:])
-            build.error = f"cargo build failed: {tail}"
+                break
+            tail = " ".join(run.stderr.strip().splitlines()[-2:])
+            build.error = run.reason or f"cargo build failed: {tail}"
         if not any(f.ret.kind == "result" for f in plan.fns):
             break
     return build

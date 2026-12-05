@@ -105,7 +105,7 @@ OpenAPI document against the Python one (stable `PY2RS-C###` codes, exit 0 ident
 `translate --json` (schema `translate`):
 ```json
 {"schema_version": 1, "command": "translate", "version": "0.1.0", "ok": false,
- "summary": {"files": 1, "files_clean": 0, "files_with_todos": 1, "files_failed": 0,
+ "summary": {"files": 1, "files_clean": 0, "files_with_todos": 1, "files_not_clean": 0, "files_failed": 0,
              "functions_total": 2, "functions_clean": 1, "models_total": 1, "models_clean": 1,
              "todo_count": 1, "needs_review_count": 0, "error_count": 0, "warning_count": 1,
              "drift_count": 1, "drift_by_code": {"PY2RS041": 1}},
@@ -121,7 +121,8 @@ OpenAPI document against the Python one (stable `PY2RS-C###` codes, exit 0 ident
 `drift` is the drift ledger: places where the Rust compiles but may behave differently from the
 Python (PY2RS041..PY2RS049: overflow, float formatting, strict deserialisation, panics instead of
 exceptions, ...). A clean, compiling file can still have drift notes: read them before trusting it.
-`status` is `clean | todo | error | internal_error`. Without `-o`, `rust` holds the source inline and
+`status` is `clean | not_clean | todo | error | internal_error`. A file with unresolved behavior
+findings and no open TODOs reports `not_clean` and exits 1. Without `-o`, `rust` holds the source inline and
 `rust_path` is null. Diagnostic codes are `PY2RS<NNN>`; `python2rust explain PY2RS019` says what a code
 means, why, the typical fix and a before/after example.
 

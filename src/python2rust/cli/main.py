@@ -690,7 +690,7 @@ def _summary_line(doc: dict[str, Any]) -> str:
     s = doc["summary"]
     return (
         f"{s['files']} file(s): {s['files_clean']} clean, {s['files_with_todos']} with open TODOs, "
-        f"{s['files_failed']} failed; {s['todo_count']} open TODO(s) ({s['todos_patched']} patched), "
+        f"{s['files_not_clean']} with unchecked behavior, {s['files_failed']} failed; {s['todo_count']} open TODO(s) ({s['todos_patched']} patched), "
         f"{s['error_count']} error(s), {s['warning_count']} warning(s), "
         f"{s['drift_count']} drift note(s)"
     )

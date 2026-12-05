@@ -32,7 +32,7 @@ req = json.load(sys.stdin)
 with open({log!r}, "a") as fh:
     fh.write(req["task"]["task_id"] + "\\n")
 fn = req["task"]["task_id"]
-body = {body!r} or ('format!("{{o}}{{name}}")' if "::get#" in fn else "xs[0]")
+body = {body!r} or ('format!("{{o}}{{name}}")' if "::get#" in fn else "xs.borrow()[0]")
 print(json.dumps({{"replacement": body, "tokens": 100}}))
 """
 

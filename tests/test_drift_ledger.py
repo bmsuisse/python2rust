@@ -47,3 +47,16 @@ def test_verify_json_carries_the_ledger_totals(cli, schema_check, tmp_path):
     schema_check("verify", r.json)
     assert r.json["summary"]["drift_count"] == 1
     assert r.json["files"][0]["translation_status"] == "clean"
+
+
+def test_recursion_is_not_classified_clean(cli, schema_check, tmp_path):
+    path = tmp_path / "recurse.py"
+    path.write_text("def count(n: int) -> int:\n    return count(n - 1) if n else 0\n")
+    run = cli("translate", str(path), "--json")
+    doc = run.json
+    schema_check("translate", doc)
+    assert run.code == 1
+    assert doc["files"][0]["status"] == "not_clean"
+    assert doc["files"][0]["not_clean"] == ["count"]
+    assert doc["summary"]["files_clean"] == 0
+    assert doc["summary"]["files_not_clean"] == 1

@@ -174,14 +174,22 @@ class Runner:
     def call(self, req: dict) -> dict:
         fn = getattr(self.module, req["fn"])
         sig = self.sig[req["fn"]]
+        args = []
         try:
             args = [dec(t, a) for t, a in zip(sig["params"], req["args"], strict=True)]
             result = fn(*args)
         except BaseException as exc:
             mro = [c.__name__ for c in type(exc).__mro__ if c not in (object, BaseException)]
-            return {"err": type(exc).__name__, "mro": mro, "msg": str(exc)[:300]}
+            reply = {"err": type(exc).__name__, "mro": mro, "msg": str(exc)[:300]}
+        else:
+            try:
+                reply = {"ok": enc(result)}
+            except _Unencodable as exc:
+                return {"unencodable": str(exc)}
         try:
-            return {"ok": enc(result)}
+            if (observe := req.get("observe")) and args:
+                reply["args_after"] = [enc(args[i]) for i in observe]
+            return reply
         except _Unencodable as exc:
             return {"unencodable": str(exc)}
 
