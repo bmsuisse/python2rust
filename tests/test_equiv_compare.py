@@ -243,3 +243,36 @@ def test_invalid_profile_is_a_usage_error(tmp_path, body):
     cfg.write_text(body, encoding="utf-8")
     with pytest.raises(UsageError):
         load_profile(str(cfg))
+
+
+def test_signed_zero_is_a_difference():
+    from python2rust.verify.equiv.compare import Profile, _float_eq
+
+    assert not _float_eq(0.0, -0.0, Profile()) and not _float_eq(-0.0, 0.0, Profile(rel=1e-9))
+    assert _float_eq(0.0, 0.0, Profile()) and _float_eq(-0.0, -0.0, Profile())
+    assert _float_eq(1.0, 1.0 + 1e-12, Profile(rel=1e-9))
+
+
+def test_a_generic_rust_error_kind_does_not_stand_for_every_python_exception():
+    from python2rust.verify.equiv.compare import Profile, kinds_match
+
+    mro = ["ZeroDivisionError", "ArithmeticError", "Exception", "BaseException"]
+    assert not kinds_match(mro, "Exception", Profile())
+    assert not kinds_match(mro, "BaseException", Profile())
+    assert kinds_match(mro, "DivisionByZero", Profile())  # the specific kind still matches
+    assert kinds_match(["Exception", "BaseException"], "Exception", Profile())  # the class itself
+
+
+def test_bigint_modes_are_validated_and_default_to_fail(tmp_path):
+    from python2rust.errors import UsageError
+    from python2rust.verify.equiv.compare import Profile, load_profile
+
+    assert Profile().bigint == "fail"
+    cfg = tmp_path / "p.toml"
+    cfg.write_text('[equivalence]\nbigint = "strict"\n', encoding="utf-8")
+    assert load_profile(str(cfg)).bigint == "strict"
+    cfg.write_text('[equivalence]\nbigint = "maybe"\n', encoding="utf-8")
+    import pytest
+
+    with pytest.raises(UsageError):
+        load_profile(str(cfg))

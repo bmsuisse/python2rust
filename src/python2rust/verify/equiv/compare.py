@@ -54,7 +54,10 @@ class Profile:
     error_text_ignore: bool = True
     whitespace: bool = False
     dict_order: bool = True
-    bigint: str = "report"  # "report": overflow drift is listed; "fail": it fails the function
+    # "fail" (default): outputs that differ because of an int outside i64 fail the function, inputs
+    # Rust cannot even represent are listed as drift; "report": all of it is only listed; "strict":
+    # unrepresentable inputs fail too.
+    bigint: str = "fail"
     error_kinds: dict[str, list[str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -106,12 +109,12 @@ def load_profile(config_path: str | None) -> Profile:
         p.error_text_ignore = bool(t.get("error_text_ignore", True))
         p.whitespace = bool(t.get("whitespace", False))
         p.dict_order = bool(t.get("dict_order", True))
-        p.bigint = str(t.get("bigint", "report"))
+        p.bigint = str(t.get("bigint", "fail"))
         p.error_kinds = {k: _strs(v, "error_kinds") for k, v in t.get("error_kinds", {}).items()}
     except (KeyError, TypeError, ValueError, re.error) as exc:
         raise UsageError(f"invalid [equivalence] profile: {exc}") from exc
-    if p.bigint not in ("report", "fail"):
-        raise UsageError("[equivalence] bigint must be 'report' or 'fail'")
+    if p.bigint not in ("report", "fail", "strict"):
+        raise UsageError("[equivalence] bigint must be 'report', 'fail' or 'strict'")
     return p
 
 
@@ -133,7 +136,13 @@ def kinds_match(py_names: list[str], rust_kind: str, profile: Profile) -> bool:
     """Does Rust error kind `rust_kind` stand for the Python exception (or one of its bases)?"""
     r = _norm_kind(rust_kind)
     table = {**DEFAULT_ERROR_KINDS, **profile.error_kinds}
-    for name in py_names:
+    # `Exception` / `BaseException` are in the MRO of every Python exception: a Rust kind called
+    # "Exception" (or "Error") would otherwise stand for all of them. It may only stand for a Python
+    # exception that IS one of those classes.
+    generic = {"Exception", "BaseException"}
+    own = py_names[0] if py_names else ""
+    names = [n for n in py_names if n not in generic or n == own]
+    for name in names:
         if r == _norm_kind(name) or r in {_norm_kind(k) for k in table.get(name, [])}:
             return True
     return False
@@ -151,8 +160,8 @@ def _float_eq(a: float, b: float, p: Profile) -> bool:
         return math.isnan(a) and math.isnan(b)
     if math.isinf(a) or math.isinf(b):
         return a == b
-    if a == b:
-        return True
+    if a == b:  # 0.0 == -0.0 in IEEE, but the sign is observable (1/x, repr, copysign)
+        return a != 0 or math.copysign(1.0, a) == math.copysign(1.0, b)
     d = abs(a - b)
     return (p.rel > 0 and d <= p.rel * max(abs(a), abs(b))) or (p.abs > 0 and d <= p.abs)
 
@@ -176,6 +185,17 @@ def _canon(v: Any, p: Profile) -> str:
         return x
 
     return json.dumps(walk(v), sort_keys=True, ensure_ascii=False)
+
+
+def drift_fails(res: CaseResult, profile: Profile) -> bool:
+    """Does an overflow-drift case count as a failure under the profile's `bigint` mode?"""
+    if res.kind != "drift":
+        return False
+    if profile.bigint == "strict":
+        return True
+    if profile.bigint == "report":
+        return False
+    return any(d["kind"] != "input-unrepresentable" for d in res.diffs)
 
 
 def _d(path: str, kind: str, py: Any, rs: Any, soft: bool = False) -> dict[str, Any]:

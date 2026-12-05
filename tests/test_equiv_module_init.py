@@ -50,9 +50,11 @@ def test_without_module_init_the_harness_has_an_empty_init():
 def test_a_function_that_reads_module_state_is_equivalent(tmp_path, target_dir):
     py = tmp_path / "stateful.py"
     py.write_text(STATEFUL, encoding="utf-8")
+    (tmp_path / "report.toml").write_text('[equivalence]\nbigint = "report"\n', encoding="utf-8")
     r = run_cli(
         "verify", str(py), "--level", "equiv", "--run-python", "--json", "--quiet",
         "--equiv-inputs", "15", "--project", str(tmp_path), "--target-dir", target_dir,
+        "--config", str(tmp_path / "report.toml"),
     )  # fmt: skip
     doc = r.json
     fns = {f["function"]: f for f in doc["files"][0]["functions"] if f["kind"] == "function"}

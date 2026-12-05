@@ -28,7 +28,7 @@ from typing import Any
 
 from python2rust.agent.agents import Backend
 from python2rust.verify.check import CheckModule, crate_module_name
-from python2rust.verify.equiv.compare import Profile, compare_case
+from python2rust.verify.equiv.compare import Profile, compare_case, drift_fails
 from python2rust.verify.equiv.harness import (
     HarnessPlan,
     PlanFn,
@@ -425,7 +425,7 @@ def run_function(plan: FnPlan, doc: list[tuple[str, list[list[Any]]]], ctx: Ctx)
         return py, rs, compare_case(args, py, rs, plan.ret, plan.name, prof, strict=strict)
 
     def is_failure(res: Any) -> bool:
-        return res.kind == "hard" or (res.kind == "drift" and prof.bigint == "fail")
+        return res.kind == "hard" or drift_fails(res, prof)
 
     soft: dict[str, tuple[list[Any], dict, dict, list]] = {}
     drift: list[dict[str, Any]] = []
@@ -682,7 +682,11 @@ def run_model(plan: ModelPlan, models: dict[str, ModelPlan], ctx: Ctx) -> dict[s
         if res.kind == "skip":
             continue
         compared += 1
-        if res.kind in ("hard", "drift") or (res.kind == "soft" and ctx.judge is None):
+        if (
+            res.kind == "hard"
+            or drift_fails(res, ctx.opts.profile)
+            or (res.kind == "soft" and ctx.judge is None)
+        ):
             why = res.diffs[0]["kind"] if res.diffs else res.reason
             status = "failed" if res.kind != "soft" else "needs-judgement"
             return _result(

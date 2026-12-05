@@ -185,7 +185,8 @@ def has_bigint(v: Any) -> bool:
 
 # --- input generation ---------------------------------------------------------------------------
 
-EDGE_INTS = [0, 1, -1, 2, -2, 7, 10, 100, -100, 255, 256, 65535, 2**31 - 1, -(2**31), 10**9, 2**40]
+EDGE_INTS = [0, 1, -1, 2, -2, 7, 10, 100, -100, 255, 256, 65535, 2**31 - 1, -(2**31), 2**31,
+    10**9, 2**40, I64_MAX, I64_MIN]  # fmt: skip
 # Past these a Python int no longer fits Rust's i64: they provoke the overflow-drift finding.
 BOUNDARY_INTS = [I64_MAX, I64_MIN, I64_MAX + 1, I64_MIN - 1, 2**64, 10**30]
 EDGE_FLOATS = [0.0, -0.0, 1.0, -1.0, 0.5, -2.5, 1e-9, 3.14159, 1e9, 1e300, 2.0**53]

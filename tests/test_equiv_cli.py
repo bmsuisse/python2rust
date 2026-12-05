@@ -54,12 +54,20 @@ def test_no_execution_flag_means_nothing_runs(cli, tmp_path, clean_py):
     assert not marker.exists()
 
 
+def report_cfg(tmp_path: Path) -> str:
+    """These tests are about other things than ints beyond i64: list that drift, do not fail on it."""
+    cfg = tmp_path / "report.toml"
+    cfg.write_text('[equivalence]\nbigint = "report"\n', encoding="utf-8")
+    return str(cfg)
+
+
 @needs_cargo
 def test_run_python_warns_even_when_quiet_and_passes_the_stub_function(
     cli, schema_check, clean_py, target_dir, tmp_path
 ):
     r = cli("verify", str(clean_py), "--level", "equiv", "--run-python", "--quiet", "--json",
-        "--project", str(tmp_path), "--target-dir", target_dir, "--equiv-inputs", "20")  # fmt: skip
+        "--project", str(tmp_path), "--target-dir", target_dir, "--equiv-inputs", "20",
+        "--config", report_cfg(tmp_path))  # fmt: skip
     assert "WARNING" in r.err and "EXECUTES" in r.err  # a safety notice, not commentary
     doc = r.json
     schema_check("verify", doc)
@@ -79,11 +87,12 @@ def test_run_python_warns_even_when_quiet_and_passes_the_stub_function(
 def test_compare_modes_and_profile_flags(cli, schema_check, clean_py, target_dir, tmp_path):
     cfg = tmp_path / "p.toml"
     cfg.write_text(
-        "[equivalence]\nfloat_tolerance = 1e-9\nignore_keys = ['id']\n", encoding="utf-8"
+        "[equivalence]\nfloat_tolerance = 1e-9\nignore_keys = ['id']\nbigint = 'report'\n",
+        encoding="utf-8",
     )
     common = ["--level", "equiv", "--run-python", "--json", "--project", str(tmp_path),
         "--target-dir", target_dir, "--equiv-inputs", "10", "--quiet"]  # fmt: skip
-    strict = cli("verify", str(clean_py), *common, "--compare", "strict")
+    strict = cli("verify", str(clean_py), *common, "--compare", "strict", "--config", str(cfg))
     assert strict.json["equiv"]["compare"] == "strict"
     assert strict.json["files"][0]["functions"][0]["equiv"] == "passed"
     canon = cli("verify", str(clean_py), *common, "--compare", "canonical", "--config", str(cfg))
@@ -137,7 +146,7 @@ def test_apply_without_run_python_reports_equiv_not_run(schema_check, tmp_path, 
 @needs_cargo
 def test_apply_run_python_requires_the_output_to_match(schema_check, tmp_path, target_dir):
     project, py, tid = _setup(tmp_path, BUMP)
-    args = ("--run-python", "--equiv-inputs", "15")
+    args = ("--run-python", "--equiv-inputs", "15", "--config", report_cfg(tmp_path))
     bad = _apply(project, py, tid, "x.abs() + 2", *args, target_dir=target_dir)
     schema_check("apply", bad.json)
     assert (

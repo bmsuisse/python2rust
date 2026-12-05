@@ -69,6 +69,9 @@ class Suite:
 
     def options(self, **kw: Any) -> equiv.EquivOptions:
         kw.setdefault("call_timeout", 10.0)
+        # most tests are about other semantics: they list overflow drift instead of failing on it;
+        # the tests of the default (`bigint = "fail"`) pass Profile() explicitly
+        kw.setdefault("profile", Profile(bigint="report"))
         return equiv.EquivOptions(target_dir=self.target_dir, **self.cargo, **kw)
 
     def run(
@@ -315,8 +318,8 @@ def test_exception_kinds_map_and_mismatches_fail(default_run):
     assert none["equiv_counterexample"]["diff"][0]["kind"] == "result-vs-exception"
 
 
-def test_bigint_overflow_is_reported_as_drift_not_silently_equal(default_run, suite):
-    _, _, fns = default_run
+def test_bigint_overflow_is_reported_as_drift_when_the_profile_says_report(default_run):
+    _, _, fns = default_run  # the suite default is bigint = "report"
     add = fns["add"]
     assert add["equiv"] == "passed" and add["equiv_drift"]
     kinds = {d["kind"] for d in add["equiv_drift"]}
@@ -325,10 +328,28 @@ def test_bigint_overflow_is_reported_as_drift_not_silently_equal(default_run, su
     assert (over and over[0]["rust"] == {"err": "panic"}) or any(
         "skip" in d["rust"] for d in add["equiv_drift"]
     )
-    # the profile can make it a failure
-    _, _, fns2 = suite.run(profile=Profile(bigint="fail"))
-    assert fns2["square"]["equiv"] == "failed" and fns2["add"]["equiv"] == "failed"
-    assert fns2["scale"]["equiv"] == "passed"
+
+
+def test_a_difference_caused_by_an_int_beyond_i64_fails_by_default(suite):
+    from python2rust.verify.equiv.compare import Profile as P
+
+    assert P().bigint == "fail"
+    _, _, fns = suite.run(profile=P())
+    assert fns["square"]["equiv"] == "failed" and fns["add"]["equiv"] == "failed"
+    cx = fns["add"]["equiv_counterexample"]
+    assert any(isinstance(a, int) and abs(a) >= 2**62 for a in cx["args"])  # a boundary value
+    assert fns["scale"]["equiv"] == "passed"  # floats are not affected
+
+
+def test_unrepresentable_inputs_are_only_listed_under_fail_and_fail_under_strict(suite):
+    _, _, fns = suite.run(profile=Profile(bigint="strict"))
+    assert fns["add"]["equiv"] == "failed" and fns["scale"]["equiv"] == "passed"
+
+
+def test_boundary_ints_are_always_generated_and_combined():
+    from python2rust.verify.equiv.types import EDGE_INTS, I64_MAX, I64_MIN
+
+    assert {0, -1, 2**31 - 1, -(2**31), I64_MAX, I64_MIN} <= set(EDGE_INTS)
 
 
 def test_float_tolerance_from_the_profile(suite, default_run):

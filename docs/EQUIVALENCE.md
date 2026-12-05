@@ -83,7 +83,11 @@ A difference is **hard** (value, length, key set, null, type, result-vs-exceptio
 differ, `failed`, no judge asked) or **soft** (only text, key order or element order differs: judge
 candidate or `needs-judgement`). A Python int outside `i64` that makes the outputs differ is reported
 as overflow **drift** (`equiv_drift`, counted in `equiv_drift_findings`), not as noise and not as
-silently equal. By default drift is listed; `bigint = "fail"` in the profile turns it into a failure.
+silently equal. `bigint` in the profile chooses how it counts: `"fail"` (the default) fails a function
+whose outputs differ because of an int outside `i64` and only lists inputs Rust cannot represent at all;
+`"report"` only lists both; `"strict"` fails on both. Boundary values (0, -1, the i32 and i64 limits and
+one past them) are always among the generated inputs. `-0.0` and `0.0` differ, and a Rust error kind
+named `Exception` stands only for a Python exception that is `Exception` itself.
 
 ### Profile (`[equivalence]` in the project TOML, passed with `--config`)
 
@@ -95,7 +99,7 @@ float_tolerance = { rel = 1e-9, abs = 1e-12 }
 error_text_ignore = true                    # default: only the error kind must match
 whitespace = false                          # collapse whitespace runs in strings
 dict_order = true                           # key order of dict outputs matters (default)
-bigint = "report"                           # or "fail"
+bigint = "fail"                             # or "report" / "strict"
 regex = [                                   # applied to every string on both sides
   { pattern = '\d{4}-\d\d-\d\dT[\d:.]+Z', replace = "<ts>" },
   { pattern = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', replace = "<uuid>" },
