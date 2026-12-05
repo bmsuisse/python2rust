@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from python2rust import __version__
+from python2rust.agents import BACKENDS
 from python2rust.errors import (
     EXIT_COMPILE,
     EXIT_INTERNAL,
@@ -250,6 +251,96 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="timeout for the Rust OpenAPI command (default 600)",
     )
+
+    p = add(
+        "port",
+        cmd_port,
+        "translate, compile and repair a Python tree into a Rust crate (agent loop; --agent none = dry run)",
+    )
+    p.add_argument("paths", nargs="+", metavar="PATH", help="python files or directories")
+    p.add_argument(
+        "-o",
+        "--out",
+        required=True,
+        metavar="CRATE",
+        help="the Rust crate directory (Cargo.toml is created if missing)",
+    )
+    p.add_argument(
+        "--agent",
+        choices=BACKENDS,
+        default="none",
+        help="model backend; none (default) is a dry run that sends nothing",
+    )
+    p.add_argument(
+        "--agent-cmd",
+        metavar="CMD",
+        help='command for --agent cmd: task JSON on stdin, patch on stdout (e.g. "claude -p")',
+    )
+    p.add_argument(
+        "--strong-agent-cmd",
+        metavar="CMD",
+        help="stronger command used after --escalate-after failed rounds",
+    )
+    p.add_argument("--model", metavar="NAME", help="model for anthropic/openai/azure")
+    p.add_argument(
+        "--strong-model",
+        metavar="NAME",
+        help="stronger model used after --escalate-after failed rounds",
+    )
+    p.add_argument(
+        "--base-url", metavar="URL", help="endpoint override (Azure-style: the full deployment URL)"
+    )
+    p.add_argument(
+        "--openai-api",
+        choices=("chat", "responses"),
+        default="chat",
+        help="OpenAI-compatible API flavour",
+    )
+    p.add_argument(
+        "--budget-iters", type=int, default=8, metavar="N", help="max rounds (default 8)"
+    )
+    p.add_argument(
+        "--budget-tokens", type=int, default=None, metavar="N", help="stop after about N tokens"
+    )
+    p.add_argument(
+        "--budget-seconds", type=float, default=None, metavar="N", help="stop after N seconds"
+    )
+    p.add_argument(
+        "--escalate-after",
+        type=int,
+        default=2,
+        metavar="K",
+        help="failed rounds per function before the next fixer (default 2)",
+    )
+    p.add_argument(
+        "--patience",
+        type=int,
+        default=2,
+        metavar="N",
+        help="stop after N rounds without progress (default 2)",
+    )
+    p.add_argument(
+        "--workers", type=int, default=4, metavar="N", help="parallel fixers per round (default 4)"
+    )
+    p.add_argument(
+        "--verbose", action="store_true", help="print the prompts sent to the agent to stderr"
+    )
+    p.add_argument(
+        "--config", metavar="TOML", help="config file (import_map, library_map, [patch_gate], ...)"
+    )
+    p.add_argument(
+        "--project",
+        default=".",
+        metavar="DIR",
+        help="project root holding .python2rust/ (default: .)",
+    )
+    p.add_argument(
+        "--stdin-filename",
+        default="<stdin>.py",
+        metavar="NAME",
+        help="name used for - in diagnostics",
+    )
+    _cargo_opts(p)
 
     p = add("explain", cmd_explain, "explain a diagnostic code: meaning, why, fix, before/after")
     p.add_argument("code", metavar="CODE", help="e.g. PY2RS001")
@@ -488,6 +579,51 @@ def cmd_contract(args: argparse.Namespace) -> Outcome:
         f"contract: {s['findings']} finding(s) ({s['errors']} error(s), {s['warnings']} warning(s))"
     )
     return Outcome(doc, code, doc["markdown"], note)
+
+
+def cmd_port(args: argparse.Namespace) -> Outcome:
+    from python2rust import agents, loop, port
+
+    backend = agents.make_backend(
+        args.agent, command=args.agent_cmd, model=args.model, base_url=args.base_url,
+        openai_api=args.openai_api, timeout=args.timeout, verbose=args.verbose,
+    )  # fmt: skip
+    strong = None
+    if backend is not None and (args.strong_agent_cmd or args.strong_model):
+        strong = agents.make_backend(
+            args.agent, command=args.strong_agent_cmd or args.agent_cmd, model=args.strong_model or args.model,
+            base_url=args.base_url, openai_api=args.openai_api, timeout=args.timeout, verbose=args.verbose,
+        )  # fmt: skip
+    if backend is not None:  # always shown, even with --quiet: this is what leaves the machine
+        print(
+            f"python2rust: --agent {args.agent}: for each failing function, its Python source, the generated "
+            "Rust, the compiler errors and signatures of the items it uses are SENT to the agent "
+            "(nothing else from the project). Use --agent none for a dry run that prints the tasks instead.",
+            file=sys.stderr,
+        )
+    doc, code = port.port_project(
+        args.paths, args.out, config_path=args.config, project=args.project, backend=backend,
+        strong_backend=strong, budget=loop.Budget(args.budget_iters, args.budget_tokens, args.budget_seconds),
+        escalate_after=args.escalate_after, patience=args.patience, workers=args.workers,
+        offline=args.offline, timeout=args.timeout, target_dir=args.target_dir,
+        stdin_filename=args.stdin_filename,
+    )  # fmt: skip
+    t = doc["totals"]
+    lines = []
+    for r in doc["rounds"]:
+        lines.append(
+            f"round {r['round']}: errors {r['errors_before']} -> {r['errors_after']}, "
+            f"failing {r['failing_before']} -> {r['failing_after']}, fixed {r['fixed'] or '{}'}, {r['tokens']} tokens"
+        )
+    for task in doc["tasks"]:
+        lines.append(json.dumps(task, ensure_ascii=False))
+    note = (
+        f"port {doc['status']}: {t['functions_failing']} failing function(s), {t['compile_errors']} compile error(s), "
+        f"{t['todos_left']} todo(s) left, {t['cargo_checks']} cargo check(s), {t['tokens']} tokens"
+    )
+    if doc["dry_run"] and doc["tasks"]:
+        note += f"\n{len(doc['tasks'])} task(s) listed on stdout WOULD be sent with --agent; nothing was sent"
+    return Outcome(doc, code, "\n".join(lines) + ("\n" if lines else ""), note)
 
 
 def cmd_explain(args: argparse.Namespace) -> Outcome:

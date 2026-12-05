@@ -215,14 +215,36 @@ def locate(module: CheckModule, rust_line: int, defs: dict[str, int]) -> dict[st
     return {"python_line": None, "mapped_by": None, "item": None, "todo_id": todo_id}
 
 
+def _suggestions(d: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    for node in (d, *d.get("children", [])):
+        for sp in node.get("spans", []):
+            if sp.get("suggested_replacement") is not None:
+                out.append(
+                    {
+                        "byte_start": sp["byte_start"],
+                        "byte_end": sp["byte_end"],
+                        "replacement": sp["suggested_replacement"],
+                        "applicability": sp.get("suggestion_applicability"),
+                        "code": (d.get("code") or {}).get("code"),
+                    }
+                )
+    return out
+
+
 def diagnostics_from(
     messages: list[dict[str, Any]],
     modules: list[CheckModule],
     names: list[str],
     *,
     levels: tuple[str, ...] = ("error",),
+    suggestions: bool = False,
 ) -> list[dict[str, Any]]:
-    """Turn rustc/clippy `compiler-message`s into diagnostics with category and Python line."""
+    """Turn rustc/clippy `compiler-message`s into diagnostics with category and Python line.
+
+    With `suggestions`, each diagnostic also lists the compiler's own suggested edits (byte spans in
+    the module file plus applicability), the raw material of the deterministic autofixer.
+    """
     by_file = {f"src/{n}.rs": (n, m) for n, m in zip(names, modules, strict=True)}
     defs = {n: _python_defs(m.python) for n, m in zip(names, modules, strict=True)}
     out: list[dict[str, Any]] = []
@@ -257,6 +279,7 @@ def diagnostics_from(
                 "category": categorize(code) if level == "error" else "lint",
                 "message": d["message"],
                 **where,
+                **({"suggestions": _suggestions(d)} if suggestions else {}),
             }
         )
     out.sort(
@@ -396,6 +419,50 @@ def run_cargo(
     return run
 
 
+def _exec(cmd: list[str], sub: str, timeout: float, run: CargoRun, cwd: str | None = None) -> None:
+    """Run a cargo command, filling `run` with its compiler messages and test text."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        run.status, run.reason = "failed", f"cargo {sub} timed out after {timeout:g}s"
+        return
+    run.status, run.returncode, run.stderr = "ran", proc.returncode, proc.stderr
+    text: list[str] = []
+    for raw in proc.stdout.splitlines():
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            text.append(raw)
+            continue
+        if isinstance(msg, dict) and msg.get("reason") == "compiler-message":
+            run.messages.append(msg)
+    run.text = "\n".join(text)
+
+
+def run_in_crate(
+    crate_dir: str | Path,
+    sub: str = "check",
+    *,
+    offline: bool = False,
+    timeout: float = 300,
+    target_dir: str | None = None,
+) -> CargoRun:
+    """Run `cargo <sub>` in an existing crate (used by `port`); never raises for a missing cargo."""
+    run = CargoRun("skipped")
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        run.reason = (
+            "cargo was not found on PATH; install Rust (https://rustup.rs) to compile-check"
+        )
+        return run
+    run.available, run.version = True, tool_version("cargo")
+    cmd = [cargo, sub, "--message-format=json", "--color=never"]
+    cmd += ["--manifest-path", str(Path(crate_dir) / "Cargo.toml")]
+    cmd += (["--target-dir", target_dir] if target_dir else []) + (["--offline"] if offline else [])
+    _exec(cmd, sub, timeout, run)
+    return run
+
+
 def _cargo_once(
     modules: list[CheckModule],
     sub: str,
@@ -426,22 +493,7 @@ def _cargo_once(
         cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (["--offline"] if offline else [])
         if sub == "test":
             cmd += ["--no-fail-fast"]
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            run.status, run.reason = "failed", f"cargo {sub} timed out after {timeout:g}s"
-            return run
-        run.status, run.returncode, run.stderr = "ran", proc.returncode, proc.stderr
-        text: list[str] = []
-        for raw in proc.stdout.splitlines():
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                text.append(raw)
-                continue
-            if isinstance(msg, dict) and msg.get("reason") == "compiler-message":
-                run.messages.append(msg)
-        run.text = "\n".join(text)
+        _exec(cmd, sub, timeout, run)
         return run
     finally:
         if keep:

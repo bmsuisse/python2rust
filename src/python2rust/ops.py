@@ -160,7 +160,7 @@ def translate_one(
     smap = [dict(e) for e in (getattr(result, "source_map", None) or ())] or None
     if store is not None and store.exists() and rust:
         rust, smap, todos, entry["patches"] = apply_overlay(
-            rust, smap, todos, store, src.display, skip
+            rust, smap, todos, store, src.display, skip, src.text
         )
     entry["rust"], entry["source_map"] = rust, smap
     entry["diagnostics"], entry["todos"] = diags, todos

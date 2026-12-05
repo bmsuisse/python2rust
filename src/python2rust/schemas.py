@@ -160,6 +160,40 @@ _DEFS: dict[str, Any] = {
             "rust": {**_STR_OR_NULL, "description": "JSON pointer into the Rust document."},
         }
     ),
+    "port_task": _obj(
+        {
+            "schema_version": {"const": 1},
+            "kind": {"const": "function-body"},
+            "task_id": {"type": "string"},
+            "tier": {"type": "string"},
+            "file": {"type": "string"},
+            "function": {"type": "string"},
+            "python": _obj(
+                {"file": {"type": "string"}, "line": _INT, "snippet": {"type": "string"}}
+            ),
+            "rust": _obj({"line": _INT, "function": {"type": "string"}}),
+            "errors": {
+                "type": "array",
+                "items": _obj(
+                    {
+                        "code": _STR_OR_NULL,
+                        "message": {"type": "string"},
+                        "rust_line": {"type": ["integer", "null"]},
+                        "python_line": {"type": ["integer", "null"]},
+                    }
+                ),
+            },
+            "open_todos": _INT,
+            "signatures": {"type": "array", "items": {"type": "string"}},
+            "previous_attempts": {"type": "array", "items": {"type": "object"}},
+            "instruction": {"type": "string"},
+        }
+    ),
+    "port_task_full": {
+        "type": "object",
+        "allOf": [{"$ref": "#/$defs/port_task"}],
+        "properties": {"system": {"type": "string"}, "user": {"type": "string"}},
+    },
     "rung": _obj(
         {
             "status": {"enum": ["pass", "fail", "skipped", "unverified"]},
@@ -497,6 +531,89 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "markdown": {"type": "string"},
         },
     ),
+    "port": _head(
+        "port",
+        {
+            "ok": {"type": "boolean"},
+            "status": {"enum": ["converged", "exhausted", "budget", "no_progress", "dry_run"]},
+            "crate": {"type": "string"},
+            "agent": _STR_OR_NULL,
+            "dry_run": {"type": "boolean"},
+            "sends_data": {
+                "type": "boolean",
+                "description": "True only when an agent backend was chosen.",
+            },
+            "budget_hit": {"enum": ["iterations", "tokens", "seconds", None]},
+            "overlay": {"type": "object"},
+            "cache": _obj({"hits": _INT, "misses": _INT}),
+            "rounds": {
+                "type": "array",
+                "items": _obj(
+                    {
+                        "round": _INT,
+                        "errors_before": _INT,
+                        "errors_after": _INT,
+                        "failing_before": _INT,
+                        "failing_after": _INT,
+                        "tasks": _INT,
+                        "fixed": {"type": "object", "additionalProperties": _INT},
+                        "rejected": _INT,
+                        "gate_rejected": _INT,
+                        "tokens": _INT,
+                    }
+                ),
+            },
+            "totals": _obj(
+                {
+                    "files": _INT,
+                    "files_untranslatable": _INT,
+                    "functions_failing": _INT,
+                    "todos_left": _INT,
+                    "compile_errors": _INT,
+                    "fixed_by_tier": {"type": "object", "additionalProperties": _INT},
+                    "cargo_checks": _INT,
+                    "tokens": _INT,
+                    "seconds": {"type": "number"},
+                }
+            ),
+            "review_queue": {"type": "array", "items": {"type": "object"}},
+            "tasks": {"type": "array", "items": {"$ref": "#/$defs/port_task_full"}},
+            "notes": {"type": "array", "items": {"type": "string"}},
+        },
+    ),
+    "port-task": {
+        "$schema": _DRAFT,
+        "title": "what a `cmd` agent receives on stdin (one JSON object)",
+        "$defs": _DEFS,
+        **_obj(
+            {
+                "schema_version": {"const": 1},
+                "kind": {"const": "function-body"},
+                "task": {"$ref": "#/$defs/port_task"},
+                "system": {"type": "string"},
+                "user": {"type": "string"},
+                "prompt": {
+                    "type": "string",
+                    "description": "system + user as plain text, for chat CLIs",
+                },
+            }
+        ),
+    },
+    "port-patch": {
+        "$schema": _DRAFT,
+        "title": "what a `cmd` agent prints on stdout (one JSON object; a fenced block is tolerated)",
+        **_obj(
+            {
+                "replacement": {
+                    "type": "string",
+                    "description": "the function BODY: the text between the outer braces",
+                },
+                "tokens": {"type": "integer"},
+                "notes": {"type": "string"},
+            },
+            ["replacement"],
+        ),
+    },
     "doctor": _head(
         "doctor",
         {

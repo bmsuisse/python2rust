@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -102,7 +103,7 @@ def strip_noise(code: str) -> str:
     return "".join(out)
 
 
-def gate(patch: str, allow: list[str] | tuple[str, ...] = ()) -> list[dict[str, Any]]:
+def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
     """Violations of the anti-cheat gate in `patch` (empty list = passed). `allow` names tokens."""
     unknown = [a for a in allow if a not in GATE_RULES]
     if unknown:
@@ -266,6 +267,34 @@ def find_span(rust: str, todo: dict[str, Any]) -> Span | None:
     return None
 
 
+def replace_range(
+    rust: str,
+    source_map: list[dict[str, Any]] | None,
+    todos: list[dict[str, Any]],
+    start: int,
+    end: int,
+    new: str,
+) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    """Replace rust[start:end] with `new`, moving source-map entries and todo lines that follow."""
+    first = rust.count("\n", 0, start) + 1
+    last = rust.count("\n", 0, end) + 1
+    delta = new.count("\n") - (last - first)
+    out = rust[:start] + new + rust[end:]
+    new_map = None
+    if source_map is not None:
+        covering = map_line(sorted(source_map, key=lambda e: e["rust_line"]), first)
+        new_map = [e for e in source_map if e["rust_line"] < first]
+        if covering:
+            new_map.append({**covering, "rust_line": first})
+        new_map += [
+            {**e, "rust_line": e["rust_line"] + delta} for e in source_map if e["rust_line"] > last
+        ]
+    new_todos = [
+        {**t, "rust_line": t["rust_line"] + delta} if t["rust_line"] > last else t for t in todos
+    ]
+    return out, new_map, new_todos
+
+
 def splice(
     rust: str,
     source_map: list[dict[str, Any]] | None,
@@ -282,23 +311,98 @@ def splice(
         new = f"\n{body}\n"
     else:
         new = f"/*python2rust:{tid}{{*/{{\n{body}\n}}/*}}python2rust:{tid}*/"
-    first = rust.count("\n", 0, span.start) + 1
-    last = rust.count("\n", 0, span.end) + 1
-    delta = new.count("\n") - (last - first)
-    out = rust[: span.start] + new + rust[span.end :]
-    new_map = None
-    if source_map is not None:
-        covering = map_line(sorted(source_map, key=lambda e: e["rust_line"]), first)
-        new_map = [e for e in source_map if e["rust_line"] < first]
-        if covering:
-            new_map.append({**covering, "rust_line": first})
-        new_map += [
-            {**e, "rust_line": e["rust_line"] + delta} for e in source_map if e["rust_line"] > last
-        ]
-    new_todos = [
-        {**t, "rust_line": t["rust_line"] + delta} if t["rust_line"] > last else t for t in todos
-    ]
-    return out, new_map, new_todos
+    return replace_range(rust, source_map, todos, span.start, span.end, new)
+
+
+# --- function-body patches (written by `port`) ---------------------------------------------------
+
+
+def py_function_ids(python: str | None) -> dict[str, dict[str, Any]]:
+    """Stable id per Python function: a hash of its normalised source (changes when it changes)."""
+    import ast
+
+    if not python:
+        return {}
+    try:
+        tree = ast.parse(python)
+    except SyntaxError:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+
+    def add(node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str) -> None:
+        name = prefix + node.name
+        digest = hashlib.sha256(f"{name}\n{ast.unparse(node)}".encode()).hexdigest()[:10]
+        start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+        out[f"fn-{digest}"] = {
+            "name": name,
+            "start": start,
+            "end": node.end_lineno or node.lineno,
+            "snippet": "\n".join(python.splitlines()[start - 1 : node.end_lineno]),
+        }
+
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            add(node, "")
+        elif isinstance(node, ast.ClassDef):
+            for sub in node.body:
+                if isinstance(sub, ast.FunctionDef | ast.AsyncFunctionDef):
+                    add(sub, f"{node.name}.")
+    return out
+
+
+def function_span(
+    rust: str, source_map: list[dict[str, Any]] | None, py_start: int, py_end: int
+) -> tuple[int, int, int] | None:
+    """(fn_start, body_start, body_end) char offsets of the Rust function made from Python lines.
+
+    body_start/body_end delimit the text between the function's outer braces. None when no source
+    map entry points into the Python function or no braces can be found.
+    """
+    if not source_map:
+        return None
+    lines = [e["rust_line"] for e in source_map if py_start <= e["py_line"] <= py_end]
+    if not lines:
+        return None
+    offsets = [0]
+    for ln in rust.splitlines(keepends=True):
+        offsets.append(offsets[-1] + len(ln))
+    first = min(lines)
+    if first > len(offsets) - 1:
+        return None
+    start = offsets[first - 1]
+    clean = strip_noise(rust)
+    depth, i, open_at = 0, start, -1
+    while i < len(clean):
+        c = clean[i]
+        if c == "{":
+            if depth == 0:
+                open_at = i
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0 and open_at >= 0:
+                return start, open_at + 1, i
+            if depth < 0:
+                return None
+        elif c == ";" and depth == 0 and open_at < 0:
+            return None  # a declaration without a body
+        i += 1
+    return None
+
+
+def replace_function_body(
+    rust: str,
+    source_map: list[dict[str, Any]] | None,
+    todos: list[dict[str, Any]],
+    py_start: int,
+    py_end: int,
+    body: str,
+) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    span = function_span(rust, source_map, py_start, py_end)
+    if span is None:
+        raise SpliceError(f"cannot locate the Rust function for Python lines {py_start}-{py_end}")
+    _, b0, b1 = span
+    return replace_range(rust, source_map, todos, b0, b1, f"\n{body.strip()}\n")
 
 
 def apply_overlay(
@@ -308,6 +412,7 @@ def apply_overlay(
     store: PatchStore,
     file: str,
     skip: frozenset[str] = frozenset(),
+    python: str | None = None,
 ) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     """Re-apply stored accepted patches whose TODO still exists; returns (rust, map, todos, report).
 
@@ -339,8 +444,32 @@ def apply_overlay(
             continue
         todos = [{**t, "state": "patched"} if t["id"] == todo["id"] else t for t in todos]
         report.append({"todo_id": todo["id"], "status": "applied", "detail": None})
+    fn_ids = py_function_ids(python)
     for pid in store.ids():
         found = store.load(pid)
-        if found and found[1].get("file") == file and pid not in present:
+        if not found or found[1].get("file") != file or pid in skip:
+            continue
+        patch, meta = found
+        if meta.get("kind") == "function-body":
+            info = fn_ids.get(pid)
+            if info is None:
+                report.append(
+                    {"todo_id": pid, "status": "orphaned", "detail": "function changed or removed"}
+                )
+            elif meta.get("status") != "accepted":
+                report.append({"todo_id": pid, "status": "not-applied-unverified", "detail": None})
+            else:
+                try:
+                    rust, source_map, todos = replace_function_body(
+                        rust, source_map, todos, info["start"], info["end"], patch
+                    )
+                    todos = [
+                        {**t, "state": "patched"} if info["start"] <= t["line"] <= info["end"] else t
+                        for t in todos
+                    ]
+                    report.append({"todo_id": pid, "status": "applied", "detail": "function body"})
+                except SpliceError as exc:
+                    report.append({"todo_id": pid, "status": "failed", "detail": str(exc)})
+        elif pid not in present:
             report.append({"todo_id": pid, "status": "orphaned", "detail": "TODO no longer exists"})
     return rust, source_map, todos, sorted(report, key=lambda r: r["todo_id"])
