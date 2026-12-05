@@ -254,7 +254,7 @@ class Lowerer:
             return e
         item = T("Iter", arg(ty))
         if ty.name in ("Vec", SET):
-            if ir.is_place(e) or e.ty.name in ("&", "&mut"):
+            if ir.is_place(e) or e.ty.name in ("&", "&mut") or _is_ref_item(e):
                 return ir.method(ir.method(e, "iter"), "cloned", ty=item)
             return ir.method(e, "into_iter", ty=item)
         if ty.name == MAP:

@@ -18,7 +18,8 @@ pub const SECONDS_PER_DAY: i64 = rt::mul(rt::mul(24, 60), 60);
 
 pub const NEGATIVE: i64 = -5;
 
-pub const WEEKDAYS: &[&str] = &["mon", "tue", "wed"];
+pub static WEEKDAYS: LazyLock<Vec<String>> =
+    LazyLock::new(|| vec!["mon".to_string(), "tue".to_string(), "wed".to_string()]);
 
 pub const PRIMES: &[i64] = &[2, 3, 5, 7];
 

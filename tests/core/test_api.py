@@ -267,11 +267,11 @@ def test_constructs_come_from_the_lowering_tables() -> None:
         by_id["expr.ListComp"]["status"] == "supported"
         and by_id["builtin.sorted"]["status"] == "supported"
     )
-    assert by_id["stmt.Try"]["status"] == "supported" and by_id["stmt.TryStar"]["status"] == "todo"
-    assert by_id["stmt.Raise"]["status"] == "supported" and by_id["stmt.AsyncWith"]["codes"] == [
+    assert by_id["stmt.Try"]["status"] == "partial" and by_id["stmt.Try"]["phase"] == "0.2"
+    assert by_id["stmt.TryStar"]["status"] == "todo" and by_id["stmt.AsyncWith"]["codes"] == [
         "PY2RS025"
     ]
-    assert by_id["stmt.Match"]["status"] == "partial" and by_id["func.async"]["phase"] == "0.2"
+    assert by_id["stmt.Match"]["status"] == "partial" and by_id["func.async"]["status"] == "partial"
     assert all(set(c) == {"id", "name", "status", "phase", "codes"} for c in CONSTRUCTS)
     assert len(by_id) == len(CONSTRUCTS)  # ids are unique
     from python2rust.core import DIAGNOSTIC_CODES

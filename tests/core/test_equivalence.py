@@ -233,6 +233,13 @@ STDLIB_CASES: list[tuple[str, list[Any], Any]] = [
     ("safe_unb64", ["aGVsbG8/Pg=="], "hello?>"), ("safe_unb64", ["!!"], "bad"),
     ("uid_len", [], 36), ("clock_moves", [], True), ("noisy", [7], 7),
 ]  # fmt: skip
+VALUE_CASES: list[tuple[str, list[Any], Any]] = [
+    ("year", ["on 2024-05-17"], "2024"), ("year", ["none"], ""),
+    ("words", ["The a cat, the Dog"], ["The", "cat", "Dog"]),
+    ("lookup", ["a"], 1), ("lookup", ["zz"], 10), ("direct", ["b"], 2), ("direct", ["z"], PANIC),
+    ("joined", [], "xykva,the"), ("prefixed", ["ref-1"], True), ("prefixed", ["x"], False),
+    ("copied", [], ["k", "v"]),
+]  # fmt: skip
 MODULES = {
     "equiv_semantics": CASES,
     "exc_flow": EXC_CASES,

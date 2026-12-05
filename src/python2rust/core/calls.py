@@ -25,6 +25,7 @@ from .rtypes import (
     RType,
     T,
     arg,
+    option,
     peel,
 )
 from .symbols import Symbol
@@ -32,7 +33,7 @@ from .types import dotted
 
 KIND = {
     "String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value",
-    "rt::re::Match": "match", "rt::Digest": "digest",
+    "rt::re::Match": "match", "rt::Digest": "digest", "rt::re::Pattern": "pattern",
 }  # fmt: skip
 LOG_LEVELS = {
     "debug": "debug", "info": "info", "warning": "warn", "warn": "warn",
@@ -182,6 +183,12 @@ class CallLowerer(ExprLowerer):
         if node.keywords:
             raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
         args = [self.expr(a) for a in node.args]
+        for default in (
+            entry.get("default_args", "").split(",")[len(args) - 1 :]
+            if entry.get("default_args")
+            else []
+        ):
+            args.append(ir.lit("int", int(default), INT))  # trailing optional arguments
         if entry.get("coerce") == "value":  # e.g. json.dumps(x): any serialisable value
             args = [self.coerce(a, VALUE) for a in args]
         elif entry.get("coerce") == "bytes":  # str arguments are accepted and encoded
@@ -615,6 +622,8 @@ class CallLowerer(ExprLowerer):
         it = self.as_iter(self._argc(node, args, 1)[0], node)
         return self._collect(it, T(SET, arg(it.ty)))
 
+    b_frozenset = b_set
+
     def b_dict(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         if not args:
             return ir.Call(func=ir.Path(path=f"{MAP}::new"), ty=T(MAP, UNKNOWN, UNKNOWN))
@@ -716,6 +725,39 @@ class CallLowerer(ExprLowerer):
 
     def m_match_end(self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         return ir.method(m, "end", ty=INT)
+
+    def _pat_call(self, name: str, p: ir.RExpr, args: list[ir.RExpr], ty: RType) -> ir.RExpr:
+        return ir.method(p, name, *[self.as_str(a) for a in args], ty=ty)
+
+    def m_pattern_search(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("search", p, self._argc(node, args, 1), option(T("rt::re::Match")))
+
+    def m_pattern_match(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("match_", p, self._argc(node, args, 1), option(T("rt::re::Match")))
+
+    def m_pattern_fullmatch(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("fullmatch", p, self._argc(node, args, 1), option(T("rt::re::Match")))
+
+    def m_pattern_sub(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("sub", p, self._argc(node, args, 2), STR)
+
+    def m_pattern_findall(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("findall", p, self._argc(node, args, 1), T("Vec", STR))
+
+    def m_pattern_split(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("split", p, self._argc(node, args, 1), T("Vec", STR))
 
     def m_digest_hexdigest(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
