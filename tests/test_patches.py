@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -159,6 +160,69 @@ def test_splice_finds_by_marker_and_by_line():
         patches.splice("pub fn f() {}\n", None, TODOS, TODOS[0], "7")
 
 
+CORE_SRC = """def f(x: int) -> int:
+    if x < 0:
+        raise ValueError("neg")
+    if x > 9:
+        raise ValueError("neg")
+    return x
+
+
+def g(o, n: str):
+    return o
+
+
+class K:
+    def m(self) -> int:
+        return 1
+"""
+
+
+def test_find_span_uses_the_cores_marker_for_every_todo_kind():
+    """Statement, item and class TODOs are real `todo!("python2rust <ID> PY2RS0xx: ...")` calls."""
+    from python2rust.core import translate_source
+
+    r = translate_source(CORE_SRC, "m.py")
+    assert {t.kind for t in r.todos} == {"stmt", "item", "class"} and len(r.todos) == 4
+    for t in r.todos:
+        span = patches.find_span(r.rust, dataclasses.asdict(t))
+        assert span is not None and span.kind == "macro"
+        text = r.rust[span.start : span.end]
+        assert text.startswith("todo!(") and f"python2rust {t.id} {t.code}:" in text
+        assert r.rust.count("\n", 0, span.start) + 1 == t.rust_line  # rust_line is the todo!( line
+
+
+def test_todo_ids_are_matched_whole_not_as_a_prefix():
+    from python2rust.core import translate_source
+
+    r = translate_source(CORE_SRC, "m.py")
+    first, second = (t for t in r.todos if t.code == "PY2RS024")
+    assert second.id == f"{first.id}-2"
+    only_second = r.rust.replace(f"python2rust {first.id} ", "python2rust t00000000 ")
+    assert patches.find_span(only_second, dataclasses.asdict(first)) is None
+    span = patches.find_span(r.rust, dataclasses.asdict(second))
+    assert span is not None and r.rust.count("\n", 0, span.start) + 1 == second.rust_line
+
+
+def test_overlay_splices_a_statement_todo_and_leaves_its_twin_open(tmp_path):
+    from python2rust import ops
+    from python2rust.core import translate_source
+    from python2rust.inputs import Source
+
+    first = next(t for t in translate_source(CORE_SRC, "m.py").todos if t.code == "PY2RS024")
+    store = patches.PatchStore(tmp_path)
+    store.save(
+        first.id, "return -1;",
+        {"status": "accepted", "file": "m.py", "python_snippet_sha256": patches.sha(first.python_snippet)},
+    )  # fmt: skip
+    entry = ops.translate_one(Source("m.py", "m.py", CORE_SRC, None), None, store=store)
+    assert entry["patches"] == [{"todo_id": first.id, "status": "applied", "detail": None}]
+    states = {t["id"]: t["state"] for t in entry["todos"]}
+    assert states[first.id] == "patched" and states[f"{first.id}-2"] == "open"
+    assert f"python2rust {first.id}-2 " in entry["rust"]  # the twin's todo!() is untouched
+    assert "python2rust " + first.id + " " not in entry["rust"]
+
+
 def test_store_rejects_path_tricks(tmp_path):
     store = patches.PatchStore(tmp_path)
     for bad in ("../x", "a/b", "", "x" * 80):
@@ -218,7 +282,8 @@ def test_apply_accepts_stores_and_translate_reapplies(proj, schema_check, tmp_pa
     t = run_cli("translate", str(py), "--json", "--project", str(project))
     entry = t.json["files"][0]
     assert t.code == 0 and entry["status"] == "clean"
-    assert "todo!" not in entry["rust"] and entry["todos"][0]["state"] == "patched"
+    assert "todo!(" not in patches.strip_noise(entry["rust"])  # the header comment mentions it
+    assert entry["todos"][0]["state"] == "patched"
     assert entry["patches"] == [{"todo_id": tid, "status": "applied", "detail": None}]
     assert t.json["summary"]["todos_patched"] == 1 and t.json["summary"]["todo_count"] == 0
     assert run_cli("todos", str(py), "--json", "--project", str(project)).json["count"] == 0
