@@ -276,3 +276,22 @@ def test_bigint_modes_are_validated_and_default_to_fail(tmp_path):
 
     with pytest.raises(UsageError):
         load_profile(str(cfg))
+
+
+# --- accept_judged is a human's standing decision in the TOML -----------------------------------
+
+
+def test_accept_judged_is_read_from_the_toml_and_is_not_part_of_the_judge_key(tmp_path):
+    cfg = tmp_path / "python2rust.toml"
+    assert load_profile(None).accept_judged is False
+    cfg.write_text("[equivalence]\naccept_judged = true\n", encoding="utf-8")
+    on = load_profile(str(cfg))
+    assert on.accept_judged is True
+    assert on.to_dict() == Profile().to_dict()  # the cache key does not depend on it
+
+
+def test_accept_judged_must_be_a_boolean(tmp_path):
+    cfg = tmp_path / "python2rust.toml"
+    cfg.write_text('[equivalence]\naccept_judged = "yes"\n', encoding="utf-8")
+    with pytest.raises(UsageError, match="accept_judged"):
+        load_profile(str(cfg))

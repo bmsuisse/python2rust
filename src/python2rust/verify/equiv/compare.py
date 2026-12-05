@@ -38,7 +38,7 @@ DEFAULT_ERROR_KINDS: dict[str, list[str]] = {
 
 _KNOWN_KEYS = {
     "ignore_keys", "regex", "set_order", "float_tolerance", "error_text_ignore", "whitespace",
-    "dict_order", "bigint", "error_kinds",
+    "dict_order", "bigint", "error_kinds", "accept_judged",
 }  # fmt: skip
 
 
@@ -59,6 +59,9 @@ class Profile:
     # unrepresentable inputs fail too.
     bigint: str = "fail"
     error_kinds: dict[str, list[str]] = field(default_factory=dict)
+    # A human's standing decision (the user edits python2rust.toml; no tool writes it) that judged
+    # passes count. Not part of the comparison, so not part of `to_dict` or the judge cache key.
+    accept_judged: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Canonical JSON form (also the judge cache key's profile part)."""
@@ -110,6 +113,9 @@ def load_profile(config_path: str | None) -> Profile:
         p.whitespace = bool(t.get("whitespace", False))
         p.dict_order = bool(t.get("dict_order", True))
         p.bigint = str(t.get("bigint", "fail"))
+        p.accept_judged = t.get("accept_judged", False)
+        if not isinstance(p.accept_judged, bool):
+            raise ValueError("accept_judged must be true or false")
         p.error_kinds = {k: _strs(v, "error_kinds") for k, v in t.get("error_kinds", {}).items()}
     except (KeyError, TypeError, ValueError, re.error) as exc:
         raise UsageError(f"invalid [equivalence] profile: {exc}") from exc

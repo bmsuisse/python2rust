@@ -750,7 +750,7 @@ def test_pydantic_that_cannot_be_imported_makes_the_model_not_applicable(
     [
         ("passed", True, False, "accepted"),
         ("passed", False, False, "accepted"),
-        ("passed-judged", False, False, "accepted"),
+        ("passed-judged", False, False, "unverified"),  # a judge alone is not enough by default
         ("passed-judged", True, False, "unverified"),
         ("passed-judged", True, True, "accepted"),
         ("not-applicable", True, False, "accepted"),
@@ -763,3 +763,17 @@ def test_apply_decision_matrix(status, review, acked, decision):
         {"status": status, "reason": "r"}, needs_review=review, acked=acked
     )
     assert got == decision and (why is None) == (decision == "accepted")
+
+
+def test_apply_decision_accepts_a_judged_pass_only_when_a_human_allowed_it():
+    eq = {"status": "passed-judged", "reason": "r"}
+    assert equiv.apply_decision(eq, needs_review=False, acked=False)[0] == "unverified"
+    by_flag = equiv.apply_decision(eq, needs_review=False, acked=False, accept_judged=True)
+    by_document = equiv.apply_decision(
+        {**eq, "accept_judged": True}, needs_review=False, acked=False
+    )
+    assert by_flag == by_document == ("accepted", None)
+    # accept_judged never lifts the needs_review requirement
+    assert equiv.apply_decision(eq, needs_review=True, acked=False, accept_judged=True)[0] == (
+        "unverified"
+    )

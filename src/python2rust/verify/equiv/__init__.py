@@ -107,6 +107,11 @@ class EquivOptions:
     timeout: float = 300
     target_dir: str | None = None
 
+    @property
+    def judged_accepted(self) -> bool:
+        """Judged passes count: `--accept-judged`, or `accept_judged = true` in the user's TOML."""
+        return self.accept_judged or self.profile.accept_judged
+
 
 # --- analysis (source text only) ----------------------------------------------------------------
 
@@ -934,13 +939,15 @@ def _run(
                 rs.close()
     for (i, name), res in results.items():
         _set(
-            next(f for f in files[i]["functions"] if f["function"] == name), res, opts.accept_judged
+            next(f for f in files[i]["functions"] if f["function"] == name),
+            res,
+            opts.judged_accepted,
         )
     for (i, name), res in mresults.items():
         files[i]["models"].append({"model": name, **res})
     if only is None:
         for fl in files:
-            _file_rung(fl, opts.accept_judged)
+            _file_rung(fl, opts.judged_accepted)
     return _doc_part(opts, judge, would_send, judged, spot_pool, limits, notes)
 
 
@@ -1138,13 +1145,20 @@ def summary_fields(files: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def apply_decision(
-    eq: dict[str, Any], *, needs_review: bool, acked: bool, comparable: bool = False
+    eq: dict[str, Any],
+    *,
+    needs_review: bool,
+    acked: bool,
+    comparable: bool = False,
+    accept_judged: bool = False,
 ) -> tuple[str, str | None]:
     """How `apply` treats an equiv result: (accepted | failed | unverified, reason).
 
-    A rules-level pass is always accepted; a judged pass is accepted unless the TODO is flagged
-    needs_review (then it needs a rules pass or an explicit `--ack-review`); not-applicable does
-    not block (it is reported); failed and needs-judgement block.
+    A rules-level pass is always accepted; a judged pass is `unverified` unless `accept_judged`
+    (`--accept-judged` or `[equivalence] accept_judged = true`; `eq["accept_judged"]` carries it
+    from `equiv_for_function`) and, for a TODO flagged needs_review, an explicit `--ack-review`
+    names it (the ack alone also accepts it: it is the per-TODO human voucher); not-applicable
+    does not block (it is reported); failed and needs-judgement block.
 
     `comparable` says the function was judged comparable beforehand (see `static_applicability`):
     a `not-applicable` result at run time (the Python would not load, the harness did not build)
@@ -1156,10 +1170,18 @@ def apply_decision(
     if st in ("passed", "not-applicable"):
         return "accepted", None
     if st == "passed-judged":
-        if needs_review and not acked:
+        if needs_review:
+            if acked:
+                return "accepted", None
             return "unverified", (
                 "equivalence was established only by the judge and this TODO is flagged needs_review: "
                 "needs a rules-level pass or --ack-review TODO_ID"
+            )
+        if not (accept_judged or eq.get("accept_judged")):
+            return "unverified", (
+                "equivalence was established only by the judge, which is not accepted by default: "
+                "a human decides with --accept-judged (or accept_judged = true under [equivalence] "
+                "in python2rust.toml)"
             )
         return "accepted", None
     if st == "failed":
@@ -1172,19 +1194,17 @@ def judged_accepted_by(
 ) -> str | None:
     """Who vouched for an accepted judged pass, for the `apply` document (None: nobody had to).
 
-    `default`: a plain function, judged pass accepted by the rule; `accept-judged`: the same, with
-    `--accept-judged` given explicitly (it never lifts the needs_review rule); `ack-review`: a
-    needs_review TODO accepted because its id was acknowledged. A rules-level pass, a failure or
-    an unaccepted judged pass has no voucher.
+    `accept-judged`: a plain function accepted because `--accept-judged` (or the TOML key) was
+    given, which never lifts the needs_review rule; `ack-review`: a needs_review TODO accepted
+    because its id was acknowledged. A rules-level pass, a failure or an unaccepted judged pass
+    has no voucher.
     """
-    if (
-        eq["status"] != "passed-judged"
-        or apply_decision(eq, needs_review=needs_review, acked=acked)[0] != "accepted"
-    ):
+    decision = apply_decision(
+        eq, needs_review=needs_review, acked=acked, accept_judged=accept_judged
+    )[0]
+    if eq["status"] != "passed-judged" or decision != "accepted":
         return None
-    if needs_review:
-        return "ack-review"
-    return "accept-judged" if accept_judged else "default"
+    return "ack-review" if needs_review else "accept-judged"
 
 
 def equiv_for_function(
@@ -1214,6 +1234,7 @@ def equiv_for_function(
             "judged": [],
         }
     return {
+        "accept_judged": opts.judged_accepted,
         "status": fn["equiv"],
         "reason": fn["equiv_reason"],
         "inputs": fn["equiv_inputs"],

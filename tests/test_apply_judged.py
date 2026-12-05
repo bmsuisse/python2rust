@@ -18,6 +18,7 @@ from python2rust import _core
 from python2rust.agent import apply
 from python2rust.verify import equiv as eqv
 from python2rust.verify.equiv import EquivOptions
+from python2rust.verify.equiv.compare import Profile
 from tests.test_apply_tests import make_core
 from tests.test_equiv import FakeBackend
 
@@ -68,13 +69,31 @@ def _target(target_dir, monkeypatch):
 
 
 @needs_cargo
-def test_a_judged_pass_on_a_plain_function_is_accepted_and_reported_as_judged(tmp_path):
+def test_a_judged_pass_is_not_accepted_without_accept_judged(tmp_path):
     backend = judge("same")
     doc, code = run(tmp_path, backend)
+    assert code == 1 and doc["status"] == "unverified", doc["reason"]
+    eq = doc["equiv"]
+    assert eq["status"] == "passed-judged" and eq["decision"] == "unverified"
+    assert eq["judged_accepted_by"] is None and doc["verified_level"] is None
+    assert "--accept-judged" in doc["reason"] and "python2rust.toml" in doc["reason"]
+    assert meta(tmp_path)["status"] == "unverified"
+
+
+@needs_cargo
+def test_accept_judged_in_the_users_toml_profile_also_accepts_a_judged_pass(tmp_path):
+    doc, code = run(tmp_path, judge("same"), options={"profile": Profile(accept_judged=True)})
+    assert code == 0 and doc["equiv"]["judged_accepted_by"] == "accept-judged", doc["reason"]
+
+
+@needs_cargo
+def test_a_judged_pass_with_accept_judged_is_accepted_and_reported_as_judged(tmp_path):
+    backend = judge("same")
+    doc, code = run(tmp_path, backend, options={"accept_judged": True})
     assert code == 0 and doc["status"] == "accepted", doc["reason"]
     eq = doc["equiv"]
     assert eq["status"] == "passed-judged"  # never `passed`: the rules did not settle it
-    assert eq["decision"] == "accepted" and eq["judged_accepted_by"] == "default"
+    assert eq["decision"] == "accepted" and eq["judged_accepted_by"] == "accept-judged"
     assert eq["judged"] and eq["judged"][0]["confirmed"] is True
     assert doc["verified_level"] == "check+equivalence (judged)"
     assert backend.calls and [k for k, _ in backend.calls[:2]] == [
@@ -84,13 +103,6 @@ def test_a_judged_pass_on_a_plain_function_is_accepted_and_reported_as_judged(tm
     stored = meta(tmp_path)
     assert stored["status"] == "accepted" and stored["equiv"] == "passed-judged"
     assert stored["verified_level"] == "check+equivalence (judged)"
-
-
-@needs_cargo
-def test_accept_judged_is_recorded_but_changes_nothing_for_a_plain_function(tmp_path):
-    doc, code = run(tmp_path, judge("same"), options={"accept_judged": True})
-    assert code == 0 and doc["equiv"]["status"] == "passed-judged"
-    assert doc["equiv"]["judged_accepted_by"] == "accept-judged"
 
 
 @needs_cargo
@@ -183,7 +195,7 @@ def test_judged_accepted_by_names_who_vouched():
         return eqv.judged_accepted_by(eq, needs_review=review, acked=acked, accept_judged=flag)
 
     assert by(passed) is None  # a rules-level pass needs nobody's word
-    assert by(judged) == "default" and by(judged, flag=True) == "accept-judged"
+    assert by(judged) is None and by(judged, flag=True) == "accept-judged"
     assert by(judged, review=True) is None and by(judged, review=True, flag=True) is None
     assert by(judged, review=True, acked=True) == "ack-review"
     assert by({"status": "failed"}, acked=True) is None

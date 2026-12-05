@@ -877,9 +877,14 @@ _A["properties"]["equiv"] = {
         "reason": _STR_OR_NULL,
         "needs_review": {"type": "boolean"},
         "judged_accepted_by": {
-            "enum": ["default", "accept-judged", "ack-review", None],
-            "description": "who vouched for an accepted passed-judged result: default (plain "
-            "function), accept-judged (flag given), ack-review (needs_review TODO acknowledged)",
+            "enum": ["accept-judged", "ack-review", None],
+            "description": "who vouched for an accepted passed-judged result: accept-judged "
+            "(--accept-judged or accept_judged in the TOML), ack-review (needs_review TODO "
+            "acknowledged)",
+        },
+        "accept_judged": {
+            "type": "boolean",
+            "description": "judged passes were allowed to count (--accept-judged or the TOML key)",
         },
         "inputs": _INT,
         "counterexample": {"type": ["object", "null"]},

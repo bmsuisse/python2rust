@@ -159,7 +159,7 @@ the Python needs consent, so the outcome depends on `--run-python`:
 | applicable, no `--run-python` | `unverified` (exit 1): stored, not accepted. Pass `--run-python`, or `--no-equiv` |
 | applicable, `--no-equiv` | accepted at check+tests; `equiv.status: opted-out`; `verified_level` is `check+tests, not equivalence`; the patch metadata records it |
 | `--run-python`, `passed` | accepted |
-| `--run-python`, `passed-judged`, plain function | accepted, reported as `passed-judged` (never `passed`), `equiv.judged_accepted_by` is `default` (`accept-judged` when the flag was given) and `verified_level` says `(judged)` |
+| `--run-python`, `passed-judged`, plain function | `unverified` (exit 1) unless a human allowed judged passes: `--accept-judged`, or `accept_judged = true` under `[equivalence]` in `python2rust.toml` (edited by the user; no tool writes it). Then accepted, reported as `passed-judged` (never `passed`), `equiv.judged_accepted_by` is `accept-judged` and `verified_level` says `(judged)` |
 | `--run-python`, `passed-judged`, TODO flagged `needs_review` | `unverified` unless `--ack-review TODO_ID` (`judged_accepted_by: ack-review`). `--accept-judged` does not lift this |
 | `failed` (two judge calls that disagree are `failed`) | rejected, exit 4, nothing stored |
 | `needs-judgement`, or the comparison could not run (the Python would not load, the harness did not build) | `unverified` |
