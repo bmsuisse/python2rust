@@ -81,6 +81,7 @@ class Expr(Node):
 class Lit(Expr):
     kind: str = "unit"  # int float bool str none unit bytes
     value: object = None
+    suffixed: bool = False  # print `1_i64` (arguments to closures whose parameter types are inferred)
 
 
 @dataclass
@@ -152,6 +153,7 @@ class Cast(Expr):
 class Ref(Expr):
     operand: RExpr = None  # type: ignore[assignment]
     mut: bool = False
+    elide: bool = False  # the operand is already a `&T` in Rust (literals, const items): print it as-is
 
 
 @dataclass

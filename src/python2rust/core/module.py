@@ -10,7 +10,7 @@ from . import ir, ownership
 from .analysis import analyze
 from .context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig
 from .exprs import ExprLowerer
-from .funcs import build_sig, docstring, lower_function, todo_item
+from .funcs import build_sig, convention, docstring, lower_function, todo_item
 from .lowerer import Unsupported
 from .models import classify, lower_class, lower_newtype, register_class
 from .names import camel, const_name
@@ -128,6 +128,43 @@ def _const_evaluable(e: ir.RExpr) -> bool:
     return False
 
 
+def _mut_passed(ctx: Ctx, node: ast.AST) -> set[str]:
+    """Names handed to a `&mut` parameter of a function in this module."""
+    out: set[str] = set()
+    for call in (n for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
+        sig = ctx.sigs.get(call.func.id)  # type: ignore[attr-defined]
+        if sig is None:
+            continue
+        plain = [p for p in sig.params if p.kind == "pos"]
+        by_name = {p.name: p for p in sig.params}
+        pairs = list(zip(call.args, plain)) + [(k.value, by_name[k.arg]) for k in call.keywords if k.arg in by_name]
+        for value, param in pairs:
+            while isinstance(value, (ast.Subscript, ast.Attribute)):
+                value = value.value
+            if param.conv == "&mut" and isinstance(value, ast.Name):
+                out.add(value.id)
+    return out
+
+
+def propagate_mut(ctx: Ctx, deferred: list[Deferred]) -> None:
+    """A value passed on to a `&mut` parameter must itself be mutable (a fixpoint over the call graph)."""
+    changed = True
+    while changed:
+        changed = False
+        for d in deferred:
+            ana = d.ana
+            new = _mut_passed(ctx, d.node) - ana.method_mut  # type: ignore[attr-defined]
+            if not new:
+                continue
+            ana.method_mut |= new  # type: ignore[attr-defined]
+            ana.mutated |= new  # type: ignore[attr-defined]
+            for p in d.sig.params:
+                if p.name in new and p.kind in ("pos", "kwonly"):
+                    p.conv = convention(ctx, p.name, p.ty, ana)  # type: ignore[arg-type]
+                    p.mutable = p.name in ana.mutated and not p.conv  # type: ignore[attr-defined]
+            changed = True
+
+
 # -- the module ---------------------------------------------------------------------------
 def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
     stats: Counter[str] = Counter()
@@ -151,6 +188,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
                 slots += _top(ctx, mapper, stmt, stats, start)
         except Exception as exc:  # noqa: BLE001 - one bad item must not lose the file
             slots.append(todo_item(ctx, "PY2RS002", stmt, f"{type(exc).__name__}: {exc}"[:120]))
+    propagate_mut(ctx, [s for s in slots if isinstance(s, Deferred)])
     for slot in slots:
         if not isinstance(slot, Deferred):
             module.items.append(slot)
@@ -217,4 +255,7 @@ def _assign(ctx: Ctx, mapper: TypeMapper, name: str, ann: ast.expr | None, value
 def _alias(ctx: Ctx, mapper: TypeMapper, name: str, value: ast.expr, stmt: ast.stmt) -> list[ir.Item | Deferred]:
     ty: RType = mapper.map(value, name)
     ctx.aliases[name] = ty
-    return [*mapper.flush(), ir.TypeAlias(camel(name), ty, span=ir.span_of(stmt, ctx.col.file))]
+    items: list[ir.Item | Deferred] = [*mapper.flush()]
+    if ty.name != camel(name):  # `Mode = Literal[...]` already generated an enum called Mode
+        items.append(ir.TypeAlias(camel(name), ty, span=ir.span_of(stmt, ctx.col.file)))
+    return items

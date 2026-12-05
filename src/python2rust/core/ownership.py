@@ -56,7 +56,8 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             e.cond, e.then, e.other = expr(e.cond, False), expr(e.then, True), expr(e.other, True)
         case ir.BlockX():
             block(e.stmts)
-            e.tail = expr(e.tail, True) if e.tail is not None else None
+            keep = isinstance(e.tail, ir.Var) and not is_ref(e.tail.ty)  # the block's last use
+            e.tail = expr(e.tail, not keep) if e.tail is not None else None
         case ir.TupleX() | ir.ArrayX():
             e.elems = [expr(x, True) for x in e.elems]
         case ir.StructLit():
@@ -78,7 +79,8 @@ def block(stmts: list[ir.RStmt]) -> None:
             case ir.ExprS():
                 s.expr = expr(s.expr, False)
             case ir.Return():
-                s.value = _opt(s.value, True)
+                keep = isinstance(s.value, ir.Var) and not is_ref(s.value.ty)  # the function ends: a move is fine
+                s.value = _opt(s.value, not keep)
             case ir.IfS():
                 s.cond = expr(s.cond, False)
                 block(s.then)

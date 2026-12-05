@@ -1,0 +1,75 @@
+"""Compile check helper: build a scratch crate from translated modules and run `cargo check`."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+CARGO_TOML = """[package]
+name = "scratch"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+serde = {{ version = "1", features = ["derive"] }}
+serde_json = "1"
+indexmap = {{ version = "2", features = ["serde"] }}
+python2rust-rt = {{ path = "{rt}" }}
+"""
+ERROR = re.compile(r"^src/(?P<mod>\w+)\.rs:(?P<line>\d+):\d+: error(?P<rest>.*)$")
+
+
+def have_cargo() -> bool:
+    return shutil.which("cargo") is not None and shutil.which("rustc") is not None
+
+
+def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str]) -> dict[str, list[str]]:
+    (workdir / "src").mkdir(parents=True, exist_ok=True)
+    (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt=(REPO / "rt").as_posix()))
+    for stale in (workdir / "src").glob("*.rs"):
+        stale.unlink()
+    names = sorted(modules)
+    (workdir / "src" / "lib.rs").write_text("".join(f"pub mod {n};\n" for n in names))
+    for name, text in modules.items():
+        (workdir / "src" / f"{name}.rs").write_text(text)
+    base = ["cargo", "check", "--message-format=short", "--color=never"]
+    done = None
+    for extra in (["--offline"], []):
+        done = subprocess.run(base + extra, cwd=workdir, env=env, capture_output=True, text=True, check=False)
+        if done.returncode == 0 or "src/" in done.stderr:
+            break
+    assert done is not None
+    errors: dict[str, list[str]] = {n: [] for n in names}
+    for line in done.stderr.splitlines():
+        m = ERROR.match(line)
+        if m:
+            errors[m["mod"]].append(f"{m['line']}:{m['rest'].strip()}")
+    if done.returncode != 0 and not any(errors.values()):
+        raise RuntimeError(f"cargo check failed without a located error:\n{done.stderr[-2000:]}")
+    return errors
+
+
+def check_modules(modules: dict[str, str], workdir: Path, target_dir: Path | None = None) -> dict[str, list[str]]:
+    """`cargo check` every module; returns module -> compiler error lines (empty = clean).
+
+    rustc reports borrow-check errors only when type-check succeeded crate-wide, so failing
+    modules are removed and the rest re-checked until the set is stable.
+    """
+    env = dict(os.environ)
+    if target_dir is not None:
+        env["CARGO_TARGET_DIR"] = str(target_dir)
+    remaining, failed = dict(modules), {}
+    for _ in range(8):
+        if not remaining:
+            break
+        errors = _run_check(remaining, workdir, env)
+        bad = {n: e for n, e in errors.items() if e}
+        if not bad:
+            break
+        failed.update(bad)
+        remaining = {n: t for n, t in remaining.items() if n not in bad}
+    return {**{n: [] for n in modules}, **failed}

@@ -37,6 +37,8 @@ def _prec(e: ir.RExpr) -> int:
     match e:
         case ir.Bin():
             return PREC[e.op]
+        case ir.Ref() if e.elide:
+            return _prec(e.operand)
         case ir.Un() | ir.Ref() | ir.Deref():
             return UNARY
         case ir.Lit() if e.kind in ("int", "float") and isinstance(e.value, (int, float)) and e.value < 0:
@@ -60,6 +62,7 @@ def expr(e: ir.RExpr, need: int = 0) -> str:
 
 def _lit(e: ir.Lit, suffix: bool = False) -> str:
     v = e.value
+    suffix = suffix or e.suffixed
     match e.kind:
         case "int":
             return f"{v}_i64" if suffix else str(v)
@@ -122,6 +125,8 @@ def _expr(e: ir.RExpr) -> str:
         case ir.Cast():
             return f"{expr(e.operand, CAST)} as {e.ty.rust()}"
         case ir.Ref():
+            if e.elide:
+                return _expr(e.operand)
             return f"&{'mut ' if e.mut else ''}{expr(e.operand, UNARY)}"
         case ir.Deref():
             return f"*{expr(e.operand, UNARY)}"
@@ -279,7 +284,7 @@ def _docs(doc: list[str], pad: str = "") -> list[str]:
 
 
 def _struct(s: ir.Struct) -> list[str]:
-    out = _docs(s.doc) + s.attrs + [f"#[derive({', '.join(s.derives)})]"]
+    out = _docs(s.doc) + [f"#[derive({', '.join(s.derives)})]"] + s.attrs
     if s.tuple_inner is not None:
         return out + [f"{s.vis}struct {s.name}(pub {s.tuple_inner.rust()});"]
     out.append(f"{s.vis}struct {s.name} {{")

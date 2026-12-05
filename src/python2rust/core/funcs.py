@@ -23,7 +23,7 @@ def todo_item(ctx: Ctx, code: str, node: ast.AST, construct: str, kind: str = "i
     return ir.TodoItem(marker=ctx.col.todo(code, node, construct, kind=kind), span=ir.span_of(node, ctx.col.file))
 
 
-def _convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
+def convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
     """How a parameter is passed: "" by value, "&mut" when the body mutates it in place."""
     if name in ana.reassigned and name not in ana.method_mut:
         return ""
@@ -49,7 +49,7 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
     params: list[ParamSig] = []
     for p, default, kind in entries:
         ty = mapper.map(p.annotation, f"{node.name}_{p.arg}")
-        conv = _convention(ctx, p.arg, ty, ana)
+        conv = convention(ctx, p.arg, ty, ana)
         params.append(ParamSig(p.arg, local_name(p.arg), ty, conv, default, kind, p.arg in ana.mutated and not conv))
         if isinstance(default, MUTABLE_DEFAULTS):
             ctx.col.diag("PY2RS033", p, f"mutable default for {p.arg}", construct=p.arg)

@@ -21,7 +21,7 @@ def lit_str(text: str) -> ir.Lit:
 
 
 def expect(e: ir.RExpr, message: str, ty: RType) -> ir.RExpr:
-    return ir.method(e, "expect", lit_str(message), ty=ty)
+    return ir.method(e, "expect", ir.Ref(operand=lit_str(message), elide=True), ty=ty)
 
 
 def closure(names: list[str], body: ir.RExpr) -> ir.Closure:
@@ -60,7 +60,11 @@ class CallLowerer(ExprLowerer):
     def _call_name(self, node: ast.Call, name: str) -> ir.RExpr:
         var = self.lookup(name)
         if var:
-            return ir.Call(func=self.var(var), args=[self.expr(a) for a in node.args])
+            args = [self.expr(a) for a in node.args]
+            for a in args:
+                if isinstance(a, ir.Lit) and a.kind in ("int", "float"):
+                    a.suffixed = True
+            return ir.Call(func=self.var(var), args=args)
         if name in self.ctx.sigs:
             return self._call_local(node, self.ctx.sigs[name])
         model = self.ctx.models.get(name)

@@ -5,10 +5,11 @@ from __future__ import annotations
 import ast
 
 from . import fstrings, ir
-from .calls import CallLowerer, lit_str
+from .calls import CallLowerer, expect
 from .lowerer import Unsupported, Var, local_name
+from .emit import expr as expr_text
 from .names import camel
-from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel, unify
+from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, compatible, peel, unify
 from .walrus import hoist_walrus
 
 ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
@@ -148,7 +149,7 @@ class StmtLowerer(CallLowerer):
     def bind(self, name: str, e: ir.RExpr, declared: RType | None = None) -> list[ir.RStmt]:
         """Bind or rebind local `name` to `e`."""
         var, et = self.lookup(name), peel(e.ty)
-        if var is not None and var.ty.known and et.known and declared is None and unify(var.ty, et) != var.ty:
+        if var is not None and declared is None and not compatible(var.ty, et):
             var = None  # Python rebinding to another type: shadow with a new let
         if var is not None and declared is None:
             if not var.ty.known:
@@ -160,7 +161,7 @@ class StmtLowerer(CallLowerer):
             return [ir.Assign(self.var(hv), e)]
         ty = declared or et
         new = self.declare(name, ty)
-        note = ty if ty.name != "?" else None
+        note = ty if ty.name not in ("?", "Fn") else None
         return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
 
     def assign_to(self, target: ast.expr, e: ir.RExpr) -> list[ir.RStmt]:
@@ -174,9 +175,18 @@ class StmtLowerer(CallLowerer):
                 self._refine(target.value, T(MAP, peel(key.ty), peel(value.ty)))
                 return [ir.ExprS(ir.method(base, "insert", key, value))]
         if isinstance(target, (ast.Subscript, ast.Attribute)):
-            lhs = self.expr(target)
-            return [ir.Assign(lhs, self.coerce(e, lhs.ty))]
+            pre, lhs = self._place(self.expr(target))
+            return [*pre, ir.Assign(lhs, self.coerce(e, lhs.ty))]
         raise Unsupported("PY2RS003", f"assignment to {type(target).__name__}", target)
+
+    def _place(self, lhs: ir.RExpr) -> tuple[list[ir.RStmt], ir.RExpr]:
+        """`xs[f(i)] = v` through a `&mut Vec` does not borrow-check; compute the index first."""
+        if isinstance(lhs, ir.Index) and isinstance(lhs.index, ir.Call):
+            name = self._tmp_name()
+            let = ir.Let(ir.PVar(name), None, lhs.index)
+            lhs.index = ir.Var(name=name, ty=T("usize"))
+            return [let], lhs
+        return [], lhs
 
     def _alias_check(self, targets: list[ast.expr], value: ast.expr, e: ir.RExpr) -> None:
         """`b = a` shares one list in Python; Rust clones it, so later mutation would diverge."""
@@ -230,10 +240,15 @@ class StmtLowerer(CallLowerer):
         if isinstance(tgt, ast.Subscript) and not isinstance(tgt.slice, ast.Slice):
             base = self.expr(tgt.value)
             if peel(base.ty).name == MAP and op in ARITH_SYM and arg(base.ty, 1) in (INT, FLOAT):
-                got = ir.method(ir.method(base, "get_mut", self.ref_of(self.expr(tgt.slice))), "expect", lit_str("KeyError"))
+                got = expect(ir.method(base, "get_mut", self.ref_of(self.expr(tgt.slice))), "KeyError", arg(base.ty, 1))
                 return [ir.Assign(ir.Deref(operand=got, ty=arg(base.ty, 1)), self.coerce(rhs, arg(base.ty, 1)), f"{ARITH_SYM[op]}=")]
-        cur, tc, tr = self.expr(tgt), None, peel(rhs.ty)
-        tc = peel(cur.ty)
+        pre, cur = self._place(self.expr(tgt))
+        tc, tr = peel(cur.ty), peel(rhs.ty)
+        if pre:
+            return [*pre, *self._aug(s, op, tgt, cur, tc, tr, rhs)]
+        return self._aug(s, op, tgt, cur, tc, tr, rhs)
+
+    def _aug(self, s: ast.AugAssign, op: type, tgt: ast.expr, cur: ir.RExpr, tc: RType, tr: RType, rhs: ir.RExpr) -> list[ir.RStmt]:
         if tc == STR and op is ast.Add and tr == STR:
             return [ir.ExprS(ir.method(cur, "push_str", self.as_str(rhs)))]
         if tc.name == "Vec" and op is ast.Add:
@@ -323,9 +338,25 @@ class StmtLowerer(CallLowerer):
                 self.pop()
             catch_all |= isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None and guard is None
             arms.append(ir.Arm(pat, body, guard, span=self.sp(case.pattern)))
-        if not catch_all:
+        if not catch_all and not self._exhaustive(ty, arms):
             arms.append(ir.Arm(ir.PWild(), []))
         return [ir.MatchS(subject, arms)]
+
+    def _exhaustive(self, ty: RType, arms: list[ir.Arm]) -> bool:
+        """Do the (unguarded) literal/path patterns cover every value of a bool or enum subject?"""
+        seen: set[str] = set()
+        stack: list[ir.Pat] = [a.pat for a in arms if a.guard is None]
+        while stack:
+            p = stack.pop()
+            if isinstance(p, ir.POr):
+                stack += p.alts
+            elif isinstance(p, ir.PExpr):
+                seen.add(expr_text(p.expr))
+        if ty == BOOL:
+            return {"true", "false"} <= seen
+        table = self.ctx.lit_enums.get(ty.name)
+        variants = set(table.values()) if table else next((set(e.members.values()) for e in self.ctx.enums.values() if e.rust == ty.name), set())
+        return bool(variants) and {f"{ty.name}::{v}" for v in variants} <= seen
 
     def _pattern(self, p: ast.pattern, ty: RType) -> ir.Pat:
         if isinstance(p, ast.MatchValue):

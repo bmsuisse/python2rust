@@ -78,6 +78,19 @@ def elem_type(ty: RType) -> RType:
     return arg(ty) if ty.name in ("Vec", SET, "Iter", MAP) else UNKNOWN
 
 
+def compatible(a: RType, b: RType) -> bool:
+    """Can a variable of type `a` be assigned a value of type `b` (after None/int->float coercion)?"""
+    if a.unknown or b.unknown or a == b:
+        return True
+    if {a.name, b.name} <= {"i64", "f64"}:
+        return True
+    if a.name == "Option" and b.name != "Option":
+        return compatible(arg(a), b)
+    if a.name != b.name or len(a.args) != len(b.args):
+        return False
+    return all(compatible(x, y) for x, y in zip(a.args, b.args))
+
+
 def unify(a: RType, b: RType) -> RType:
     """Common type of two branches (None and T unify to Option<T>)."""
     if a.unknown:

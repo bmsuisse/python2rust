@@ -58,7 +58,7 @@ def bin_(op: str, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.Bin:
 
 def _is_ref_item(e: ir.RExpr) -> bool:
     """Literals and const/static items are already `&T` in Rust."""
-    return isinstance(e, ir.Lit) or (isinstance(e, ir.Path) and e.borrowed)
+    return (isinstance(e, ir.Lit) and e.kind in ("str", "bytes")) or (isinstance(e, ir.Path) and e.borrowed)
 
 
 def is_none(e: ir.RExpr) -> bool:
@@ -132,10 +132,12 @@ class Lowerer:
 
     def as_str(self, e: ir.RExpr) -> ir.RExpr:
         """`e` (a str) in a `&str` position."""
-        return e if _is_ref_item(e) else ir.method(e, "as_str", ty=STR)
+        if _is_ref_item(e):
+            return ir.Ref(operand=e, elide=True, ty=e.ty, span=e.span)
+        return ir.method(e, "as_str", ty=STR)
 
     def ref_of(self, e: ir.RExpr) -> ir.RExpr:
-        return e if _is_ref_item(e) else ir.Ref(operand=e, ty=T("&", e.ty), span=e.span)
+        return ir.Ref(operand=e, elide=_is_ref_item(e), ty=T("&", e.ty), span=e.span)
 
     def mut_ref(self, e: ir.RExpr) -> ir.RExpr:
         """`&mut e`; an existing `&mut` binding is reborrowed instead of moved."""
@@ -145,6 +147,8 @@ class Lowerer:
     def truthy(self, e: ir.RExpr, node: ast.AST | None = None) -> ir.RExpr:
         """Python truthiness of `e` as a Rust bool expression."""
         ty = peel(e.ty)
+        if e.ty.name in ("&", "&mut") and ty in (INT, FLOAT, BOOL):
+            e = ir.Deref(operand=e, ty=ty)
         if ty == BOOL:
             return e
         if ty == INT:
@@ -171,8 +175,8 @@ class Lowerer:
             return ir.method(ref, "is_some_and", ir.Closure(params=[ir.PVar("s")], body=test), ty=BOOL)
         if inner in (INT, FLOAT, BOOL):
             zero = {INT: int_lit(0), FLOAT: ir.lit("float", 0.0, FLOAT)}.get(inner)
-            deref = ir.Deref(operand=v, ty=inner)
-            body = bin_("!=", deref, zero, BOOL) if zero else deref
+            by_value = ir.Var(name="v", ty=inner)  # is_some_and consumes the Option: the closure gets T
+            body = bin_("!=", by_value, zero, BOOL) if zero else by_value
             return ir.method(e, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=body), ty=BOOL)
         if inner.name in ("Vec", MAP, SET):
             test = not_(ir.method(v, "is_empty", ty=BOOL))
