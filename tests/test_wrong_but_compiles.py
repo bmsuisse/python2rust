@@ -191,7 +191,7 @@ def equiv_runs(tmp_path_factory, target_dir):
         if name not in runs:
             proc = subprocess.run(
                 [sys.executable, "-m", "python2rust", "verify", str(CORPUS / f"{name}.py"),
-                 "--level", "equiv", "--run-python", "--equiv-inputs", "15", "--json", "-q",
+                 "--level", "equiv", "--run-python", "--equiv-inputs", "15", "--equiv-timeout", "1", "--json", "-q",
                  "--config", str(cfg), "--project", str(root)],
                 capture_output=True, text=True, timeout=900, cwd=root,
                 env={**os.environ, "PYTHON2RUST_NO_DEFAULT_DEPS": "1", "PYTHON2RUST_TARGET_DIR": target_dir},
