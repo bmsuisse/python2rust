@@ -1,0 +1,1096 @@
+{
+ "bool_is_int": {
+  "sum_flags": [
+   {"args": [[]], "kwargs": {}, "expected": 0},
+   {"args": [[true, false, true]], "kwargs": {}, "expected": 2},
+   {"args": [[true, true, true, true, true]], "kwargs": {}, "expected": 5}
+  ],
+  "true_plus_true": [
+   {"args": [true, true], "kwargs": {}, "expected": 2},
+   {"args": [true, false], "kwargs": {}, "expected": 1},
+   {"args": [false, false], "kwargs": {}, "expected": 0}
+  ],
+  "pick": [
+   {"args": [["no", "yes"], true], "kwargs": {}, "expected": "yes"},
+   {"args": [["no", "yes"], false], "kwargs": {}, "expected": "no"}
+  ],
+  "scale": [
+   {"args": [true, 7], "kwargs": {}, "expected": 7},
+   {"args": [false, 7], "kwargs": {}, "expected": 0},
+   {"args": [true, -2], "kwargs": {}, "expected": -2}
+  ],
+  "equals_one": [
+   {"args": [true], "kwargs": {}, "expected": true},
+   {"args": [false], "kwargs": {}, "expected": false}
+  ],
+  "is_int_instance": [
+   {"args": [true], "kwargs": {}, "expected": true},
+   {"args": [false], "kwargs": {}, "expected": true}
+  ],
+  "mixed_keys": [
+   {"args": [1, true], "kwargs": {}, "expected": {"1": "bool"}},
+   {"args": [1, false], "kwargs": {}, "expected": {"1": "int", "false": "bool"}},
+   {"args": [0, false], "kwargs": {}, "expected": {"0": "bool"}},
+   {"args": [2, true], "kwargs": {}, "expected": {"2": "int", "true": "bool"}}
+  ],
+  "bool_text": [
+   {"args": [true], "kwargs": {}, "expected": "True"},
+   {"args": [false], "kwargs": {}, "expected": "False"}
+  ],
+  "count_true_ints": [
+   {"args": [[1, 0, 2, 1, 1]], "kwargs": {}, "expected": 3},
+   {"args": [[]], "kwargs": {}, "expected": 0},
+   {"args": [[true, false, 1]], "kwargs": {}, "expected": 2}
+  ],
+  "biggest": [
+   {"args": [true, 0], "kwargs": {}, "expected": true},
+   {"args": [true, 1], "kwargs": {}, "expected": true},
+   {"args": [false, -1], "kwargs": {}, "expected": false},
+   {"args": [true, 5], "kwargs": {}, "expected": 5}
+  ]
+ },
+ "chained_comparison": {
+  "in_range": [
+   {"args": [1, 2, 3], "kwargs": {}, "expected": true},
+   {"args": [1, 3, 2], "kwargs": {}, "expected": false},
+   {"args": [3, 2, 1], "kwargs": {}, "expected": false},
+   {"args": [1, 1, 2], "kwargs": {}, "expected": false},
+   {"args": [0, 1, 1], "kwargs": {}, "expected": false}
+  ],
+  "all_equal": [
+   {"args": [1, 1, 1], "kwargs": {}, "expected": true},
+   {"args": [1, 1, 2], "kwargs": {}, "expected": false},
+   {"args": [1, 2, 1], "kwargs": {}, "expected": false},
+   {"args": [0, 0, 0], "kwargs": {}, "expected": true}
+  ],
+  "between_inclusive": [
+   {"args": [1, 1, 3], "kwargs": {}, "expected": true},
+   {"args": [1, 3, 3], "kwargs": {}, "expected": true},
+   {"args": [1, 4, 3], "kwargs": {}, "expected": false},
+   {"args": [5, 3, 1], "kwargs": {}, "expected": false}
+  ],
+  "mixed_directions": [
+   {"args": [1, 2, 2], "kwargs": {}, "expected": true},
+   {"args": [1, 2, 3], "kwargs": {}, "expected": false},
+   {"args": [3, 2, 1], "kwargs": {}, "expected": false},
+   {"args": [0, 5, 5], "kwargs": {}, "expected": true}
+  ],
+  "not_equal_chain": [
+   {"args": [1, 1, 2], "kwargs": {}, "expected": true},
+   {"args": [1, 1, 1], "kwargs": {}, "expected": false},
+   {"args": [1, 2, 2], "kwargs": {}, "expected": false},
+   {"args": [1, 2, 1], "kwargs": {}, "expected": false}
+  ],
+  "evaluated_once": [
+   {"args": [5], "kwargs": {}, "expected": [true, 1]},
+   {"args": [0], "kwargs": {}, "expected": [false, 1]},
+   {"args": [10], "kwargs": {}, "expected": [false, 1]},
+   {"args": [-3], "kwargs": {}, "expected": [false, 1]}
+  ],
+  "short_circuits": [
+   {"args": [1], "kwargs": {}, "expected": [false, 0]},
+   {"args": [100], "kwargs": {}, "expected": [false, 0]}
+  ],
+  "float_chain": [
+   {"args": [0.1, 0.2, 0.3], "kwargs": {}, "expected": true},
+   {"args": [0.1, 0.1, 0.3], "kwargs": {}, "expected": false},
+   {"args": [-1.0, -0.0, 0.0], "kwargs": {}, "expected": false},
+   {"args": [0.0, -0.0, 1.0], "kwargs": {}, "expected": false}
+  ]
+ },
+ "dict_order": {
+  "insertion_order": [
+   {"args": [[]], "kwargs": {}, "expected": []},
+   {"args": [["b", "a", "c"]], "kwargs": {}, "expected": ["b", "a", "c"]},
+   {"args": [["b", "a", "b", "c", "a"]], "kwargs": {}, "expected": ["b", "a", "c"]},
+   {"args": [["z", "y", "x"]], "kwargs": {}, "expected": ["z", "y", "x"]}
+  ],
+  "reinsert_moves_to_end": [
+   {"args": [["a", "b", "c"], "a"], "kwargs": {}, "expected": ["b", "c", "a"]},
+   {"args": [["a", "b", "c"], "b"], "kwargs": {}, "expected": ["a", "c", "b"]},
+   {"args": [["a", "b"], "q"], "kwargs": {}, "expected": ["a", "b"]}
+  ],
+  "overwrite_keeps_position": [
+   {"args": [[["b", 1], ["a", 2], ["b", 3]]], "kwargs": {}, "expected": [["b", 3], ["a", 2]]},
+   {"args": [[[2, "x"], [1, "y"]]], "kwargs": {}, "expected": [["2", "x"], ["1", "y"]]}
+  ],
+  "to_json": [
+   {"args": [[]], "kwargs": {}, "expected": "{}"},
+   {"args": [[["b", 1], ["a", 2]]], "kwargs": {}, "expected": "{\"b\": 1, \"a\": 2}"},
+   {"args": [[["z", null], ["a", true], ["m", [1, 2]]]], "kwargs": {}, "expected": "{\"z\": null, \"a\": true, \"m\": [1, 2]}"}
+  ],
+  "union_order": [
+   {"args": [{"a": 1, "b": 2}, {"b": 20, "c": 30}], "kwargs": {}, "expected": [["a", 1], ["b", 20], ["c", 30]]},
+   {"args": [{"x": 1}, {"a": 2}], "kwargs": {}, "expected": [["x", 1], ["a", 2]]},
+   {"args": [{}, {"k": 1}], "kwargs": {}, "expected": [["k", 1]]}
+  ],
+  "popitem_is_lifo": [
+   {"args": [{"a": 1, "b": 2, "c": 3}], "kwargs": {}, "expected": ["c", 3, ["a", "b"]]},
+   {"args": [{"only": 1}], "kwargs": {}, "expected": ["only", 1, []]},
+   {"args": [{}], "kwargs": {}, "expected": {"raises": "KeyError"}}
+  ],
+  "first_key": [
+   {"args": [{"b": 1, "a": 2}], "kwargs": {}, "expected": "b"},
+   {"args": [{"z": 0}], "kwargs": {}, "expected": "z"},
+   {"args": [{}], "kwargs": {}, "expected": ""}
+  ],
+  "word_counts": [
+   {"args": [["to", "be", "or", "not", "to", "be"]], "kwargs": {}, "expected": [["to", 2], ["be", 2], ["or", 1], ["not", 1]]},
+   {"args": [["b", "a", "b"]], "kwargs": {}, "expected": [["b", 2], ["a", 1]]},
+   {"args": [[]], "kwargs": {}, "expected": []}
+  ]
+ },
+ "exception_kinds": {
+  "int_div": [
+   {"args": [7, 2], "kwargs": {}, "expected": 3},
+   {"args": [1, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [0, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}}
+  ],
+  "float_div": [
+   {"args": [1.0, 4.0], "kwargs": {}, "expected": 0.25},
+   {"args": [1.0, 0.0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [-1.0, 0.0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [0.0, 0.0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [1, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}}
+  ],
+  "int_modulo": [
+   {"args": [7, 4], "kwargs": {}, "expected": 3},
+   {"args": [7, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}}
+  ],
+  "parse_int": [
+   {"args": ["12"], "kwargs": {}, "expected": 12},
+   {"args": ["abc"], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": [""], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": ["1.5"], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": ["0x10"], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": [" 7\n"], "kwargs": {}, "expected": 7},
+   {"args": ["+3"], "kwargs": {}, "expected": 3},
+   {"args": ["1e3"], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "lookup": [
+   {"args": [{"a": 1}, "a"], "kwargs": {}, "expected": 1},
+   {"args": [{"a": 1}, "b"], "kwargs": {}, "expected": {"raises": "KeyError"}},
+   {"args": [{}, ""], "kwargs": {}, "expected": {"raises": "KeyError"}}
+  ],
+  "element": [
+   {"args": [[1, 2], 1], "kwargs": {}, "expected": 2},
+   {"args": [[1, 2], 2], "kwargs": {}, "expected": {"raises": "IndexError"}},
+   {"args": [[1, 2], -3], "kwargs": {}, "expected": {"raises": "IndexError"}},
+   {"args": [[], 0], "kwargs": {}, "expected": {"raises": "IndexError"}}
+  ],
+  "square_root": [
+   {"args": [4.0], "kwargs": {}, "expected": 2.0},
+   {"args": [2.0], "kwargs": {}, "expected": 1.4142135623730951},
+   {"args": [-1.0], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": [0.0], "kwargs": {}, "expected": 0.0},
+   {"args": [-0.0], "kwargs": {}, "expected": -0.0}
+  ],
+  "natural_log": [
+   {"args": [1.0], "kwargs": {}, "expected": 0.0},
+   {"args": [0.0], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": [-1.0], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": [2.718281828459045], "kwargs": {}, "expected": 1.0}
+  ],
+  "float_to_int": [
+   {"args": ["3.9"], "kwargs": {}, "expected": 3},
+   {"args": ["-3.9"], "kwargs": {}, "expected": -3},
+   {"args": ["nan"], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": ["inf"], "kwargs": {}, "expected": {"raises": "OverflowError"}},
+   {"args": ["-inf"], "kwargs": {}, "expected": {"raises": "OverflowError"}},
+   {"args": ["1e20"], "kwargs": {}, "expected": 100000000000000000000},
+   {"args": ["x"], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "find_index": [
+   {"args": ["hello", "ll"], "kwargs": {}, "expected": 2},
+   {"args": ["hello", "z"], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": ["hello", ""], "kwargs": {}, "expected": 0},
+   {"args": ["", "a"], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "find_or_minus_one": [
+   {"args": ["hello", "ll"], "kwargs": {}, "expected": 2},
+   {"args": ["hello", "z"], "kwargs": {}, "expected": -1},
+   {"args": ["hello", ""], "kwargs": {}, "expected": 0}
+  ],
+  "remove_first": [
+   {"args": [[1, 2, 1], 1], "kwargs": {}, "expected": [2, 1]},
+   {"args": [[1, 2], 3], "kwargs": {}, "expected": {"raises": "ValueError"}},
+   {"args": [[], 0], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "zero_to_negative_power": [
+   {"args": [2, -2], "kwargs": {}, "expected": 0.25},
+   {"args": [0, -1], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [0, 0], "kwargs": {}, "expected": 1},
+   {"args": [0, 3], "kwargs": {}, "expected": 0},
+   {"args": [-8, 2], "kwargs": {}, "expected": 64}
+  ],
+  "big_float_power": [
+   {"args": [2.0, 10], "kwargs": {}, "expected": 1024.0},
+   {"args": [10.0, 400], "kwargs": {}, "expected": {"raises": "OverflowError"}},
+   {"args": [10.0, -400], "kwargs": {}, "expected": 0.0},
+   {"args": [-10.0, 401], "kwargs": {}, "expected": {"raises": "OverflowError"}},
+   {"args": [0.0, -1], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}}
+  ],
+  "first_of": [
+   {"args": [[5, 6]], "kwargs": {}, "expected": 5},
+   {"args": [[]], "kwargs": {}, "expected": {"raises": "StopIteration"}}
+  ],
+  "divmod_checked": [
+   {"args": [7, 2], "kwargs": {}, "expected": [3, 1]},
+   {"args": [7, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [-7, 2], "kwargs": {}, "expected": [-4, 1]}
+  ]
+ },
+ "fib_tuple_swap": {
+  "fib": [
+   {"args": [0], "kwargs": {}, "expected": 0},
+   {"args": [1], "kwargs": {}, "expected": 1},
+   {"args": [2], "kwargs": {}, "expected": 1},
+   {"args": [3], "kwargs": {}, "expected": 2},
+   {"args": [10], "kwargs": {}, "expected": 55},
+   {"args": [50], "kwargs": {}, "expected": 12586269025},
+   {"args": [90], "kwargs": {}, "expected": 2880067194370816120}
+  ],
+  "swap_pair": [
+   {"args": [1, 2], "kwargs": {}, "expected": [2, 1]},
+   {"args": [-5, 5], "kwargs": {}, "expected": [5, -5]},
+   {"args": [7, 7], "kwargs": {}, "expected": [7, 7]}
+  ],
+  "rotate3": [
+   {"args": [1, 2, 3], "kwargs": {}, "expected": [2, 3, 1]},
+   {"args": [0, 0, 1], "kwargs": {}, "expected": [0, 1, 0]}
+  ],
+  "gcd": [
+   {"args": [12, 18], "kwargs": {}, "expected": 6},
+   {"args": [17, 5], "kwargs": {}, "expected": 1},
+   {"args": [0, 9], "kwargs": {}, "expected": 9},
+   {"args": [9, 0], "kwargs": {}, "expected": 9},
+   {"args": [48, 36], "kwargs": {}, "expected": 12}
+  ],
+  "swap_in_list": [
+   {"args": [[1, 2, 3], 0, 2], "kwargs": {}, "expected": [3, 2, 1]},
+   {"args": [[1, 2, 3], 1, 1], "kwargs": {}, "expected": [1, 2, 3]},
+   {"args": [[4, 5], -1, 0], "kwargs": {}, "expected": [5, 4]}
+  ],
+  "index_then_store": [
+   {"args": [[10, 20, 30]], "kwargs": {}, "expected": [10, 5, 30]},
+   {"args": [[0, 0]], "kwargs": {}, "expected": [0, 5]}
+  ]
+ },
+ "float_repr": {
+  "to_str": [
+   {"args": [1.0], "kwargs": {}, "expected": "1.0"},
+   {"args": [100.0], "kwargs": {}, "expected": "100.0"},
+   {"args": [0.1], "kwargs": {}, "expected": "0.1"},
+   {"args": [1000000000000000.0], "kwargs": {}, "expected": "1000000000000000.0"},
+   {"args": [1e+16], "kwargs": {}, "expected": "1e+16"},
+   {"args": [1e+22], "kwargs": {}, "expected": "1e+22"},
+   {"args": [0.0001], "kwargs": {}, "expected": "0.0001"},
+   {"args": [1e-05], "kwargs": {}, "expected": "1e-05"},
+   {"args": [1.2345678901234568e+17], "kwargs": {}, "expected": "1.2345678901234568e+17"},
+   {"args": [1.5e-07], "kwargs": {}, "expected": "1.5e-07"},
+   {"args": [0.30000000000000004], "kwargs": {}, "expected": "0.30000000000000004"},
+   {"args": [-0.0], "kwargs": {}, "expected": "-0.0"},
+   {"args": [5e-324], "kwargs": {}, "expected": "5e-324"},
+   {"args": [1.7976931348623157e+308], "kwargs": {}, "expected": "1.7976931348623157e+308"}
+  ],
+  "add_to_str": [
+   {"args": [0.1, 0.2], "kwargs": {}, "expected": "0.30000000000000004"},
+   {"args": [1.0, 2.0], "kwargs": {}, "expected": "3.0"},
+   {"args": [1000000000000000.0, 1000000000000000.0], "kwargs": {}, "expected": "2000000000000000.0"},
+   {"args": [0.5, 0.25], "kwargs": {}, "expected": "0.75"},
+   {"args": [1e+308, 1e+308], "kwargs": {}, "expected": "inf"}
+  ],
+  "interpolate": [
+   {"args": [2.0], "kwargs": {}, "expected": "value=2.0"},
+   {"args": [1e+16], "kwargs": {}, "expected": "value=1e+16"},
+   {"args": [0.1], "kwargs": {}, "expected": "value=0.1"},
+   {"args": [-3.5], "kwargs": {}, "expected": "value=-3.5"}
+  ],
+  "from_text": [
+   {"args": ["inf"], "kwargs": {}, "expected": "inf"},
+   {"args": ["-inf"], "kwargs": {}, "expected": "-inf"},
+   {"args": ["nan"], "kwargs": {}, "expected": "nan"},
+   {"args": ["-0"], "kwargs": {}, "expected": "-0.0"},
+   {"args": ["1e400"], "kwargs": {}, "expected": "inf"},
+   {"args": [" 3 "], "kwargs": {}, "expected": "3.0"},
+   {"args": ["1_0.5"], "kwargs": {}, "expected": "10.5"},
+   {"args": ["1e2"], "kwargs": {}, "expected": "100.0"},
+   {"args": ["abc"], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "int_as_float": [
+   {"args": [0], "kwargs": {}, "expected": "0.0"},
+   {"args": [3], "kwargs": {}, "expected": "3.0"},
+   {"args": [9007199254740992], "kwargs": {}, "expected": "9007199254740992.0"},
+   {"args": [9007199254740993], "kwargs": {}, "expected": "9007199254740992.0"},
+   {"args": [10000000000000000], "kwargs": {}, "expected": "1e+16"},
+   {"args": [10000000000000000000000], "kwargs": {}, "expected": "1e+22"},
+   {"args": [10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000], "kwargs": {}, "expected": {"raises": "OverflowError"}}
+  ],
+  "format_general": [
+   {"args": [100.0], "kwargs": {}, "expected": "100"},
+   {"args": [1e+16], "kwargs": {}, "expected": "1e+16"},
+   {"args": [0.0001], "kwargs": {}, "expected": "0.0001"},
+   {"args": [1e-05], "kwargs": {}, "expected": "1e-05"},
+   {"args": [123456789.0], "kwargs": {}, "expected": "1.23457e+08"},
+   {"args": [0.5], "kwargs": {}, "expected": "0.5"}
+  ],
+  "format_precision": [
+   {"args": [3.14159], "kwargs": {}, "expected": "3.14"},
+   {"args": [1234.5], "kwargs": {}, "expected": "1.23e+03"},
+   {"args": [0.000123456], "kwargs": {}, "expected": "0.000123"},
+   {"args": [100.0], "kwargs": {}, "expected": "1e+02"},
+   {"args": [10000000000.0], "kwargs": {}, "expected": "1e+10"}
+  ],
+  "format_exp": [
+   {"args": [1234.5], "kwargs": {}, "expected": "1.234500e+03"},
+   {"args": [0.0], "kwargs": {}, "expected": "0.000000e+00"},
+   {"args": [1e-07], "kwargs": {}, "expected": "1.000000e-07"},
+   {"args": [-2.5], "kwargs": {}, "expected": "-2.500000e+00"}
+  ],
+  "is_whole": [
+   {"args": [1.0], "kwargs": {}, "expected": true},
+   {"args": [1.5], "kwargs": {}, "expected": false},
+   {"args": [1e+300], "kwargs": {}, "expected": true},
+   {"args": [-0.0], "kwargs": {}, "expected": true}
+  ],
+  "sum_equals": [
+   {"args": [0.1, 0.2, 0.3], "kwargs": {}, "expected": false},
+   {"args": [0.5, 0.25, 0.75], "kwargs": {}, "expected": true},
+   {"args": [1e+16, 1.0, 1e+16], "kwargs": {}, "expected": true}
+  ],
+  "repr_list": [
+   {"args": [[]], "kwargs": {}, "expected": "[]"},
+   {"args": [[1.0, 2.5]], "kwargs": {}, "expected": "[1.0, 2.5]"},
+   {"args": [[1e+16, 0.1]], "kwargs": {}, "expected": "[1e+16, 0.1]"}
+  ]
+ },
+ "floor_div_mod": {
+  "floor_div": [
+   {"args": [7, 2], "kwargs": {}, "expected": 3},
+   {"args": [-7, 2], "kwargs": {}, "expected": -4},
+   {"args": [7, -2], "kwargs": {}, "expected": -4},
+   {"args": [-7, -2], "kwargs": {}, "expected": 3},
+   {"args": [0, 5], "kwargs": {}, "expected": 0},
+   {"args": [1, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [-1, 3], "kwargs": {}, "expected": -1}
+  ],
+  "modulo": [
+   {"args": [7, 3], "kwargs": {}, "expected": 1},
+   {"args": [-7, 3], "kwargs": {}, "expected": 2},
+   {"args": [7, -3], "kwargs": {}, "expected": -2},
+   {"args": [-7, -3], "kwargs": {}, "expected": -1},
+   {"args": [0, 4], "kwargs": {}, "expected": 0},
+   {"args": [5, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [6, 3], "kwargs": {}, "expected": 0}
+  ],
+  "divmod_pair": [
+   {"args": [7, 2], "kwargs": {}, "expected": [3, 1]},
+   {"args": [-7, 2], "kwargs": {}, "expected": [-4, 1]},
+   {"args": [7, -2], "kwargs": {}, "expected": [-4, -1]},
+   {"args": [-7, -2], "kwargs": {}, "expected": [3, -1]},
+   {"args": [1, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}}
+  ],
+  "float_floor_div": [
+   {"args": [7.5, 2.0], "kwargs": {}, "expected": 3.0},
+   {"args": [-7.5, 2.0], "kwargs": {}, "expected": -4.0},
+   {"args": [7.5, -2.0], "kwargs": {}, "expected": -4.0},
+   {"args": [1.0, 0.0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [-0.5, 1.0], "kwargs": {}, "expected": -1.0}
+  ],
+  "float_modulo": [
+   {"args": [5.5, 2.0], "kwargs": {}, "expected": 1.5},
+   {"args": [-5.5, 2.0], "kwargs": {}, "expected": 0.5},
+   {"args": [5.5, -2.0], "kwargs": {}, "expected": -0.5},
+   {"args": [5.0, 0.0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [-1.0, 3.0], "kwargs": {}, "expected": 2.0}
+  ],
+  "true_div": [
+   {"args": [7, 2], "kwargs": {}, "expected": 3.5},
+   {"args": [-7, 2], "kwargs": {}, "expected": -3.5},
+   {"args": [6, 3], "kwargs": {}, "expected": 2.0},
+   {"args": [1, 3], "kwargs": {}, "expected": 0.3333333333333333},
+   {"args": [1, 0], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}}
+  ],
+  "wrap_hour": [
+   {"args": [0], "kwargs": {}, "expected": 12},
+   {"args": [1], "kwargs": {}, "expected": 1},
+   {"args": [12], "kwargs": {}, "expected": 12},
+   {"args": [13], "kwargs": {}, "expected": 1},
+   {"args": [-1], "kwargs": {}, "expected": 11},
+   {"args": [24], "kwargs": {}, "expected": 12}
+  ],
+  "truncate": [
+   {"args": [3.7], "kwargs": {}, "expected": 3},
+   {"args": [-3.7], "kwargs": {}, "expected": -3},
+   {"args": [0.5], "kwargs": {}, "expected": 0},
+   {"args": [-0.5], "kwargs": {}, "expected": 0},
+   {"args": [10000000000.0], "kwargs": {}, "expected": 10000000000}
+  ],
+  "pow_mod": [
+   {"args": [2, 10, 1000], "kwargs": {}, "expected": 24},
+   {"args": [3, 200, 13], "kwargs": {}, "expected": 9},
+   {"args": [2, -1, 7], "kwargs": {}, "expected": 4},
+   {"args": [5, 3, -7], "kwargs": {}, "expected": -1},
+   {"args": [2, 3, 0], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "int_pow": [
+   {"args": [2, 10], "kwargs": {}, "expected": 1024},
+   {"args": [2, -1], "kwargs": {}, "expected": 0.5},
+   {"args": [-2, 3], "kwargs": {}, "expected": -8},
+   {"args": [0, 0], "kwargs": {}, "expected": 1},
+   {"args": [0, -1], "kwargs": {}, "expected": {"raises": "ZeroDivisionError"}},
+   {"args": [10, 20], "kwargs": {}, "expected": 100000000000000000000}
+  ]
+ },
+ "int_overflow": {
+  "factorial": [
+   {"args": [0], "kwargs": {}, "expected": 1},
+   {"args": [1], "kwargs": {}, "expected": 1},
+   {"args": [5], "kwargs": {}, "expected": 120},
+   {"args": [20], "kwargs": {}, "expected": 2432902008176640000},
+   {"args": [21], "kwargs": {}, "expected": 51090942171709440000},
+   {"args": [25], "kwargs": {}, "expected": 15511210043330985984000000},
+   {"args": [30], "kwargs": {}, "expected": 265252859812191058636308480000000}
+  ],
+  "power_of_two": [
+   {"args": [0], "kwargs": {}, "expected": 1},
+   {"args": [10], "kwargs": {}, "expected": 1024},
+   {"args": [62], "kwargs": {}, "expected": 4611686018427387904},
+   {"args": [63], "kwargs": {}, "expected": 9223372036854775808},
+   {"args": [64], "kwargs": {}, "expected": 18446744073709551616},
+   {"args": [100], "kwargs": {}, "expected": 1267650600228229401496703205376}
+  ],
+  "multiply": [
+   {"args": [3, 4], "kwargs": {}, "expected": 12},
+   {"args": [2147483648, 2147483648], "kwargs": {}, "expected": 4611686018427387904},
+   {"args": [4294967296, 4294967296], "kwargs": {}, "expected": 18446744073709551616},
+   {"args": [-9223372036854775808, -1], "kwargs": {}, "expected": 9223372036854775808},
+   {"args": [10000000000, 10000000000], "kwargs": {}, "expected": 100000000000000000000}
+  ],
+  "add": [
+   {"args": [1, 2], "kwargs": {}, "expected": 3},
+   {"args": [9223372036854775807, 1], "kwargs": {}, "expected": 9223372036854775808},
+   {"args": [-9223372036854775808, -1], "kwargs": {}, "expected": -9223372036854775809},
+   {"args": [18446744073709551616, 18446744073709551616], "kwargs": {}, "expected": 36893488147419103232}
+  ],
+  "negate_abs": [
+   {"args": [5], "kwargs": {}, "expected": 5},
+   {"args": [-5], "kwargs": {}, "expected": 5},
+   {"args": [9223372036854775808], "kwargs": {}, "expected": 9223372036854775808},
+   {"args": [0], "kwargs": {}, "expected": 0}
+  ],
+  "sum_of_squares": [
+   {"args": [0], "kwargs": {}, "expected": 0},
+   {"args": [3], "kwargs": {}, "expected": 14},
+   {"args": [1000], "kwargs": {}, "expected": 333833500},
+   {"args": [1000000], "kwargs": {}, "expected": 333333833333500000}
+  ],
+  "poly_hash": [
+   {"args": [""], "kwargs": {}, "expected": 7},
+   {"args": ["a"], "kwargs": {}, "expected": 314},
+   {"args": ["hello"], "kwargs": {}, "expected": 299566379},
+   {"args": ["the quick brown fox jumps over the lazy dog"], "kwargs": {}, "expected": 145923773222102161497850529380845265000968444293279664137386956556}
+  ],
+  "mask32": [
+   {"args": [5], "kwargs": {}, "expected": 5},
+   {"args": [-1], "kwargs": {}, "expected": 4294967295},
+   {"args": [4294967303], "kwargs": {}, "expected": 7},
+   {"args": [-8589934592], "kwargs": {}, "expected": 0},
+   {"args": [244837814094590], "kwargs": {}, "expected": 3203386110}
+  ],
+  "shift_right": [
+   {"args": [8, 1], "kwargs": {}, "expected": 4},
+   {"args": [-8, 1], "kwargs": {}, "expected": -4},
+   {"args": [-1, 10], "kwargs": {}, "expected": -1},
+   {"args": [5, 0], "kwargs": {}, "expected": 5},
+   {"args": [1, 100], "kwargs": {}, "expected": 0},
+   {"args": [-7, 1], "kwargs": {}, "expected": -4},
+   {"args": [1180591620717411303424, 60], "kwargs": {}, "expected": 1024}
+  ],
+  "shift_left": [
+   {"args": [1, 10], "kwargs": {}, "expected": 1024},
+   {"args": [1, 63], "kwargs": {}, "expected": 9223372036854775808},
+   {"args": [1, 64], "kwargs": {}, "expected": 18446744073709551616},
+   {"args": [-3, 70], "kwargs": {}, "expected": -3541774862152233910272},
+   {"args": [5, 0], "kwargs": {}, "expected": 5}
+  ],
+  "parse_big": [
+   {"args": ["0"], "kwargs": {}, "expected": 1},
+   {"args": ["9223372036854775807"], "kwargs": {}, "expected": 9223372036854775808},
+   {"args": ["99999999999999999999999"], "kwargs": {}, "expected": 100000000000000000000000},
+   {"args": ["-9223372036854775809"], "kwargs": {}, "expected": -9223372036854775808},
+   {"args": [" 42 "], "kwargs": {}, "expected": 43},
+   {"args": ["1_000"], "kwargs": {}, "expected": 1001}
+  ]
+ },
+ "kwargs_dropped": {
+  "total": [
+   {"args": [], "kwargs": {}, "expected": 0},
+   {"args": [1], "kwargs": {}, "expected": 1},
+   {"args": [1, 2, 3], "kwargs": {}, "expected": 6},
+   {"args": [-1, 1], "kwargs": {}, "expected": 0}
+  ],
+  "join_parts": [
+   {"args": ["-"], "kwargs": {}, "expected": ""},
+   {"args": ["-", "a"], "kwargs": {}, "expected": "a"},
+   {"args": [", ", "x", "y", "z"], "kwargs": {}, "expected": "x, y, z"}
+  ],
+  "describe": [
+   {"args": [], "kwargs": {}, "expected": []},
+   {"args": [], "kwargs": {"a": 1}, "expected": ["a=1"]},
+   {"args": [], "kwargs": {"b": 2, "a": 1}, "expected": ["b=2", "a=1"]},
+   {"args": [], "kwargs": {"z": 26, "y": 25, "x": 24}, "expected": ["z=26", "y=25", "x=24"]}
+  ],
+  "forward": [
+   {"args": [], "kwargs": {}, "expected": ["0"]},
+   {"args": [1, 2], "kwargs": {}, "expected": ["2"]},
+   {"args": [1], "kwargs": {"x": 5}, "expected": ["1", "x=5"]},
+   {"args": [1, 2, 3], "kwargs": {"b": 2, "a": 1}, "expected": ["3", "b=2", "a=1"]}
+  ],
+  "merge_defaults": [
+   {"args": [1], "kwargs": {}, "expected": {"a": 1, "b": 2, "c": 10, "rest": 0}},
+   {"args": [1, 3], "kwargs": {}, "expected": {"a": 1, "b": 3, "c": 10, "rest": 0}},
+   {"args": [1, 3, 4, 5], "kwargs": {}, "expected": {"a": 1, "b": 3, "c": 10, "rest": 9}},
+   {"args": [1], "kwargs": {"c": 7}, "expected": {"a": 1, "b": 2, "c": 7, "rest": 0}},
+   {"args": [1, 2, 3], "kwargs": {"c": 4, "z": 9, "y": 8}, "expected": {"a": 1, "b": 2, "c": 4, "rest": 3, "z": 9, "y": 8}},
+   {"args": [1], "kwargs": {"d": 1}, "expected": {"a": 1, "b": 2, "c": 10, "rest": 0, "d": 1}}
+  ],
+  "positional_only": [
+   {"args": [1], "kwargs": {}, "expected": 15},
+   {"args": [1, 2], "kwargs": {}, "expected": 12},
+   {"args": [3], "kwargs": {"b": 9}, "expected": 39}
+  ],
+  "split_first": [
+   {"args": [[1]], "kwargs": {}, "expected": [1, []]},
+   {"args": [[1, 2, 3]], "kwargs": {}, "expected": [1, [2, 3]]}
+  ],
+  "split_ends": [
+   {"args": [[1, 2]], "kwargs": {}, "expected": [1, [], 2]},
+   {"args": [[1, 2, 3, 4]], "kwargs": {}, "expected": [1, [2, 3], 4]},
+   {"args": [[1, 2, 3]], "kwargs": {}, "expected": [1, [2], 3]}
+  ]
+ },
+ "mutation_aliasing": {
+  "shared_default": [
+   {"args": [1, 2], "kwargs": {}, "expected": [1, 2]},
+   {"args": [5, 5], "kwargs": {}, "expected": [5, 5]},
+   {"args": [0, -1], "kwargs": {}, "expected": [0, -1]}
+  ],
+  "alias_mutation": [
+   {"args": [[1, 2]], "kwargs": {}, "expected": [1, 2, 99]},
+   {"args": [[]], "kwargs": {}, "expected": [99]}
+  ],
+  "copy_is_independent": [
+   {"args": [[1, 2]], "kwargs": {}, "expected": [[1, 2], [1, 2, 99]]},
+   {"args": [[]], "kwargs": {}, "expected": [[], [99]]}
+  ],
+  "repeated_rows": [
+   {"args": [2], "kwargs": {}, "expected": [[1, 0], [1, 0]]},
+   {"args": [3], "kwargs": {}, "expected": [[1, 0, 0], [1, 0, 0]]},
+   {"args": [1], "kwargs": {}, "expected": [[1], [1]]}
+  ],
+  "separate_rows": [
+   {"args": [2], "kwargs": {}, "expected": [[1, 0], [0, 0]]},
+   {"args": [3], "kwargs": {}, "expected": [[1, 0, 0], [0, 0, 0]]},
+   {"args": [1], "kwargs": {}, "expected": [[1], [0]]}
+  ],
+  "extend_with_self": [
+   {"args": [[1, 2]], "kwargs": {}, "expected": [1, 2, 1, 2]},
+   {"args": [[]], "kwargs": {}, "expected": []},
+   {"args": [[7]], "kwargs": {}, "expected": [7, 7]}
+  ],
+  "late_binding": [
+   {"args": [0], "kwargs": {}, "expected": []},
+   {"args": [1], "kwargs": {}, "expected": [0]},
+   {"args": [3], "kwargs": {}, "expected": [2, 2, 2]}
+  ],
+  "loop_variable_leaks": [
+   {"args": [3], "kwargs": {}, "expected": 2},
+   {"args": [1], "kwargs": {}, "expected": 0},
+   {"args": [0], "kwargs": {}, "expected": {"raises": "UnboundLocalError"}}
+  ],
+  "nested_dict_alias": [
+   {"args": [["a", "b", "c"]], "kwargs": {}, "expected": {"a": [0, 1, 2], "b": [0, 1, 2], "c": [0, 1, 2]}},
+   {"args": [[]], "kwargs": {}, "expected": {}},
+   {"args": [["k"]], "kwargs": {}, "expected": {"k": [0]}}
+  ]
+ },
+ "negative_index": {
+  "last": [
+   {"args": [[1, 2, 3]], "kwargs": {}, "expected": 3},
+   {"args": [[7]], "kwargs": {}, "expected": 7},
+   {"args": [[]], "kwargs": {}, "expected": {"raises": "IndexError"}}
+  ],
+  "get": [
+   {"args": [[1, 2, 3], -1], "kwargs": {}, "expected": 3},
+   {"args": [[1, 2, 3], -3], "kwargs": {}, "expected": 1},
+   {"args": [[1, 2, 3], -4], "kwargs": {}, "expected": {"raises": "IndexError"}},
+   {"args": [[1, 2, 3], 3], "kwargs": {}, "expected": {"raises": "IndexError"}},
+   {"args": [[1, 2, 3], 0], "kwargs": {}, "expected": 1}
+  ],
+  "slice_of": [
+   {"args": [[1, 2, 3, 4, 5], 1, -1], "kwargs": {}, "expected": [2, 3, 4]},
+   {"args": [[1, 2, 3, 4, 5], -2, 100], "kwargs": {}, "expected": [4, 5]},
+   {"args": [[1, 2, 3], 5, 9], "kwargs": {}, "expected": []},
+   {"args": [[1, 2, 3], -100, 2], "kwargs": {}, "expected": [1, 2]},
+   {"args": [[1, 2, 3], 2, 1], "kwargs": {}, "expected": []},
+   {"args": [[1, 2, 3], 0, 0], "kwargs": {}, "expected": []}
+  ],
+  "step_slice": [
+   {"args": [[1, 2, 3, 4, 5], 2], "kwargs": {}, "expected": [1, 3, 5]},
+   {"args": [[1, 2, 3, 4, 5], -1], "kwargs": {}, "expected": [5, 4, 3, 2, 1]},
+   {"args": [[1, 2, 3, 4, 5], -2], "kwargs": {}, "expected": [5, 3, 1]},
+   {"args": [[1, 2, 3], 5], "kwargs": {}, "expected": [1]},
+   {"args": [[1, 2], 0], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "tail": [
+   {"args": [[1, 2, 3, 4], 2], "kwargs": {}, "expected": [3, 4]},
+   {"args": [[1, 2, 3, 4], 0], "kwargs": {}, "expected": [1, 2, 3, 4]},
+   {"args": [[1, 2], 5], "kwargs": {}, "expected": [1, 2]},
+   {"args": [[], 1], "kwargs": {}, "expected": []}
+  ],
+  "head": [
+   {"args": [[1, 2, 3, 4], 1], "kwargs": {}, "expected": [1, 2, 3]},
+   {"args": [[1, 2, 3, 4], 0], "kwargs": {}, "expected": []},
+   {"args": [[1, 2], 5], "kwargs": {}, "expected": []}
+  ],
+  "rotate": [
+   {"args": [[1, 2, 3, 4], 1], "kwargs": {}, "expected": [4, 1, 2, 3]},
+   {"args": [[1, 2, 3, 4], 0], "kwargs": {}, "expected": [1, 2, 3, 4]},
+   {"args": [[1, 2, 3, 4], 4], "kwargs": {}, "expected": [1, 2, 3, 4]},
+   {"args": [[1, 2, 3, 4], 5], "kwargs": {}, "expected": [1, 2, 3, 4]},
+   {"args": [[], 3], "kwargs": {}, "expected": []}
+  ],
+  "str_slice": [
+   {"args": ["hello", -3, -1], "kwargs": {}, "expected": "ll"},
+   {"args": ["hello", 2, 100], "kwargs": {}, "expected": "llo"},
+   {"args": ["hello", -100, 2], "kwargs": {}, "expected": "he"},
+   {"args": ["hello", 3, 1], "kwargs": {}, "expected": ""}
+  ],
+  "pop_last": [
+   {"args": [[1, 2, 3]], "kwargs": {}, "expected": [3, [1, 2]]},
+   {"args": [[]], "kwargs": {}, "expected": {"raises": "IndexError"}}
+  ],
+  "insert_at": [
+   {"args": [[1, 2, 3], -1, 9], "kwargs": {}, "expected": [1, 2, 9, 3]},
+   {"args": [[1, 2, 3], 100, 9], "kwargs": {}, "expected": [1, 2, 3, 9]},
+   {"args": [[1, 2, 3], -100, 9], "kwargs": {}, "expected": [9, 1, 2, 3]},
+   {"args": [[], 0, 1], "kwargs": {}, "expected": [1]}
+  ]
+ },
+ "none_handling": {
+  "or_default": [
+   {"args": [null, 5], "kwargs": {}, "expected": 5},
+   {"args": [3, 5], "kwargs": {}, "expected": 3},
+   {"args": [0, 5], "kwargs": {}, "expected": 5},
+   {"args": [-1, 5], "kwargs": {}, "expected": -1}
+  ],
+  "explicit_default": [
+   {"args": [null, 5], "kwargs": {}, "expected": 5},
+   {"args": [3, 5], "kwargs": {}, "expected": 3},
+   {"args": [0, 5], "kwargs": {}, "expected": 0}
+  ],
+  "text_of": [
+   {"args": [null], "kwargs": {}, "expected": "None"},
+   {"args": [0], "kwargs": {}, "expected": "0"},
+   {"args": [12], "kwargs": {}, "expected": "12"}
+  ],
+  "stored_none": [
+   {"args": [{"a": null}, "a"], "kwargs": {}, "expected": null},
+   {"args": [{}, "a"], "kwargs": {}, "expected": 0},
+   {"args": [{"a": 3}, "a"], "kwargs": {}, "expected": 3},
+   {"args": [{"a": 0}, "a"], "kwargs": {}, "expected": 0}
+  ],
+  "count_nones": [
+   {"args": [[]], "kwargs": {}, "expected": 0},
+   {"args": [[null, 0, null]], "kwargs": {}, "expected": 2},
+   {"args": [[1, 2]], "kwargs": {}, "expected": 0}
+  ],
+  "equal_options": [
+   {"args": [null, null], "kwargs": {}, "expected": true},
+   {"args": [null, 0], "kwargs": {}, "expected": false},
+   {"args": [0, 0], "kwargs": {}, "expected": true},
+   {"args": [1, null], "kwargs": {}, "expected": false}
+  ],
+  "implicit_return": [
+   {"args": [5], "kwargs": {}, "expected": 5},
+   {"args": [0], "kwargs": {}, "expected": null},
+   {"args": [-5], "kwargs": {}, "expected": null}
+  ],
+  "length_or_minus_one": [
+   {"args": [null], "kwargs": {}, "expected": -1},
+   {"args": [""], "kwargs": {}, "expected": 0},
+   {"args": ["abc"], "kwargs": {}, "expected": 3}
+  ],
+  "first_non_none": [
+   {"args": [[null, null, 0, 1]], "kwargs": {}, "expected": 0},
+   {"args": [[null]], "kwargs": {}, "expected": null},
+   {"args": [[]], "kwargs": {}, "expected": null},
+   {"args": [[null, 3]], "kwargs": {}, "expected": 3}
+  ],
+  "sum_ignoring_none": [
+   {"args": [[null, 1, null, 2]], "kwargs": {}, "expected": 3},
+   {"args": [[]], "kwargs": {}, "expected": 0},
+   {"args": [[null]], "kwargs": {}, "expected": 0}
+  ],
+  "none_is_not_zero": [
+   {"args": [null], "kwargs": {}, "expected": [true, false, true]},
+   {"args": [0], "kwargs": {}, "expected": [false, true, true]},
+   {"args": [1], "kwargs": {}, "expected": [false, false, false]}
+  ]
+ },
+ "round_half_even": {
+  "rnd": [
+   {"args": [0.5], "kwargs": {}, "expected": 0},
+   {"args": [1.5], "kwargs": {}, "expected": 2},
+   {"args": [2.5], "kwargs": {}, "expected": 2},
+   {"args": [3.5], "kwargs": {}, "expected": 4},
+   {"args": [-0.5], "kwargs": {}, "expected": 0},
+   {"args": [-1.5], "kwargs": {}, "expected": -2},
+   {"args": [-2.5], "kwargs": {}, "expected": -2},
+   {"args": [0.4], "kwargs": {}, "expected": 0},
+   {"args": [0.6], "kwargs": {}, "expected": 1},
+   {"args": [2.675], "kwargs": {}, "expected": 3},
+   {"args": [1000000000000000.5], "kwargs": {}, "expected": 1000000000000000},
+   {"args": [7.0], "kwargs": {}, "expected": 7}
+  ],
+  "rnd_digits": [
+   {"args": [2.675, 2], "kwargs": {}, "expected": 2.67},
+   {"args": [0.125, 2], "kwargs": {}, "expected": 0.12},
+   {"args": [0.135, 2], "kwargs": {}, "expected": 0.14},
+   {"args": [1.005, 2], "kwargs": {}, "expected": 1.0},
+   {"args": [2.5, 0], "kwargs": {}, "expected": 2.0},
+   {"args": [1234.5678, -2], "kwargs": {}, "expected": 1200.0},
+   {"args": [-2.675, 2], "kwargs": {}, "expected": -2.67},
+   {"args": [0.5, 1], "kwargs": {}, "expected": 0.5},
+   {"args": [1.25, 1], "kwargs": {}, "expected": 1.2},
+   {"args": [1.35, 1], "kwargs": {}, "expected": 1.4}
+  ],
+  "rnd_int_digits": [
+   {"args": [1250, -2], "kwargs": {}, "expected": 1200},
+   {"args": [1350, -2], "kwargs": {}, "expected": 1400},
+   {"args": [1250, 0], "kwargs": {}, "expected": 1250},
+   {"args": [15, -1], "kwargs": {}, "expected": 20},
+   {"args": [25, -1], "kwargs": {}, "expected": 20},
+   {"args": [-25, -1], "kwargs": {}, "expected": -20},
+   {"args": [7, 3], "kwargs": {}, "expected": 7}
+  ],
+  "rnd_zero_digits": [
+   {"args": [0.5], "kwargs": {}, "expected": 0.0},
+   {"args": [1.5], "kwargs": {}, "expected": 2.0},
+   {"args": [2.5], "kwargs": {}, "expected": 2.0},
+   {"args": [-0.5], "kwargs": {}, "expected": -0.0}
+  ],
+  "fmt_fixed": [
+   {"args": [0.5, 0], "kwargs": {}, "expected": "0"},
+   {"args": [1.5, 0], "kwargs": {}, "expected": "2"},
+   {"args": [2.5, 0], "kwargs": {}, "expected": "2"},
+   {"args": [2.675, 2], "kwargs": {}, "expected": "2.67"},
+   {"args": [0.125, 2], "kwargs": {}, "expected": "0.12"},
+   {"args": [1.005, 2], "kwargs": {}, "expected": "1.00"}
+  ],
+  "add_half_and_truncate": [
+   {"args": [0.5], "kwargs": {}, "expected": 1},
+   {"args": [1.5], "kwargs": {}, "expected": 2},
+   {"args": [2.5], "kwargs": {}, "expected": 3},
+   {"args": [-0.5], "kwargs": {}, "expected": 0},
+   {"args": [-1.5], "kwargs": {}, "expected": -1}
+  ],
+  "result_type": [
+   {"args": [1.5], "kwargs": {}, "expected": "int"},
+   {"args": [2.0], "kwargs": {}, "expected": "int"}
+  ],
+  "digits_type": [
+   {"args": [1.55], "kwargs": {}, "expected": "float"},
+   {"args": [2.0], "kwargs": {}, "expected": "float"}
+  ],
+  "sum_rounded": [
+   {"args": [[0.5, 1.5, 2.5]], "kwargs": {}, "expected": 4},
+   {"args": [[0.4, 0.4, 0.4]], "kwargs": {}, "expected": 0},
+   {"args": [[]], "kwargs": {}, "expected": 0}
+  ]
+ },
+ "sorted_stability": {
+  "sort_by_len": [
+   {"args": [["bb", "a", "cc", "d", "eee", "ff"]], "kwargs": {}, "expected": ["a", "d", "bb", "cc", "ff", "eee"]},
+   {"args": [[]], "kwargs": {}, "expected": []},
+   {"args": [["b", "a"]], "kwargs": {}, "expected": ["b", "a"]}
+  ],
+  "sort_by_len_reverse": [
+   {"args": [["bb", "a", "cc", "d", "eee", "ff"]], "kwargs": {}, "expected": ["eee", "bb", "cc", "ff", "a", "d"]},
+   {"args": [["x", "y", "z"]], "kwargs": {}, "expected": ["x", "y", "z"]}
+  ],
+  "reverse_of_sorted": [
+   {"args": [["bb", "a", "cc", "d", "eee", "ff"]], "kwargs": {}, "expected": ["eee", "ff", "cc", "bb", "d", "a"]},
+   {"args": [["x", "y", "z"]], "kwargs": {}, "expected": ["z", "y", "x"]}
+  ],
+  "sort_pairs_by_second": [
+   {"args": [[[1, 2], [2, 1], [3, 2], [4, 1], [5, 0]]], "kwargs": {}, "expected": [[5, 0], [2, 1], [4, 1], [1, 2], [3, 2]]},
+   {"args": [[]], "kwargs": {}, "expected": []}
+  ],
+  "shortest": [
+   {"args": [["bb", "a", "c", "dd"]], "kwargs": {}, "expected": "a"},
+   {"args": [["xyz"]], "kwargs": {}, "expected": "xyz"},
+   {"args": [[]], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "longest": [
+   {"args": [["bb", "a", "cc", "d"]], "kwargs": {}, "expected": "bb"},
+   {"args": [["x", "y"]], "kwargs": {}, "expected": "x"},
+   {"args": [[]], "kwargs": {}, "expected": {"raises": "ValueError"}}
+  ],
+  "sort_ignoring_case": [
+   {"args": [["b", "B", "a", "A", "c"]], "kwargs": {}, "expected": ["a", "A", "b", "B", "c"]},
+   {"args": [["Zeta", "alpha", "Beta", "ALPHA"]], "kwargs": {}, "expected": ["alpha", "ALPHA", "Beta", "Zeta"]}
+  ],
+  "sort_default": [
+   {"args": [["b", "B", "a", "\u00e9", "Z", "z", "10", "9", ""]], "kwargs": {}, "expected": ["", "10", "9", "B", "Z", "a", "b", "z", "\u00e9"]},
+   {"args": [["\ud83d\ude00", "\uffff", "a"]], "kwargs": {}, "expected": ["a", "\uffff", "\ud83d\ude00"]}
+  ],
+  "sort_tuples": [
+   {"args": [[[2, 1], [1, 9], [1, 2], [2, 0]]], "kwargs": {}, "expected": [[1, 2], [1, 9], [2, 0], [2, 1]]},
+   {"args": [[]], "kwargs": {}, "expected": []}
+  ],
+  "sort_in_place_result": [
+   {"args": [[3, 1, 2]], "kwargs": {}, "expected": [null, [1, 2, 3]]},
+   {"args": [[]], "kwargs": {}, "expected": [null, []]}
+  ]
+ },
+ "split_whitespace": {
+  "words": [
+   {"args": [""], "kwargs": {}, "expected": []},
+   {"args": ["   "], "kwargs": {}, "expected": []},
+   {"args": ["a b"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["  a   b\tc\nd  "], "kwargs": {}, "expected": ["a", "b", "c", "d"]},
+   {"args": ["a\u00a0b"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["x\u2003y\u3000z"], "kwargs": {}, "expected": ["x", "y", "z"]},
+   {"args": ["one"], "kwargs": {}, "expected": ["one"]}
+  ],
+  "split_space": [
+   {"args": [""], "kwargs": {}, "expected": [""]},
+   {"args": [" "], "kwargs": {}, "expected": ["", ""]},
+   {"args": ["a b"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["  a   b  "], "kwargs": {}, "expected": ["", "", "a", "", "", "b", "", ""]},
+   {"args": ["a\tb"], "kwargs": {}, "expected": ["a\tb"]},
+   {"args": ["a  b"], "kwargs": {}, "expected": ["a", "", "b"]}
+  ],
+  "split_limit": [
+   {"args": ["a b c d", 2], "kwargs": {}, "expected": ["a", "b", "c d"]},
+   {"args": ["  a  b  c  ", 1], "kwargs": {}, "expected": ["a", "b  c  "]},
+   {"args": ["a", 3], "kwargs": {}, "expected": ["a"]},
+   {"args": ["a b", 0], "kwargs": {}, "expected": ["a b"]},
+   {"args": ["a\tb\nc", -1], "kwargs": {}, "expected": ["a", "b", "c"]}
+  ],
+  "rsplit_limit": [
+   {"args": ["a b c d", 1], "kwargs": {}, "expected": ["a b c", "d"]},
+   {"args": ["  a  b  c  ", 1], "kwargs": {}, "expected": ["  a  b", "c"]},
+   {"args": ["a b c", 5], "kwargs": {}, "expected": ["a", "b", "c"]}
+  ],
+  "normalise": [
+   {"args": ["  a   b \n c "], "kwargs": {}, "expected": "a b c"},
+   {"args": [""], "kwargs": {}, "expected": ""},
+   {"args": ["\t"], "kwargs": {}, "expected": ""},
+   {"args": ["already fine"], "kwargs": {}, "expected": "already fine"}
+  ],
+  "lines": [
+   {"args": [""], "kwargs": {}, "expected": []},
+   {"args": ["a\nb"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["a\nb\n"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["a\r\nb"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["a\n\nb"], "kwargs": {}, "expected": ["a", "", "b"]},
+   {"args": ["a\u000bb\fc"], "kwargs": {}, "expected": ["a", "b", "c"]},
+   {"args": ["a\u2028b"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["\n"], "kwargs": {}, "expected": [""]}
+  ],
+  "split_newline": [
+   {"args": [""], "kwargs": {}, "expected": [""]},
+   {"args": ["a\nb"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["a\nb\n"], "kwargs": {}, "expected": ["a", "b", ""]},
+   {"args": ["a\r\nb"], "kwargs": {}, "expected": ["a\r", "b"]}
+  ],
+  "csv_fields": [
+   {"args": [""], "kwargs": {}, "expected": [""]},
+   {"args": ["a,b"], "kwargs": {}, "expected": ["a", "b"]},
+   {"args": ["a,,b"], "kwargs": {}, "expected": ["a", "", "b"]},
+   {"args": [",a,"], "kwargs": {}, "expected": ["", "a", ""]},
+   {"args": ["a, b"], "kwargs": {}, "expected": ["a", " b"]}
+  ],
+  "strip_all": [
+   {"args": ["  x  "], "kwargs": {}, "expected": "x"},
+   {"args": ["\t\nx\r\n"], "kwargs": {}, "expected": "x"},
+   {"args": ["\u00a0x\u00a0"], "kwargs": {}, "expected": "x"},
+   {"args": [""], "kwargs": {}, "expected": ""},
+   {"args": ["x y"], "kwargs": {}, "expected": "x y"}
+  ],
+  "count_words": [
+   {"args": [""], "kwargs": {}, "expected": 0},
+   {"args": ["a b  c"], "kwargs": {}, "expected": 3},
+   {"args": ["   "], "kwargs": {}, "expected": 0},
+   {"args": ["a\tb\nc"], "kwargs": {}, "expected": 3}
+  ]
+ },
+ "str_repeat_negative": {
+  "repeat": [
+   {"args": ["ab", 3], "kwargs": {}, "expected": "ababab"},
+   {"args": ["ab", 0], "kwargs": {}, "expected": ""},
+   {"args": ["ab", -1], "kwargs": {}, "expected": ""},
+   {"args": ["", 5], "kwargs": {}, "expected": ""},
+   {"args": ["x", 1], "kwargs": {}, "expected": "x"}
+  ],
+  "repeat_list": [
+   {"args": [[1, 2], 2], "kwargs": {}, "expected": [1, 2, 1, 2]},
+   {"args": [[1, 2], 0], "kwargs": {}, "expected": []},
+   {"args": [[1, 2], -3], "kwargs": {}, "expected": []},
+   {"args": [[], 4], "kwargs": {}, "expected": []}
+  ],
+  "pad_left": [
+   {"args": ["ab", 5], "kwargs": {}, "expected": "   ab"},
+   {"args": ["abcdef", 3], "kwargs": {}, "expected": "abcdef"},
+   {"args": ["abc", 3], "kwargs": {}, "expected": "abc"},
+   {"args": ["", 2], "kwargs": {}, "expected": "  "}
+  ],
+  "underline": [
+   {"args": ["Title", 0], "kwargs": {}, "expected": "Title\n====="},
+   {"args": ["Title", -2], "kwargs": {}, "expected": "Title\n==="},
+   {"args": ["Title", -10], "kwargs": {}, "expected": "Title\n"},
+   {"args": ["", 0], "kwargs": {}, "expected": "\n"}
+  ],
+  "banner": [
+   {"args": ["ab", 2], "kwargs": {}, "expected": "ab-ab-"},
+   {"args": ["ab", -1], "kwargs": {}, "expected": ""},
+   {"args": ["ab", 0], "kwargs": {}, "expected": ""}
+  ],
+  "zeros": [
+   {"args": [3], "kwargs": {}, "expected": [0, 0, 0]},
+   {"args": [0], "kwargs": {}, "expected": []},
+   {"args": [-5], "kwargs": {}, "expected": []}
+  ]
+ },
+ "truthiness": {
+  "or_default": [
+   {"args": ["", "d"], "kwargs": {}, "expected": "d"},
+   {"args": ["x", "d"], "kwargs": {}, "expected": "x"},
+   {"args": [" ", "d"], "kwargs": {}, "expected": " "},
+   {"args": ["", ""], "kwargs": {}, "expected": ""}
+  ],
+  "and_chain": [
+   {"args": [0, 5], "kwargs": {}, "expected": 0},
+   {"args": [3, 5], "kwargs": {}, "expected": 5},
+   {"args": [3, 0], "kwargs": {}, "expected": 0},
+   {"args": [0, 0], "kwargs": {}, "expected": 0}
+  ],
+  "or_chain": [
+   {"args": [0, 0, 0], "kwargs": {}, "expected": 0},
+   {"args": [0, 2, 3], "kwargs": {}, "expected": 2},
+   {"args": [1, 2, 3], "kwargs": {}, "expected": 1},
+   {"args": [0, 0, 9], "kwargs": {}, "expected": 9}
+  ],
+  "is_empty": [
+   {"args": [[]], "kwargs": {}, "expected": true},
+   {"args": [[0]], "kwargs": {}, "expected": false},
+   {"args": [[1, 2]], "kwargs": {}, "expected": false}
+  ],
+  "truthy_list": [
+   {"args": [[0, 1, -1, 2]], "kwargs": {}, "expected": [false, true, true, true]}
+  ],
+  "truthy_strings": [
+   {"args": [["", " ", "0", "False", "a"]], "kwargs": {}, "expected": [false, true, true, true, true]}
+  ],
+  "truthy_floats": [
+   {"args": [[0.0, -0.0, 0.1, 1e-300, 5.0]], "kwargs": {}, "expected": [false, false, true, true, true]}
+  ],
+  "all_any": [
+   {"args": [[]], "kwargs": {}, "expected": [true, false]},
+   {"args": [[true, false]], "kwargs": {}, "expected": [false, true]},
+   {"args": [[true, true]], "kwargs": {}, "expected": [true, true]},
+   {"args": [[false]], "kwargs": {}, "expected": [false, false]}
+  ],
+  "dict_truth": [
+   {"args": [{}], "kwargs": {}, "expected": "empty"},
+   {"args": [{"a": 0}], "kwargs": {}, "expected": "full"}
+  ],
+  "count_nonempty": [
+   {"args": [["", "a", "", "b"]], "kwargs": {}, "expected": 2},
+   {"args": [[]], "kwargs": {}, "expected": 0},
+   {"args": [["", ""]], "kwargs": {}, "expected": 0}
+  ],
+  "first_truthy": [
+   {"args": [["", "", "x", "y"]], "kwargs": {}, "expected": "x"},
+   {"args": [["", ""]], "kwargs": {}, "expected": "<none>"},
+   {"args": [[]], "kwargs": {}, "expected": "<none>"}
+  ]
+ },
+ "unicode_slicing": {
+  "length": [
+   {"args": [""], "kwargs": {}, "expected": 0},
+   {"args": ["abc"], "kwargs": {}, "expected": 3},
+   {"args": ["caf\u00e9"], "kwargs": {}, "expected": 4},
+   {"args": ["cafe\u0301"], "kwargs": {}, "expected": 5},
+   {"args": ["\ud83d\ude00"], "kwargs": {}, "expected": 1},
+   {"args": ["\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"], "kwargs": {}, "expected": 5},
+   {"args": ["\u65e5\u672c\u8a9e"], "kwargs": {}, "expected": 3}
+  ],
+  "utf8_length": [
+   {"args": ["abc"], "kwargs": {}, "expected": 3},
+   {"args": ["caf\u00e9"], "kwargs": {}, "expected": 5},
+   {"args": ["cafe\u0301"], "kwargs": {}, "expected": 6},
+   {"args": ["\ud83d\ude00"], "kwargs": {}, "expected": 4},
+   {"args": ["\u65e5\u672c\u8a9e"], "kwargs": {}, "expected": 9}
+  ],
+  "slice_chars": [
+   {"args": ["h\u00e9llo w\u00f6rld", 1, 4], "kwargs": {}, "expected": "\u00e9ll"},
+   {"args": ["\ud83d\ude00\ud83d\ude01\ud83d\ude02", 1, 2], "kwargs": {}, "expected": "\ud83d\ude01"},
+   {"args": ["cafe\u0301!", 3, 5], "kwargs": {}, "expected": "e\u0301"},
+   {"args": ["abc", -2, 10], "kwargs": {}, "expected": "bc"},
+   {"args": ["\u65e5\u672c\u8a9e", 0, 2], "kwargs": {}, "expected": "\u65e5\u672c"},
+   {"args": ["abc", 5, 9], "kwargs": {}, "expected": ""}
+  ],
+  "char_at": [
+   {"args": ["\u00e9\u00e8\u00ea", 1], "kwargs": {}, "expected": "\u00e8"},
+   {"args": ["\u00e9\u00e8\u00ea", -1], "kwargs": {}, "expected": "\u00ea"},
+   {"args": ["\ud83d\ude00a", 0], "kwargs": {}, "expected": "\ud83d\ude00"},
+   {"args": ["ab", 2], "kwargs": {}, "expected": {"raises": "IndexError"}}
+  ],
+  "reverse": [
+   {"args": ["abc"], "kwargs": {}, "expected": "cba"},
+   {"args": ["cafe\u0301"], "kwargs": {}, "expected": "\u0301efac"},
+   {"args": ["\ud83d\ude00x"], "kwargs": {}, "expected": "x\ud83d\ude00"},
+   {"args": [""], "kwargs": {}, "expected": ""}
+  ],
+  "first_n": [
+   {"args": ["\u65e5\u672c\u8a9e\u3067\u3059", 3], "kwargs": {}, "expected": "\u65e5\u672c\u8a9e"},
+   {"args": ["\ud83d\ude00\ud83d\ude01", 1], "kwargs": {}, "expected": "\ud83d\ude00"},
+   {"args": ["ab", 5], "kwargs": {}, "expected": "ab"}
+  ],
+  "upper": [
+   {"args": ["stra\u00dfe"], "kwargs": {}, "expected": "STRASSE"},
+   {"args": ["\u00e9cole"], "kwargs": {}, "expected": "\u00c9COLE"},
+   {"args": ["\ufb01x"], "kwargs": {}, "expected": "FIX"},
+   {"args": ["abc"], "kwargs": {}, "expected": "ABC"}
+  ],
+  "lower": [
+   {"args": ["\u0130"], "kwargs": {}, "expected": "i\u0307"},
+   {"args": ["ABC"], "kwargs": {}, "expected": "abc"},
+   {"args": ["\u03a3"], "kwargs": {}, "expected": "\u03c3"},
+   {"args": ["\u00c9"], "kwargs": {}, "expected": "\u00e9"}
+  ],
+  "code_points": [
+   {"args": ["a\u00e9"], "kwargs": {}, "expected": [97, 233]},
+   {"args": ["\ud83d\ude00"], "kwargs": {}, "expected": [128512]},
+   {"args": ["e\u0301"], "kwargs": {}, "expected": [101, 769]}
+  ],
+  "is_alpha": [
+   {"args": ["abc"], "kwargs": {}, "expected": true},
+   {"args": ["caf\u00e9"], "kwargs": {}, "expected": true},
+   {"args": ["\u65e5\u672c"], "kwargs": {}, "expected": true},
+   {"args": ["a1"], "kwargs": {}, "expected": false},
+   {"args": [""], "kwargs": {}, "expected": false},
+   {"args": ["e\u0301"], "kwargs": {}, "expected": false}
+  ],
+  "truncate_with_ellipsis": [
+   {"args": ["hello", 10], "kwargs": {}, "expected": "hello"},
+   {"args": ["hello world", 6], "kwargs": {}, "expected": "hello\u2026"},
+   {"args": ["\u00fc\u00f1\u00ee\u00e7\u00f6d\u00e9", 4], "kwargs": {}, "expected": "\u00fc\u00f1\u00ee\u2026"},
+   {"args": ["\ud83d\ude00\ud83d\ude00\ud83d\ude00", 2], "kwargs": {}, "expected": "\ud83d\ude00\u2026"}
+  ]
+ }
+}
