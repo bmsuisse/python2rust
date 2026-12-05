@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from .symbols import ProjectContext, Symbol
 
 from .names import mangle
-from .rtypes import BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, RType, T
+from .rtypes import BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
 CONSUMED_MODULES = frozenset(
@@ -165,7 +165,7 @@ class Ctx:
         return lib.get(self.resolve(dotted_name)) or lib.get(dotted_name)
 
     def library_type(self, entry: dict[str, str]) -> RType:
-        kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL}
+        kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL, "value": VALUE}
         returns = entry.get("returns", "")
         if returns.startswith("future"):  # "future" or "future:int": awaitable library call
             inner = kinds.get(returns.partition(":")[2], UNIT)

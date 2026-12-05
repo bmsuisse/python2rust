@@ -299,6 +299,7 @@ pub mod kinds {
     kind!(INDEX_ERROR, "IndexError", Some(&LOOKUP_ERROR));
     kind!(KEY_ERROR, "KeyError", Some(&LOOKUP_ERROR));
     kind!(VALUE_ERROR, "ValueError", Some(&EXCEPTION));
+    kind!(JSON_DECODE_ERROR, "JSONDecodeError", Some(&VALUE_ERROR));
     kind!(TYPE_ERROR, "TypeError", Some(&EXCEPTION));
     kind!(ATTRIBUTE_ERROR, "AttributeError", Some(&EXCEPTION));
     kind!(ASSERTION_ERROR, "AssertionError", Some(&EXCEPTION));
@@ -397,6 +398,118 @@ pub fn key_error(key: &dyn std::fmt::Debug) -> PyError {
     PyError::new(&kinds::KEY_ERROR, format!("{key:?}"))
 }
 
+/// Unwrap a Result outside any `try`: Python would raise, here it panics with the exception class
+/// name as message prefix (so `assert_raises` and callers can still classify it).
+pub fn or_panic<T>(r: Result<T, PyError>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(e) => panic!("{}: {}", e.kind.name, e.message),
+    }
+}
+
+/// `json.loads(s)`; JSONDecodeError is a ValueError. Object key order is preserved
+/// (this crate enables serde_json's `preserve_order`).
+pub fn json_loads(s: &str) -> Result<serde_json::Value, PyError> {
+    serde_json::from_str(s)
+        .map_err(|e| PyError::new(&kinds::JSON_DECODE_ERROR, e.to_string()))
+}
+
+fn json_string(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn json_write(v: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match v {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() => out.push_str(&fmt_float(f)),
+            _ => out.push_str(&n.to_string()),
+        },
+        Value::String(s) => json_string(s, out),
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                json_write(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            for (i, (k, item)) in map.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                json_string(k, out);
+                out.push_str(": ");
+                json_write(item, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// `json.dumps(v)` with Python's defaults: `", "` and `": "` separators, non-ASCII escaped.
+pub fn json_dumps(v: &serde_json::Value) -> String {
+    let mut out = String::new();
+    json_write(v, &mut out);
+    out
+}
+
+/// `len(v)` of a JSON value: arrays, objects and strings (in characters).
+pub fn value_len(v: &serde_json::Value) -> i64 {
+    use serde_json::Value;
+    match v {
+        Value::Array(a) => a.len() as i64,
+        Value::Object(o) => o.len() as i64,
+        Value::String(s) => s.chars().count() as i64,
+        other => panic!("TypeError: object of type {} has no len()", json_type(other)),
+    }
+}
+
+fn json_type(v: &serde_json::Value) -> &'static str {
+    use serde_json::Value;
+    match v {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+/// `s.rsplit(sep, maxsplit)`: at most `n` splits, taken from the right, in left-to-right order.
+pub fn rsplit_n(s: &str, sep: &str, n: i64) -> Vec<String> {
+    let mut parts: Vec<String> = s.rsplitn((n.max(0) + 1) as usize, sep).map(String::from).collect();
+    parts.reverse();
+    parts
+}
+
 /// `pytest.approx(expected, rel, abs)`: |actual - expected| <= max(rel * |expected|, abs).
 pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
     if actual == expected {
@@ -426,7 +539,7 @@ fn kind_named(name: &str) -> Option<&'static ExcKind> {
     use kinds::*;
     [
         &BASE_EXCEPTION, &EXCEPTION, &ARITHMETIC_ERROR, &ZERO_DIVISION_ERROR, &OVERFLOW_ERROR,
-        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
+        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &JSON_DECODE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
         &ASSERTION_ERROR, &RUNTIME_ERROR, &NOT_IMPLEMENTED_ERROR, &OS_ERROR, &FILE_NOT_FOUND_ERROR,
         &TIMEOUT_ERROR, &STOP_ITERATION,
     ]
@@ -511,6 +624,25 @@ mod tests {
         assert_eq!((try_floordiv(-7, 2).unwrap(), try_floormod(-7, 2).unwrap()), (-4, 1));
         assert!(try_div(1.0, 0.0).is_err() && try_div(3.0, 2.0).unwrap() == 1.5);
         assert!(key_error(&"a").is_a(&KEY_ERROR));
+    }
+
+    #[test]
+    fn json_round_trip_follows_python_formatting() {
+        let v = json_loads(r#"{"b": 1, "a": [1.5, "x", null, true], "é": "ü😀\n"}"#).unwrap();
+        assert_eq!(
+            json_dumps(&v),
+            r#"{"b": 1, "a": [1.5, "x", null, true], "\u00e9": "\u00fc\ud83d\ude00\n"}"#
+        );
+        assert_eq!(json_dumps(&serde_json::json!({"k": 2.0})), r#"{"k": 2.0}"#);
+        assert!(json_loads("{").unwrap_err().is_a(&kinds::VALUE_ERROR));
+        assert!(json_loads("{").unwrap_err().is_a(&kinds::JSON_DECODE_ERROR));
+        assert_eq!(value_len(&serde_json::json!({"a": 1, "b": [1, 2]})), 2);
+        assert_eq!(value_len(&serde_json::json!("héé")), 3);
+        assert!(std::panic::catch_unwind(|| value_len(&serde_json::json!(1))).is_err());
+        assert_eq!(rsplit_n("a.b.c", ".", 1), vec!["a.b", "c"]);
+        assert_eq!(rsplit_n("abc", ".", 3), vec!["abc"]);
+        assert_eq!(or_panic(Ok::<i64, PyError>(3)), 3);
+        assert!(std::panic::catch_unwind(|| or_panic::<i64>(Err(PyError::new(&kinds::KEY_ERROR, "k")))).is_err());
     }
 
     #[test]

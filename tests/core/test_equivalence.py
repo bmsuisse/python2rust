@@ -206,7 +206,26 @@ ASYNC_CASES: list[tuple[str, list[Any], Any]] = [
     ("safe", [5], 5), ("safe", [-1], -1), ("chain", [3], 6), ("chain", [-3], "ERR:ValueError"),
     ("plain", [1], 2),
 ]  # fmt: skip
-MODULES = {"equiv_semantics": CASES, "exc_flow": EXC_CASES, "equiv_async": ASYNC_CASES}
+LIB_CASES: list[tuple[str, list[Any], Any]] = [
+    ("parse", ['{"a": 1, "b": 2}'], 2), ("parse", ["[1, 2, 3]"], -3), ("parse", ["5"], 0),
+    ("parse", ["{oops"], PANIC),
+    ("safe_parse", ['{"b": 1, "a": [1.5, "x", null, true]}'], '{"b": 1, "a": [1.5, "x", null, true]}'),
+    ("safe_parse", ["{"], "invalid"), ("safe_parse", ["[]"], "[]"),
+    ("roundtrip", ['{"k": "é😀", "n": 2.0, "i": 10}'], None), ("roundtrip", ['"a\\nb\\t"'], None),
+    ("dump_dict", [{"z": 1, "a": 2}], '{"z": 1, "a": 2}'), ("dump_dict", [{}], "{}"),
+    ("dump_list", [["a", "é"]], '["a", "\\u00e9"]'),
+    ("field", ['{"a": 5}', "a"], "5"), ("field", ['{"a": 5}', "z"], '"none"'),
+    ("kinds", [1, "s", [1]], [True, False, True, False, True, True]),
+    ("maybe_kind", [3], True), ("maybe_kind", [None], False),
+    ("last_dot", ["a.b.c"], ["a.b", "c"]), ("last_dot", ["abc"], ["abc"]),
+    ("lines", ["a\nb\r\nc"], ["a", "b", "c"]), ("lines", [""], []),
+]  # fmt: skip
+MODULES = {
+    "equiv_semantics": CASES,
+    "exc_flow": EXC_CASES,
+    "equiv_async": ASYNC_CASES,
+    "equiv_library": LIB_CASES,
+}
 
 
 @pytest.mark.parametrize("release", [False, True], ids=["debug", "release"])
