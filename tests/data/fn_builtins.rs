@@ -5,12 +5,8 @@ use indexmap::{IndexMap, IndexSet};
 use python2rust_rt as rt;
 
 pub fn conv(s: String, n: i64, x: f64) -> f64 {
-    s.trim()
-        .parse::<f64>()
-        .expect("ValueError: could not convert string to float")
-        + (s.trim()
-            .parse::<i64>()
-            .expect("ValueError: invalid literal for int()") as f64)
+    rt::or_panic(rt::try_float(s.as_str()))
+        + (rt::or_panic(rt::try_int(s.as_str())) as f64)
         + (n as f64)
         + (rt::float_to_int(x) as f64)
 }

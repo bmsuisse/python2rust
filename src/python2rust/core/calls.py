@@ -40,8 +40,6 @@ LOG_LEVELS = {
     "error": "error", "exception": "error", "critical": "error", "fatal": "error",
 }  # fmt: skip
 PERCENT = re.compile(r"%%|%[sdifr]|%\w")
-EXPECT_INT = "ValueError: invalid literal for int()"
-EXPECT_FLOAT = "ValueError: could not convert string to float"
 
 
 def lit_str(text: str) -> ir.Lit:
@@ -589,8 +587,7 @@ class CallLowerer(ExprLowerer):
             return self.question(ir.rt("try_int", self.as_str(x)), INT, node)
         if ty == STR:
             self.drift("PY2RS045", node, "int(str) panics instead of raising ValueError")
-            parsed = ir.method(ir.method(x, "trim"), "parse", ty=UNKNOWN, turbofish=INT)
-            return expect(parsed, EXPECT_INT, INT)
+            return ir.rt("or_panic", ir.rt("try_int", self.as_str(x)), ty=INT)
         if ty == FLOAT:
             self.drift("PY2RS045", node, "int(float) of NaN/inf/huge values panics")
             return ir.rt("float_to_int", x, ty=INT)
@@ -607,8 +604,7 @@ class CallLowerer(ExprLowerer):
             return self.question(ir.rt("try_float", self.as_str(x)), FLOAT, node)
         if ty == STR:
             self.drift("PY2RS045", node, "float(str) panics instead of raising ValueError")
-            parsed = ir.method(ir.method(x, "trim"), "parse", ty=UNKNOWN, turbofish=FLOAT)
-            return expect(parsed, EXPECT_FLOAT, FLOAT)
+            return ir.rt("or_panic", ir.rt("try_float", self.as_str(x)), ty=FLOAT)
         if ty in (INT, FLOAT):
             return self.coerce(x, FLOAT)
         raise Unsupported("PY2RS019", f"float() of {ty.rust()}", node)
@@ -801,14 +797,15 @@ class CallLowerer(ExprLowerer):
         elif sep is not None:
             head = ir.method(s, "split", self.ref_of(sep))
         else:
-            head = ir.method(s, "split_whitespace")
+            return ir.rt("split_whitespace", self.as_str(s), ty=T("Vec", STR))
         to_s = closure(["p"], ir.method(ir.Var(name="p"), "to_string", ty=STR))
         return self._collect(ir.method(head, "map", to_s), T("Vec", STR))
 
     def _trim(self, name: str, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr]) -> ir.RExpr:
         args = self._argc(node, args, 0, 1)
-        if not args:
-            return ir.method(ir.method(s, name), "to_string", ty=STR)
+        if not args:  # Python's whitespace, which includes U+001C..U+001F
+            helper = {"trim": "strip", "trim_start": "lstrip", "trim_end": "rstrip"}[name]
+            return ir.rt(helper, self.as_str(s), ty=STR)
         has = closure(["c"], ir.method(ir.dup(args[0]), "contains", ir.Var(name="c"), ty=BOOL))
         stripped = ir.method(s, f"{name}_matches", has)
         return ir.method(stripped, "to_string", ty=STR)
@@ -981,6 +978,8 @@ class CallLowerer(ExprLowerer):
         v = arg(d.ty, 1)
         found = ir.method(ir.method(d, "get", self.ref_of(args[0])), "cloned", ty=T("Option", v))
         if len(args) == 1 or (isinstance(args[1], ir.Lit) and args[1].kind == "none"):
+            if v.name == "Option":  # a stored None and a missing key are both None
+                return ir.method(found, "flatten", ty=v)
             return found
         return ir.method(found, "unwrap_or", self.coerce(args[1], v), ty=v)
 

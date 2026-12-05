@@ -10,7 +10,13 @@ pub fn basic(name: String, n: i64) -> String {
 pub fn formats(x: f64, n: i64) -> String {
     format!(
         "{:.2}|{:>6}|{:<4}|{:^7}|{:>05}|{:>8.3}|{:+}",
-        x, n, n, n, n, x, n
+        rt::Fixed(x),
+        n,
+        n,
+        n,
+        n,
+        rt::Fixed(x),
+        n
     )
 }
 

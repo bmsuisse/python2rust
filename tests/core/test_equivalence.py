@@ -155,6 +155,10 @@ def rust_value(value: Any, ann: Any) -> str:
     if ann is int:
         return f"{value}_i64"
     if ann is float:
+        if value != value:
+            return "f64::NAN"
+        if value in (float("inf"), float("-inf")):
+            return "f64::INFINITY" if value > 0 else "f64::NEG_INFINITY"
         return f"{value!r}_f64"
     if ann is str:
         return f'"{rust_escape(value)}".to_string()'
@@ -267,7 +271,19 @@ TRIAL_CASES: list[tuple[str, list[Any], Any]] = [
     ("last_pair", [[(1, "a"), (7, "b"), (2, "c")]], "7b"), ("last_pair", [[]], "-1none"),
     ("param_loop", [9, [1, 2]], 2), ("param_loop", [9, []], 9),
     ("branch_prebound", [True], 2), ("branch_prebound", [False], 100),
-    ("optional_object", [None], [True, False]), ("optional_object", [{"a": None}], [False, True]),
+    ("optional_object", [None], [True, False]),
+    ("quo", [123456.789, 0.0001], None), ("quo", [-7.5, 2.0], -4.0), ("quo", [1.0, 0.0], PANIC),
+    ("rem", [-0.0, 0.3], None), ("rem", [7.5, -2.0], -0.5), ("rem", [1.0, 0.0], PANIC),
+    ("ratio", [1.0, 4.0], 0.25), ("ratio", [1.0, 0.0], PANIC),
+    ("strip_all", ["\x1c x \x1f"], None), ("words", ["a\x1cb\x1d  c\x1f"], ["a", "b", "c"]),
+    ("spaces", ["\x1c\x1f "], True), ("spaces", [""], False),
+    ("money", [2.5], None), ("money", [-1.0], None), ("money", [float("nan")], None), ("money", [float("inf")], None),
+    ("show", [0.30000000000000004, 1e15], "1000000000000000.2"), ("show", [0.1, 0.2], None), ("show", [1e16, 0.0], None),
+    ("show", [123456789.0, 0.000001], None), ("show", [5e-05, 0.0], None),
+    ("parse_int", ["1_000"], 1000), ("parse_int", ["\u0664\u0662"], 42), ("parse_int", [" -7 "], -7),
+    ("parse_int", ["1__0"], PANIC), ("parse_int", ["x"], PANIC), ("parse_float", ["1_0.5"], 10.5),
+    ("parse_float", ["inf"], None), ("lazy", [[1, 2, 3]], 12),
+    ("pick", [{"a": None, "b": 1}, "a"], None), ("pick", [{"b": 1}, "b"], 1), ("pick", [{}, "z"], None), ("optional_object", [{"a": None}], [False, True]),
 ]  # fmt: skip
 VALIDATION_CASES: list[tuple[str, list[Any], Any]] = [
     ("row", ['{"name": "  n  "}'], None),

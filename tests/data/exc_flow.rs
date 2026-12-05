@@ -106,10 +106,7 @@ pub fn number(s: String) -> f64 {
         Ok(()) => {}
         Err(err1_0) if err1_0.is_a(&rt::kinds::VALUE_ERROR) => {
             return if false {
-                "nan"
-                    .trim()
-                    .parse::<f64>()
-                    .expect("ValueError: could not convert string to float")
+                rt::or_panic(rt::try_float("nan"))
             } else {
                 -1.0
             };

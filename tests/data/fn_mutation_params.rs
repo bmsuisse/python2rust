@@ -30,7 +30,7 @@ pub fn forward(xs: &mut Vec<i64>) -> i64 {
 }
 
 pub fn reassign(mut s: String, mut n: i64) -> String {
-    s = s.trim().to_string();
+    s = rt::strip(s.as_str());
     n = rt::sub(n, 1);
     format!("{}{}", s, n.to_string())
 }

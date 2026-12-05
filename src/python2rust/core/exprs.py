@@ -178,8 +178,10 @@ class ExprLowerer(Lowerer):
             fa, fb = self.coerce(a, FLOAT), self.coerce(b, FLOAT)
             if self.catches("ZeroDivisionError"):
                 return self.question(ir.rt("try_div", fa, fb), FLOAT, node)
-            self.drift("PY2RS046", node, "float division")
-            return bin_("/", fa, fb, FLOAT)
+            if isinstance(fb, ir.Lit) and fb.value:  # a non-zero literal divisor cannot raise
+                return bin_("/", fa, fb, FLOAT)
+            self.drift("PY2RS046", node, "float division by zero panics")
+            return ir.rt("div", fa, fb, ty=FLOAT)
         if op in (ast.FloorDiv, ast.Mod):
             return self._floor_op(op, a, b, ty, node)
         if op is ast.Pow:
@@ -202,7 +204,11 @@ class ExprLowerer(Lowerer):
     def _floor_op(self, op: type, a: ir.RExpr, b: ir.RExpr, ty: RType, node: ast.AST) -> ir.RExpr:
         floor = op is ast.FloorDiv
         if ty == FLOAT:
-            return ir.rt("floordiv_f" if floor else "floormod_f", a, b, ty=FLOAT)
+            name = "floordiv_f" if floor else "floormod_f"
+            if self.catches("ZeroDivisionError"):
+                return self.question(ir.rt(f"try_{name}", a, b), FLOAT, node)
+            self.drift("PY2RS046", node, "float floor division/modulo by zero panics")
+            return ir.rt(name, a, b, ty=FLOAT)
         if nonneg(a) and (ir.lit_int(b) or 0) > 0:
             return bin_("/" if floor else "%", a, b, INT)
         if self.catches("ZeroDivisionError"):
