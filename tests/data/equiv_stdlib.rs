@@ -36,18 +36,18 @@ pub fn year_of(s: String) -> String {
     "none".to_string()
 }
 
-pub fn parts(s: String) -> Vec<String> {
-    rt::or_panic(rt::re::findall(
+pub fn parts(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::or_panic(rt::re::findall(
         "\\w+".to_string().as_str(),
         s.clone().as_str(),
-    ))
+    )))
 }
 
-pub fn split_commas(s: String) -> Vec<String> {
-    rt::or_panic(rt::re::split(
+pub fn split_commas(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::or_panic(rt::re::split(
         "\\s*,\\s*".to_string().as_str(),
         s.clone().as_str(),
-    ))
+    )))
 }
 
 pub fn swap(s: String) -> String {

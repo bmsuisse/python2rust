@@ -16,7 +16,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field, replace
 
-from ..ir.rtypes import RType
+from ..ir.rtypes import SHARED, RType
 from ..ir.types import dotted
 
 Rule = tuple[str, int | float | str | None]
@@ -142,6 +142,14 @@ class FieldPlan:
     constrained: bool = False  # constructing the model must validate too
 
 
+def _deshare(ty: RType) -> RType:
+    """The value type of a field: the `Shared` handle around lists, dicts and models is not part of
+    what the validation rules talk about."""
+    while ty.name == SHARED:
+        ty = ty.args[0]
+    return RType(ty.name, tuple(_deshare(a) for a in ty.args))
+
+
 def _base(ty: RType) -> RType:
     while ty.name in ("Option", "Vec") and ty.args:
         ty = ty.args[0]
@@ -203,6 +211,7 @@ def plan_field(
     bigint_ok: bool,
 ) -> FieldPlan:
     """What Pydantic does for one field of a BaseModel, and how much of it Rust will do."""
+    ty = _deshare(ty)
     plan = FieldPlan()
     plan.problems += [f"annotation metadata {m}" for m in unknown_meta]
     inner = ty.args[0] if ty.name == "Option" else ty

@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass, field
+from graphlib import CycleError, TopologicalSorter
 
 from ..ir import nodes as ir
 from ..ir.rtypes import BOOL, FLOAT, INT, STR, T, peel
@@ -138,7 +140,8 @@ def lower_const(
     declared = mapper.map(ann, rust) if ann is not None else None
     try:
         if (
-            isinstance(value, (ast.List, ast.Tuple))
+            not lw.shared
+            and isinstance(value, (ast.List, ast.Tuple))
             and value.elts
             and len({_literal_kind(e) for e in value.elts}) == 1
             and _literal_kind(value.elts[0])
@@ -155,6 +158,14 @@ def lower_const(
             ty = declared
         if ty.name in ("Iter", "Fn", "Future"):
             raise Unsupported("PY2RS032", f"module value {name} is a lazy {ty.name}", stmt)
+        if ty.known and lw.shared and lw.mutable_ty(ty):
+            # a Python object at module level: one handle for the whole program (one thread)
+            stored, init = lw.store_ty(ty), ownership.expr(e, True)
+            if ctx.cfg.shared == "arc":
+                ctx.consts[name] = ConstInfo(f"(&*{rust}).clone()", stored, False)
+                return [ir.Const(rust, stored, init, "static", "pub ", span=span)]
+            ctx.consts[name] = ConstInfo(f"{rust}.with(rt::Shared::clone)", stored, False)
+            return [ir.Const(rust, stored, init, "thread_static", "pub ", span=span)]
         if ty.known and not (_const_evaluable(e) and ty in (INT, FLOAT, BOOL, STR)):
             if name in ctx.mutated_globals:
                 raise Unsupported(
@@ -293,6 +304,8 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             slots.append(ir.CommentItem(comments))
         start = ctx.col.mark()
         name = getattr(stmt, "name", "<module>")
+        if not isinstance(name, str):  # `type X = ...` keeps its name in a Name node
+            name = getattr(name, "id", "<module>")
         deep = ast_depth(stmt)
         if deep > ctx.cfg.max_depth:
             slots.append(
@@ -331,6 +344,13 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             lowered = lower_function(ctx, mapper, slot.node, slot.sig, slot.ana)
         module.items += [*mapper.flush(), *lowered]
         if slot.node.name == SCRIPT_FN:
+            calls = [
+                ir.ExprS(ir.Call(func=ir.Path(path=path), args=[], ty=ir.UNIT))
+                for path in _dependency_inits(ctx)
+            ]
+            for item in lowered:  # imported modules run first, like Python's import
+                if isinstance(item, ir.Function) and item.name == SCRIPT_FN:
+                    item.body = [*calls, *item.body]
             module.items += _entry_items(ctx, slot.sig)
             continue
         functions.add(slot.node.name)
@@ -342,7 +362,19 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if result.items:
             cfg_test = ir.Attribute("cfg", [("test", None)])
             module.items.append(ir.ModItem("tests", result.items, [cfg_test], ["use super::*;"]))
+    first_async = next((n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)), None)
+    if first_async is not None and ctx.cfg.shared == "rc":
+        ctx.col.diag(
+            "PY2RS060",
+            first_async,
+            "async code: handles are Rc; use shared = 'arc' if the runtime needs Send futures",
+            severity="info",
+            construct="shared",
+        )
+    _mark_recursion_drift(ctx, tree, functions)
     dirty = _count_clean(ctx, tree, stats, functions)
+    stats["functions_clean_if_init_run"] = stats["functions_clean"]
+    stats["models_clean_if_init_run"] = stats["models_clean"]
     cells = any(kind == "cell" for kind, *_ in ctx.value_steps.values())
     if script.effects or cells:
         stats["module_init_effects"] = 1
@@ -379,13 +411,58 @@ def _run_function(
         if kind in ("cell", "stub")
     ]
     ordered = sorted([*((st.lineno, st) for st in script.stmts), *steps], key=lambda pair: pair[0])
-    if not ordered:
+    if not ordered and not _dependency_inits(ctx):
         return None
+    if not ordered:  # only imported modules to initialise
+        ordered = [(1, ast.Pass(lineno=1, col_offset=0, end_lineno=1, end_col_offset=0))]
     nodes = []
     for line, st in ordered:
         st.lineno = st.end_lineno = line if isinstance(st, ast.Expr) else st.lineno
         nodes.append(st)
     return _synthetic(SCRIPT_FN, nodes, True)
+
+
+def _dependency_inits(ctx: Ctx) -> list[str]:
+    """Rust paths of the `py2rs_module_init` of the imported project modules that have one, in the
+    order Python imports them."""
+    if ctx.project is None:
+        return []
+    index = ctx.project.index
+    return [
+        f"{index.rust_path(dep)}::py2rs_module_init"
+        for dep in ctx.init_deps
+        if dep != ctx.project.module and dep in index.modules and index.modules[dep].has_init
+    ]
+
+
+def _mark_recursion_drift(ctx: Ctx, tree: ast.Module, functions: set[str]) -> None:
+    nodes = {
+        n.name: n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name in functions
+    }
+    graph = TopologicalSorter(
+        {
+            name: {
+                call.func.id
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id in nodes
+            }
+            for name, node in nodes.items()
+        }
+    )
+    with suppress(CycleError):
+        graph.prepare()  # acyclic functions can still be removed
+    remaining = set(nodes)
+    while ready := graph.get_ready():
+        remaining.difference_update(ready)
+        graph.done(*ready)
+    for name in sorted(remaining):
+        with ctx.col.enclosing(name):
+            ctx.col.drift("PY2RS061", nodes[name], "recursive calls")
+        ctx.status[name] = ctx.status_mod[name] = False
 
 
 def _count_clean(ctx: Ctx, tree: ast.Module, stats: Counter[str], functions: set[str]) -> set[str]:
@@ -625,8 +702,8 @@ def _entry_items(ctx: Ctx, sig: FuncSig) -> list[ir.Item]:
     items.append(
         ir.Const(
             "PY2RS_INIT",
-            T("std::sync::Once"),
-            ir.Path(path="std::sync::Once::new()"),
+            T("rt::ModuleInit"),
+            ir.Path(path="rt::ModuleInit::new()"),
             "static_plain",
             "",
         )
@@ -778,20 +855,28 @@ def lower_cell(
     except Unsupported as exc:
         return [todo_item(ctx, "PY2RS032", stmt, exc.construct, "const")]
     accessor = f"py2rs_get_{rust.lower()}"
+    local = lw.shared and lw.mutable_ty(ty) and ctx.cfg.shared != "arc"  # Rc is not Sync
+    ty = lw.store_ty(ty)
+    ctx.value_steps[name] = ("cell", (value, ty, local), stmt.lineno)
+    args: list[ir.RExpr] = [
+        ir.Ref(operand=ir.Path(path=rust)),
+        ir.lit("str", name, STR),
+        ir.Path(path="py2rs_module_init"),
+    ]
+    if local:
+        ctx.consts[name] = ConstInfo(f"{accessor}()", ty, False, accessor)
+        cell_ty = T(f"std::cell::OnceCell<{ty.rust()}>")
+        cell = ir.Const(
+            rust, cell_ty, ir.Path(path="std::cell::OnceCell::new()"), "thread_static", "pub ",
+            span=span,
+        )  # fmt: skip
+        fetch = ir.Call(func=ir.Path(path="rt::module_value_tl"), args=args, ty=ty)
+        return [cell, ir.Function(accessor, [], ty, [ir.Return(fetch, True)])]
     ctx.consts[name] = ConstInfo(f"{accessor}()", ty, True, accessor)
-    ctx.value_steps[name] = ("cell", (value, ty), stmt.lineno)
     cell = ir.Const(rust, ty, ir.Path(path="std::sync::OnceLock::new()"), "cell", "pub ", span=span)
-    fetch = ir.Call(
-        func=ir.Path(path="rt::module_value"),
-        args=[
-            ir.Ref(operand=ir.Path(path=rust)),
-            ir.lit("str", name, STR),
-            ir.Path(path="py2rs_module_init"),
-        ],
-        ty=T(f"&'static {ty.rust()}"),
-    )
-    getter = ir.Function(accessor, [], T(f"&'static {ty.rust()}"), [ir.Return(fetch, True)])
-    return [cell, getter]
+    ref_ty = T(f"&'static {ty.rust()}")
+    fetch = ir.Call(func=ir.Path(path="rt::module_value"), args=args, ty=ref_ty)
+    return [cell, ir.Function(accessor, [], ref_ty, [ir.Return(fetch, True)])]
 
 
 def _alias(

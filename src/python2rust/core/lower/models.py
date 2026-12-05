@@ -62,6 +62,18 @@ def _bases(node: ast.ClassDef) -> list[str]:
     return [dotted(b).split(".")[-1] for b in node.bases]
 
 
+def _frozen_config(node: ast.ClassDef) -> bool:
+    """`model_config = ConfigDict(frozen=True)` in the class body (inheritance is not followed)."""
+    for stmt in node.body:
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets
+        ):
+            value = stmt.value
+            if isinstance(value, ast.Call):
+                return any(k.arg == "frozen" and _const(k.value) is True for k in value.keywords)
+    return False
+
+
 def _frozen_dataclass(node: ast.ClassDef) -> bool:
     return any(
         isinstance(d, ast.Call)
@@ -98,7 +110,9 @@ def register_class(ctx: Ctx, node: ast.ClassDef) -> None:
     elif kind == "exception":
         ctx.exceptions[node.name] = _bases(node)[0]
     elif kind != "plain":
-        ctx.models[node.name] = ModelInfo(camel(node.name))
+        info = ModelInfo(camel(node.name))
+        info.frozen = kind == "namedtuple" or _frozen_dataclass(node) or _frozen_config(node)
+        ctx.models[node.name] = info
 
 
 def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult:
@@ -251,6 +265,10 @@ def _enum_value(node: ast.expr, member: str, is_str: bool, counter: int) -> str 
 
 # -- structs ------------------------------------------------------------------------------
 def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list[ir.Item]:
+    if node.name not in ctx.models:  # a base class imported from another module made it a model
+        register = ModelInfo(camel(node.name))
+        register.frozen = _frozen_dataclass(node) or _frozen_config(node)
+        ctx.models[node.name] = register
     info = ctx.models[node.name]
     parents = [ctx.models[b] for b in _bases(node) if b in ctx.models and ctx.models[b] is not info]
     inherited = next((p.config for p in parents if isinstance(p.config, ModelFlags)), None)
@@ -289,7 +307,9 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
             )
     info.ir_fields = list(fields)
     info.source = kind
-    info.frozen = flags.frozen or any(p.frozen for p in parents) or _frozen_dataclass(node)
+    info.frozen = (
+        info.frozen or flags.frozen or any(p.frozen for p in parents) or _frozen_dataclass(node)
+    )
     if flags.problems:
         info.unchecked = True
         extra += [

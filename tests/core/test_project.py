@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -110,3 +111,52 @@ def test_project_compiles_and_its_tests_pass(shop, tmp_path: Path, target_dir: P
     assert ok, out[-3000:]
     assert "shop::pytest_pricing::tests::test_total ... ok" in out
     assert "shop::pytest_pricing::tests::test_item ... ok" in out
+
+
+@pytest.mark.rustc
+def test_imported_modules_run_their_import_time_code_first_and_once(
+    tmp_path: Path, target_dir: Path
+) -> None:
+    """Python prints base, config, then main: each module's init runs once, dependencies first."""
+    import subprocess
+    import sys
+
+    from rustcheck import CARGO_TOML, rt_dep
+
+    root = tmp_path / "proj"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "__init__.py").write_text("")
+    (root / "app" / "base.py").write_text('print("base init")\n\n\ndef b() -> int:\n    return 1\n')
+    (root / "app" / "config.py").write_text(
+        'from app.base import b\n\nprint("config init")\nLEVEL: int = b() + 1\n'
+    )
+    (root / "app" / "tool.py").write_text('from app.base import b\n\nprint("tool init")\n')
+    (root / "app" / "entry.py").write_text(
+        "from app.config import LEVEL\nfrom app import tool\nfrom app.base import b\n\n"
+        'print("entry init")\n\n\ndef main() -> None:\n    print(LEVEL, b())\n\n\n'
+        'if __name__ == "__main__":\n    main()\n'
+    )
+    expected = subprocess.run(
+        [sys.executable, "-c", "import runpy; runpy.run_module('app.entry', run_name='__main__')"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert expected == ["base init", "config init", "tool init", "entry init", "2 1"]
+    result = translate_project(str(root), ["app/**/*.py"], Config())
+    crate = tmp_path / "crate"
+    for rel, text in result.layout.items():
+        (crate / "src" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (crate / "src" / rel).write_text(text)
+    (crate / "src" / "main.rs").write_text("fn main() { scratch::app::entry::py2rs_main(); }\n")
+    (crate / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=rt_dep()))
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
+    done = subprocess.run(
+        ["cargo", "run", "--quiet", "--color=never"],
+        cwd=crate,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr[-1500:]
+    assert done.stdout.splitlines() == expected

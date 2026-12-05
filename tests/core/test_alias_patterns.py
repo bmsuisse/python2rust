@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from rustcheck import CARGO_TOML, check_modules, rt_dep
 
-from python2rust.core import translate_source
+from python2rust.core import Config, translate_source
 
 pytestmark = pytest.mark.rustc
 
@@ -101,3 +101,34 @@ def test_alias_patterns_match_cpython_or_stop_at_a_todo(tmp_path: Path, target_d
         if not (translated[name].todos and "python2rust t" in got.stderr):
             silent.append((name, want.strip(), got.stdout.strip()))
     assert not silent, silent
+
+
+def test_arc_handles_build_and_agree_with_cpython(tmp_path: Path, target_dir: Path) -> None:
+    """shared = "arc": Shared<T> is an Arc<RwLock<T>>, module objects are plain statics."""
+    from conftest import DATA
+
+    source = (DATA / "programs" / "29_alias_patterns.py").read_text()
+    source += "\nG: list[int] = [1, 2]\nG.append(3)\n\n\ndef g() -> int:\n    return len(G)\n"
+    result = translate_source(source, "m.py", Config(shared="arc"))
+    assert not result.todos and "arc" in result.required_features
+    work = tmp_path / "arc"
+    (work / "src").mkdir(parents=True)
+    manifest = CARGO_TOML.format(rt_dep=rt_dep()).replace(
+        'features = ["all"]', 'features = ["all", "arc"]'
+    )
+    (work / "Cargo.toml").write_text(manifest)
+    (work / "src" / "m.rs").write_text(result.rust)
+    (work / "src" / "main.rs").write_text("mod m;\nfn main() { m::py2rs_main(); }\n")
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
+    done = subprocess.run(
+        ["cargo", "run", "--quiet", "--color=never"],
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr[-1500:]
+    py = tmp_path / "p.py"
+    py.write_text(source)
+    want = subprocess.run([sys.executable, "-I", str(py)], capture_output=True, text=True).stdout
+    assert done.stdout == want

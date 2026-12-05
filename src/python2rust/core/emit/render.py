@@ -42,7 +42,9 @@ def _prec(e: ir.RExpr) -> int:
             return PREC[e.op]
         case ir.Ref() if e.elide:
             return _prec(e.operand)
-        case ir.Un() | ir.Ref() | ir.Deref():
+        case ir.Borrow() if not e.deref:
+            return POSTFIX
+        case ir.Un() | ir.Ref() | ir.Deref() | ir.Borrow():
             return UNARY
         case ir.Lit() if (
             isinstance(e.value, int | float)
@@ -139,6 +141,9 @@ def _expr(e: ir.RExpr) -> str:
             return f"&{'mut ' if e.mut else ''}{expr(e.operand, UNARY)}"
         case ir.Deref():
             return f"*{expr(e.operand, UNARY)}"
+        case ir.Borrow():
+            call = f"{expr(e.operand, POSTFIX)}.{'borrow_mut' if e.mut else 'borrow'}()"
+            return f"*{call}" if e.deref else call
         case ir.Closure():
             body = _expr(e.body) if not isinstance(e.body, ir.StructLit) else f"({_expr(e.body)})"
             return f"{'move ' if e.move else ''}|{', '.join(pat(p) for p in e.params)}| {body}"
@@ -424,6 +429,11 @@ def _const(c: ir.Const) -> list[str]:
         return [
             *out,
             f"{c.vis}static {c.name}: std::sync::OnceLock<{c.ty.rust()}> = {expr(c.value)};",
+        ]
+    if c.kind == "thread_static":
+        return [
+            *out,
+            f"thread_local! {{ {c.vis}static {c.name}: {c.ty.rust()} = {expr(c.value)}; }}",
         ]
     if c.kind == "static_plain":
         return [*out, f"{c.vis}static {c.name}: {c.ty.rust()} = {expr(c.value)};"]

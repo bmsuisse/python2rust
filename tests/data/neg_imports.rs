@@ -15,7 +15,7 @@ pub fn dump(x: i64) -> String {
     rt::json_dumps(&serde_json::json!(x))
 }
 
-pub fn count(words: Vec<String>) -> i64 {
+pub fn count(words: rt::Shared<Vec<String>>) -> i64 {
     todo!(
         "python2rust tf4686f83 PY2RS019: call to unknown function Counter() at neg_imports.py:18"
     );

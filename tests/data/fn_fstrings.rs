@@ -41,11 +41,11 @@ pub fn nested(a: i64, b: i64) -> String {
     format!("{} + {} = {} ({})", a, b, rt::add(a, b), a.to_string())
 }
 
-pub fn conv(n: i64, x: f64, flag: bool) -> Vec<String> {
-    vec![
+pub fn conv(n: i64, x: f64, flag: bool) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(vec![
         n.to_string(),
         rt::fmt_float(x),
         rt::fmt_bool(flag),
         rt::repr_str("it's"),
-    ]
+    ])
 }

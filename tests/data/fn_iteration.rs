@@ -4,24 +4,30 @@
 use indexmap::IndexMap;
 use python2rust_rt as rt;
 
-pub fn indexed(names: Vec<String>) -> Vec<String> {
+pub fn indexed(names: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
     let mut out: Vec<_> = Vec::new();
     for (i, name) in names
+        .borrow()
         .iter()
         .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
         .enumerate()
         .map(|(i, x)| (i as i64, x.clone()))
     {
         out.push(format!("{}:{}", i, name));
     }
-    out
+    rt::Shared::new(out)
 }
 
-pub fn indexed_from_one(names: Vec<String>) -> i64 {
+pub fn indexed_from_one(names: rt::Shared<Vec<String>>) -> i64 {
     let mut n: i64 = 0;
     for (i, _) in names
+        .borrow()
         .iter()
         .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
         .enumerate()
         .map(|(i, x)| ((i as i64) + 1, x.clone()))
     {
@@ -30,24 +36,47 @@ pub fn indexed_from_one(names: Vec<String>) -> i64 {
     n
 }
 
-pub fn pairs(a: Vec<i64>, b: Vec<String>) -> Vec<String> {
+pub fn pairs(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
     let mut out: Vec<_> = Vec::new();
-    for (x, y) in a.iter().cloned().zip(b.iter().cloned()) {
+    for (x, y) in a
+        .borrow()
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .zip(b.borrow().iter().cloned().collect::<Vec<_>>().into_iter())
+    {
         out.push(y.repeat(x.max(0) as usize));
     }
-    out
+    rt::Shared::new(out)
 }
 
-pub fn dump(d: IndexMap<String, i64>) -> i64 {
+pub fn dump(d: rt::Shared<IndexMap<String, i64>>) -> i64 {
     let mut n: i64 = 0;
-    for (k, v) in d.iter().map(|(k, v)| (k.clone(), v.clone())) {
+    for (k, v) in {
+        let py2rs_iter = d
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter();
+        py2rs_iter
+    } {
         n = rt::add(n, rt::add(k.chars().count() as i64, v));
     }
     n
 }
 
-pub fn backwards(xs: Vec<i64>) -> Vec<i64> {
-    xs.iter().cloned().rev().collect::<Vec<i64>>()
+pub fn backwards(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
+    rt::Shared::new(
+        xs.borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<i64>>(),
+    )
 }
 
 pub fn chars(s: String) -> i64 {

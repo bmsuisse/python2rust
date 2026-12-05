@@ -45,14 +45,14 @@ pub fn check(n: i64) -> Result<i64, rt::PyError> {
     Ok(rt::mul(n, 2))
 }
 
-pub fn lookup(d: IndexMap<String, i64>, k: String) -> Result<i64, rt::PyError> {
-    if !d.contains_key(&k) {
+pub fn lookup(d: rt::Shared<IndexMap<String, i64>>, k: String) -> Result<i64, rt::PyError> {
+    if !d.borrow().contains_key(&k) {
         return Err(rt::PyError::new(&NOT_FOUND, format!("missing {}", k)));
     }
-    Ok(d[&k])
+    Ok(d.borrow()[&k])
 }
 
-pub fn safe_lookup(d: IndexMap<String, i64>, k: String) -> i64 {
+pub fn safe_lookup(d: rt::Shared<IndexMap<String, i64>>, k: String) -> i64 {
     let res1: Result<(), rt::PyError> = 'try1: {
         return match lookup(d.clone(), k.clone()) {
             Ok(v) => v,
@@ -72,7 +72,7 @@ pub fn safe_lookup(d: IndexMap<String, i64>, k: String) -> i64 {
     unreachable!("safe_lookup: the body ended without a return");
 }
 
-pub fn catch_base(d: IndexMap<String, i64>, k: String) -> String {
+pub fn catch_base(d: rt::Shared<IndexMap<String, i64>>, k: String) -> String {
     let res1: Result<(), rt::PyError> = 'try1: {
         match lookup(d.clone(), k.clone()) {
             Ok(v) => v,

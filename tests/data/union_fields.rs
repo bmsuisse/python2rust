@@ -12,7 +12,7 @@ pub struct Value {
     pub amount: f64,
     #[serde(default)]
     pub maybe: Option<IntOrStr>,
-    pub data: StrOrListStr,
+    pub data: StrOrRtShared,
 }
 
 #[derive(Deserialize)]
@@ -22,7 +22,7 @@ struct __ValueWire {
     pub amount: f64,
     #[serde(default)]
     pub maybe: Option<IntOrStr>,
-    pub data: StrOrListStr,
+    pub data: StrOrRtShared,
 }
 
 impl From<rt::pydantic::Object<__ValueWire>> for Value {
@@ -51,9 +51,9 @@ pub enum IntOrStr {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum StrOrListStr {
+pub enum StrOrRtShared {
     Str(String),
-    ListStr(Vec<String>),
+    RtShared(rt::Shared<Vec<String>>),
 }
 
 pub fn check_value_amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {

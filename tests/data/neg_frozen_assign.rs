@@ -33,14 +33,14 @@ pub struct Point {
     pub x: i64,
 }
 
-pub fn rename(f: &mut Frozen) -> String {
+pub fn rename(mut f: Frozen) -> String {
     todo!(
         "python2rust t9fe62362 PY2RS018: assignment to name of a frozen Frozen raises at neg_frozen_assign.py:17"
     );
     f.name.clone()
 }
 
-pub fn r#move(p: &mut Point) -> i64 {
+pub fn r#move(mut p: Point) -> i64 {
     todo!(
         "python2rust ta5b2fa0e PY2RS018: assignment to x of a frozen Point raises at neg_frozen_assign.py:22"
     );

@@ -6,7 +6,7 @@ import ast
 from collections.abc import Callable
 
 from ..frontend.names import camel, variant_name
-from ..lower.context import Ctx
+from ..lower.context import Ctx, ModelInfo
 from . import nodes as ir
 from .rtypes import (
     BOOL,
@@ -15,6 +15,7 @@ from .rtypes import (
     INT,
     MAP,
     SET,
+    SHARED,
     STR,
     UNIT,
     UNKNOWN,
@@ -95,6 +96,14 @@ class TypeMapper:
             return self._named(node, hint)
         return self._unknown(node)
 
+    def shared(self, ty: RType) -> RType:
+        """A Python list/dict/set/instance is a handle (`Shared<T>`), unless shared = "off"."""
+        return T(SHARED, ty) if self.ctx.cfg.shared != "off" else ty
+
+    def shared_model(self, info: ModelInfo) -> RType:
+        ty = T(info.rust)
+        return ty if info.frozen else self.shared(ty)
+
     def _forward(self, node: ast.Constant, hint: str) -> RType:
         try:
             inner = ast.parse(str(node.value), mode="eval").body
@@ -135,9 +144,10 @@ class TypeMapper:
             from ..frontend.project_imports import bring_in
 
             bring_in(self.ctx, member[0], member[0].name)
-            return T(member[0].obj.rust)
+            obj = member[0].obj
+            return self.shared_model(obj) if member[0].kind == "model" else T(obj.rust)
         if name in self.ctx.models:
-            return T(self.ctx.models[name].rust)
+            return self.shared_model(self.ctx.models[name])
         if name in self.ctx.enums:
             return T(self.ctx.enums[name].rust)
         if name in self.ctx.opaque:
@@ -159,13 +169,13 @@ class TypeMapper:
         if head in WRAPPERS and args:
             return sub(args[0])
         if head in LISTS:
-            return T("Vec", sub(args[0]) if args else self._any(node))
+            return self.shared(T("Vec", sub(args[0]) if args else self._any(node)))
         if head in SETS:
-            return T(SET, sub(args[0]) if args else self._any(node))
+            return self.shared(T(SET, sub(args[0]) if args else self._any(node)))
         if head in DICTS:
             if len(args) == 2:
-                return T(MAP, sub(args[0]), sub(args[1]))
-            return T(MAP, STR, self._any(node))
+                return self.shared(T(MAP, sub(args[0]), sub(args[1])))
+            return self.shared(T(MAP, STR, self._any(node)))
         if head in ("tuple", "Tuple"):
             return self._tuple(args, node, hint)
         if head == "Callable" and len(args) == 2 and isinstance(args[0], ast.List):

@@ -12,8 +12,8 @@ from importlib import resources
 from typing import TypedDict
 
 from ..config import Config
-from ..diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
-from ..frontend.module import build_module
+from ..diagnostics import DIAGNOSTIC_CODES, DRIFT_CODES, Collector, Diagnostic, Todo
+from ..frontend.module import _rust_name, build_module
 from ..frontend.symbols import ProjectContext, export_symbols
 from ..ir.types import TypeMapper
 from ..lower.context import Ctx
@@ -52,6 +52,18 @@ class TranslateResult:
 def runtime_source() -> str:
     """The python2rust-rt crate source (for `vendor_runtime` and for writing a standalone file)."""
     return resources.files("python2rust.core").joinpath("rt_lib.rs").read_text(encoding="utf-8")
+
+
+MAX_FORMAT_CLOSURE_DEPTH = 12
+
+
+def _closure_depth(tree: ast.AST, depth: int = 0) -> int:
+    """The deepest nesting of lambdas below `tree`."""
+    deepest = depth
+    for child in ast.iter_child_nodes(tree):
+        here = depth + isinstance(child, ast.Lambda)
+        deepest = max(deepest, _closure_depth(child, here))
+    return deepest
 
 
 def format_rust(text: str, timeout: float = 30.0) -> tuple[str, str | None]:
@@ -157,6 +169,8 @@ def _failure(
         "models_clean": 0,
         "models_clean_modulo_int_range": 0,
         "module_init_effects": 0,
+        "functions_clean_if_init_run": 0,
+        "models_clean_if_init_run": 0,
         "todo_count": 0,
     }
     return TranslateResult(f"// python2rust {text} ({path})\n", (diag,), (), stats)
@@ -175,6 +189,7 @@ def translate_source(
     this module's exports are recorded in the project's symbol table.
     """
     cfg = config or Config()
+    source = source.removeprefix("\ufeff")  # CPython accepts a UTF-8 byte order mark
     if len(source.encode("utf-8", errors="replace")) > cfg.max_source_bytes:
         return _failure(
             path, "PY2RS050", f"input is larger than the {cfg.max_source_bytes} byte limit"
@@ -193,6 +208,15 @@ def _translate(
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         return _syntax_error(exc, path)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and any("\ud800" <= ch <= "\udfff" for ch in node.value)
+        ):
+            return _failure(
+                path, "PY2RS062", DIAGNOSTIC_CODES["PY2RS062"], node.lineno, node.col_offset
+            )
     col = Collector(path, source)
     ctx = Ctx(cfg, col)
     if cfg.int_overflow not in ("checked", "wrapping", "native"):
@@ -205,14 +229,22 @@ def _translate(
         )
     ctx.load_comments()
     ctx.project = project
+    if cfg.shared == "arc":
+        ctx.features.add("arc")  # the runtime's Shared<T> is an Arc<RwLock<T>>
     build = build_module(tree, ctx, TypeMapper(ctx))
     if project is not None:
         project.index.modules[project.module] = export_symbols(ctx, build.module, project)
     runtime = runtime_source() if cfg.vendor_runtime else None
     text = render_module(build.module, path, runtime, cfg.set_type)
+    unformatted = False
     if cfg.format:
-        text, error = format_rust(text)
+        depth = _closure_depth(tree)
+        if depth > MAX_FORMAT_CLOSURE_DEPTH:  # rustfmt needs minutes for deeply nested closures
+            error = f"skipped: {depth} nested lambdas make rustfmt too slow"
+        else:
+            text, error = format_rust(text)
         if error:
+            unformatted = True
             col.diag("PY2RS031", None, f"rustfmt: {error}")
     text, source_map = extract_markers(text, path)
     todos = _finish_todos(col, text)
@@ -225,8 +257,14 @@ def _translate(
             "models_clean",
             "models_clean_modulo_int_range",
             "module_init_effects",
+            "functions_clean_if_init_run",
+            "models_clean_if_init_run",
         )
     }
+    if unformatted:  # the marker lines may not be where `todos` says: never count it clean
+        for key in ("functions_clean", "models_clean", "models_clean_modulo_int_range"):
+            stats[key] = 0
+        build.not_clean = tuple(sorted({_rust_name(ctx, n) for n in ctx.status}))
     stats["todo_count"] = len(todos)
     for t in todos:
         stats[f"todo.{t.code}"] = stats.get(f"todo.{t.code}", 0) + 1

@@ -417,6 +417,18 @@ impl PyError {
         PyError { kind, message, cause: None }
     }
 
+    /// `repr(e)`: the class name and the repr of its argument, like `KeyError('k')`.
+    pub fn repr(&self) -> String {
+        let arg = if self.kind.is_a(&kinds::KEY_ERROR) {
+            self.message.clone() // already the repr of the key
+        } else if self.message.is_empty() {
+            String::new()
+        } else {
+            repr_str(&self.message)
+        };
+        format!("{}({arg})", self.kind.name)
+    }
+
     /// An exception raised without arguments: `str(e)` is empty.
     pub fn bare(kind: &'static ExcKind) -> Self {
         PyError { kind, message: String::new(), cause: None }
@@ -1111,25 +1123,37 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Shared<T> {
 }
 
 // -- module init: import-time code runs once, in source order ----------------------------------
-thread_local! {
-    static IN_MODULE_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// The state of one module's import-time code: not started, running, done.
+pub struct ModuleInit(std::sync::atomic::AtomicU8);
+
+impl ModuleInit {
+    pub const fn new() -> Self {
+        ModuleInit(std::sync::atomic::AtomicU8::new(0))
+    }
 }
 
-/// Run `f` (the module's import-time statements) exactly once, however often and from however
-/// many threads this is called.
-pub fn module_init(once: &'static std::sync::Once, f: impl FnOnce()) {
-    once.call_once(|| {
-        IN_MODULE_INIT.with(|c| c.set(true));
+impl Default for ModuleInit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Run `f` (the module's import-time statements) once. Called again while it runs (a module that
+/// imports itself through a cycle) it returns at once: Python also hands out the partly
+/// initialised module. Another thread arriving while it runs does not wait.
+pub fn module_init(m: &'static ModuleInit, f: impl FnOnce()) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if m.0.compare_exchange(0, 1, SeqCst, SeqCst).is_ok() {
         f();
-        IN_MODULE_INIT.with(|c| c.set(false));
-    });
+        m.0.store(2, SeqCst);
+    }
 }
 
 /// `module_init` for `python module.py` (`if __name__ == "__main__"` blocks run): panics when the
 /// import-time code already ran without them, instead of silently skipping the main block.
-pub fn module_main(once: &'static std::sync::Once, f: impl FnOnce()) {
+pub fn module_main(m: &'static ModuleInit, f: impl FnOnce()) {
     let mut ran = false;
-    module_init(once, || {
+    module_init(m, || {
         ran = true;
         f();
     });
@@ -1137,22 +1161,48 @@ pub fn module_main(once: &'static std::sync::Once, f: impl FnOnce()) {
 }
 
 /// Read a module value; if the module init has not run yet it runs now (so a crate that only
-/// calls one function still sees the values). During the init, reading a value that is not
-/// assigned yet is Python's NameError.
+/// calls one function still sees the values). A value that is still unassigned after that (we are
+/// inside the init, before its statement) is Python's NameError.
 pub fn module_value<T>(cell: &'static std::sync::OnceLock<T>, name: &str, init: fn()) -> &'static T {
     if let Some(v) = cell.get() {
         return v;
-    }
-    if IN_MODULE_INIT.with(|c| c.get()) {
-        panic!("NameError: name '{name}' is not defined");
     }
     init();
     cell.get().unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
 }
 
+/// `module_value` for a value that is not `Sync` (a `Shared` handle): a thread-local cell; the
+/// result is a clone of the handle.
+pub fn module_value_tl<T: Clone + 'static>(
+    cell: &'static std::thread::LocalKey<std::cell::OnceCell<T>>,
+    name: &str,
+    init: fn(),
+) -> T {
+    if let Some(v) = cell.with(|c| c.get().cloned()) {
+        return v;
+    }
+    init();
+    cell.with(|c| c.get().cloned()).unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
+}
+
+pub fn module_set_tl<T: 'static>(
+    cell: &'static std::thread::LocalKey<std::cell::OnceCell<T>>,
+    value: T,
+) {
+    cell.with(|c| {
+        let _ = c.set(value);
+    });
+}
+
 /// Assign a module value (once: the init runs once).
 pub fn module_set<T>(cell: &std::sync::OnceLock<T>, value: T) {
     let _ = cell.set(value);
+}
+
+/// `xs.insert(i, x)`: the position Python uses (negative counts from the end, out of range clamps).
+pub fn insert_at(i: i64, len: usize) -> usize {
+    let len = len as i64;
+    (if i < 0 { (i + len).max(0) } else { i.min(len) }) as usize
 }
 
 /// `s.title()`: a cased character after an uncased one is upper-cased, the rest lower-cased.
@@ -1771,6 +1821,8 @@ mod tests {
         assert_eq!(key_error(&("a".to_string(), 1_i64)).message, "('a', 1)");
         assert_eq!(PyError::new(&KEY_ERROR, "k").message, "'k'");
         assert_eq!(PyError::new(&VALUE_ERROR, "k").message, "k");
+        assert_eq!(PyError::new(&VALUE_ERROR, "bad value").repr(), "ValueError('bad value')");
+        assert_eq!((PyError::new(&KEY_ERROR, "k").repr(), PyError::bare(&KEY_ERROR).repr()), ("KeyError('k')".to_string(), "KeyError()".to_string()));
         assert_eq!((PyError::new(&KEY_ERROR, "").message, PyError::bare(&KEY_ERROR).message), ("''".into(), String::new()));
         assert!(try_floordiv(1, 0).unwrap_err().is_a(&ARITHMETIC_ERROR));
         assert_eq!((try_floordiv(-7, 2).unwrap(), try_floormod(-7, 2).unwrap()), (-4, 1));
@@ -1866,7 +1918,7 @@ mod tests {
         assert_eq!(*c.borrow(), vec![3]);
     }
 
-    static INIT_TEST: std::sync::Once = std::sync::Once::new();
+    static INIT_TEST: ModuleInit = ModuleInit::new();
     static CELL_TEST: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     static LOG_TEST: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
@@ -1885,6 +1937,11 @@ mod tests {
         assert_eq!(LOG_TEST.lock().unwrap().len(), 1);
         assert_eq!(*module_value(&CELL_TEST, "CELL", init_test), 7);
         assert!(std::panic::catch_unwind(|| module_main(&INIT_TEST, || {})).is_err());
+    }
+
+    #[test]
+    fn insert_position_clamps_like_python() {
+        assert_eq!((insert_at(0, 3), insert_at(-1, 3), insert_at(-9, 3), insert_at(9, 3)), (0, 2, 0, 3));
     }
 
     #[test]

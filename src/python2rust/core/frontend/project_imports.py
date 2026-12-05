@@ -109,6 +109,16 @@ def unresolved(ctx: Ctx, node: ast.AST, what: str) -> ir.Item:
     return todo_item(ctx, "PY2RS055", node, f"import {what}", "import")
 
 
+def note_dependency(ctx: Ctx, module: str) -> None:
+    """Python runs the import-time code of a module (and its parent packages) when it is imported."""
+    assert ctx.project is not None
+    parts = module.split(".")
+    for i in range(1, len(parts) + 1):
+        prefix = ".".join(parts[:i])
+        if prefix in ctx.project.index.names and prefix not in ctx.init_deps:
+            ctx.init_deps.append(prefix)
+
+
 def project_import(
     ctx: Ctx, node: ast.Import | ast.ImportFrom, alias: ast.alias
 ) -> list[ir.Item] | None:
@@ -125,6 +135,8 @@ def project_import(
                     ctx, node, f"{'.' * node.level}{node.module or ''} (beyond the project root)"
                 )
             ]
+        if module in index.names:
+            note_dependency(ctx, module)
         if module not in index.names:
             if node.level == 0 and module.split(".")[0] not in index.roots:
                 return None
@@ -134,6 +146,8 @@ def project_import(
         sym = index.lookup(module, alias.name)
         if sym is None:
             return [unresolved(ctx, node, f"{module}.{alias.name} (not defined by {module})")]
+        if sym.kind == "module":  # `from app import tool` imports the module app.tool
+            note_dependency(ctx, f"{module}.{alias.name}")
         bring_in(ctx, sym, alias.asname or alias.name)
         return []
     name = alias.name
@@ -143,6 +157,7 @@ def project_import(
             if name.split(".")[0] not in index.roots
             else [unresolved(ctx, node, f"{name} (module is not in the project)")]
         )
+    note_dependency(ctx, name)
     if alias.asname:
         ctx.module_aliases[alias.asname] = name
         ctx.imported_names.add(alias.asname)

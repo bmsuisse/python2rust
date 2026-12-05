@@ -12,6 +12,7 @@ from ..ir.rtypes import (
     INT,
     MAP,
     SET,
+    SHARED,
     STR,
     UNIT,
     UNKNOWN,
@@ -20,6 +21,7 @@ from ..ir.rtypes import (
     T,
     arg,
     compatible,
+    is_copy,
     peel,
     unify,
 )  # fmt: skip
@@ -62,7 +64,35 @@ class ExprLowerer(Lowerer):
         out = handler(node)
         if out.span is None:
             out.span = self.sp(node)
-        return out
+        return self.as_view(out) if self.shared else out
+
+    def as_view(self, out: ir.RExpr) -> ir.RExpr:
+        """The VALUE of a Python object: `handle.borrow()` for a handle, and a fresh handle around
+        a freshly built list/dict/set/instance (so that moving it moves a handle)."""
+        if isinstance(out, ir.Borrow):
+            return out
+        ty = out.ty
+        if ty.name == SHARED:
+            return ir.Borrow(operand=out, ty=ty.args[0], span=out.span)
+        if ty.name in ("&", "&mut") or not self.mutable_ty(ty):
+            return out
+        if isinstance(out, ir.Var) and out.name in self.plain:
+            return out  # a devirtualised local: the value itself
+        inner = self.inner_ty(ty)
+        leaves = (
+            [out.then, out.other]
+            if isinstance(out, ir.IfX)
+            else [out.tail]
+            if isinstance(out, ir.BlockX)
+            else []
+        )
+        if leaves and all(isinstance(x, ir.Borrow) for x in leaves):
+            out.ty = T(SHARED, inner)  # the branches yield handles when moved
+            return ir.Borrow(operand=out, ty=inner, span=out.span)
+        handle = ir.Call(
+            func=ir.Path(path="rt::Shared::new"), args=[out], ty=T(SHARED, inner), span=out.span
+        )
+        return ir.Borrow(operand=handle, ty=inner, span=out.span)
 
     def drift(self, code: str, node: ast.AST, what: str) -> None:
         self.ctx.col.drift(code, node, what)
@@ -253,13 +283,21 @@ class ExprLowerer(Lowerer):
         if op is ast.Add and ta == STR and tb == STR:
             return ir.Macro(name="format", args=[a, b], template="{}{}", ty=STR)
         if op is ast.Add and ta.name == "Vec" and ta == tb:
-            return ir.method(ir.ArrayX(elems=[a, b], ty=T("Array", ta)), "concat", ty=ta)
+            both = ir.method(ir.method(a, "iter"), "chain", ir.method(b, "iter"))
+            return ir.method(
+                ir.method(both, "cloned"), "collect", ty=ta, turbofish=T("Vec", UNKNOWN)
+            )
         if op is ast.Mult:
             if tb.name in ("String", "Vec") and ta == INT:
                 a, b, ta, tb = b, a, tb, ta
             if tb == INT and ta == STR:
                 return ir.method(a, "repeat", usize(b), ty=STR)
-            if tb == INT and ta.name == "Vec" and self._shares_mutable(ta, True):
+            if (
+                not self.shared
+                and tb == INT
+                and ta.name == "Vec"
+                and self._shares_mutable(ta, True)
+            ):
                 raise Unsupported(
                     "PY2RS040",
                     "list repetition shares one mutable element between all copies",
@@ -573,7 +611,7 @@ class ExprLowerer(Lowerer):
                 )
         self.push()
         try:
-            params = []
+            params: list[ir.Pat] = []
             for i, p in enumerate(a.posonlyargs + a.args):
                 ty = param_types[i] if param_types and i < len(param_types) else UNKNOWN
                 params.append(ir.PVar(self.declare(p.arg, ty).rust))
@@ -584,7 +622,25 @@ class ExprLowerer(Lowerer):
                 self.closure_depth -= 1
         finally:
             self.pop()
-        return ir.Closure(params=params, body=body, ty=T("Fn"), move=param_types is None)
+        closure = ir.Closure(
+            params=params, body=body, ty=T("Fn", peel(body.ty)), move=param_types is None
+        )
+        if param_types is not None:
+            return closure
+        # an escaping closure owns what it captures: a clone of each handle or value, so the
+        # function can keep using its own (the closure shares the Python object)
+        own = {p.arg for p in a.posonlyargs + a.args}
+        caught: list[ir.RStmt] = []
+        for name in dict.fromkeys(
+            n.id for n in ast.walk(node.body) if isinstance(n, ast.Name) and n.id not in own
+        ):
+            var = self.lookup(name)
+            if var is not None and not is_copy(peel(var.ty)) and var.ty.name not in ("Fn", "?"):
+                clone = ir.CloneX(operand=ir.Var(name=var.rust, ty=var.ty), ty=var.ty)
+                caught.append(ir.Let(ir.PVar(var.rust), None, clone))
+        if not caught:
+            return closure
+        return ir.BlockX(stmts=caught, tail=closure, ty=closure.ty)
 
     def bind_target(self, target: ast.expr, ty: RType, allow_mut: bool = False) -> ir.Pat:
         """Declare the names bound by a for/comprehension target; return the Rust pattern."""
@@ -607,6 +663,33 @@ class ExprLowerer(Lowerer):
             )
         raise Unsupported("PY2RS035", "unsupported loop target", target)
 
+    def _may_raise(self, node: ast.AST) -> bool:
+        """Can evaluating `node` raise an error that a try could catch (index, key, division,
+        int()/float(), a fallible function, a raising library call)?"""
+        for n in ast.walk(node):
+            if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load):
+                if not isinstance(n.slice, ast.Slice):
+                    return True
+            elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.FloorDiv | ast.Mod | ast.Div):
+                if not (isinstance(n.right, ast.Constant) and n.right.value):
+                    return True
+            elif isinstance(n, ast.Call):
+                f = n.func
+                if isinstance(f, ast.Name):
+                    sig = self.ctx.sigs.get(f.id)
+                    if (
+                        f.id in ("int", "float")
+                        and n.args
+                        and not isinstance(n.args[0], ast.Constant)
+                    ):
+                        return True
+                    if sig is not None and sig.fallible:
+                        return True
+                entry = self.ctx.library_entry(dotted(f))
+                if entry and entry.get("raises"):
+                    return True
+        return False
+
     def _comp(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str
     ) -> ir.RExpr:
@@ -617,6 +700,11 @@ class ExprLowerer(Lowerer):
             {n.id for g in node.generators for n in ast.walk(g.target) if isinstance(n, ast.Name)}
         )
         try:
+            if (self.catch_stack or self.fallible) and self._may_raise(node):
+                # `?` and labelled breaks cannot leave a closure: loops carry the error out
+                if kind == "gen":
+                    self.drift("PY2RS059", node, "generator evaluated eagerly")
+                return self._comp_loops(node, "list" if kind == "gen" else kind)
             if len(node.generators) == 1:
                 return self._comp_chain(node, kind)
             return self._comp_loops(node, kind)

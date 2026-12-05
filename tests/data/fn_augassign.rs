@@ -17,7 +17,14 @@ pub fn run(n: i64) -> i64 {
     let mut label: String = "a".to_string();
     label.push_str("b");
     let mut xs: Vec<i64> = vec![1];
-    xs.extend(vec![2, 3].into_iter());
+    xs.extend(
+        rt::Shared::new(vec![2, 3])
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter(),
+    );
     let mut counts: IndexMap<String, i64> = IndexMap::new();
     counts.insert("a".to_string(), 0);
     *counts.get_mut("a").expect("KeyError") = rt::add(*counts.get_mut("a").expect("KeyError"), 1);

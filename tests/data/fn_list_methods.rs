@@ -3,50 +3,90 @@
 
 use python2rust_rt as rt;
 
-pub fn fill(n: i64) -> Vec<i64> {
+pub fn fill(n: i64) -> rt::Shared<Vec<i64>> {
     let mut xs: Vec<_> = Vec::new();
     for i in 0..n {
         xs.push(rt::mul(i, i));
     }
-    xs.extend(vec![1, 2].into_iter());
+    xs.extend(
+        rt::Shared::new(vec![1, 2])
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter(),
+    );
     xs.reverse();
-    xs
+    rt::Shared::new(xs)
 }
 
-pub fn last(xs: Vec<i64>) -> i64 {
-    rt::add(xs[rt::idx(-1, xs.len())], xs[0])
+pub fn last(xs: rt::Shared<Vec<i64>>) -> i64 {
+    rt::add(xs.borrow()[rt::idx(-1, xs.borrow().len())], xs.borrow()[0])
 }
 
-pub fn pop_two(xs: &mut Vec<i64>) -> i64 {
-    let a: i64 = xs.pop().expect("IndexError: pop from empty list");
-    let b: i64 = xs.remove(rt::idx(0, xs.len()));
+pub fn pop_two(mut xs: rt::Shared<Vec<i64>>) -> i64 {
+    let a: i64 = xs
+        .borrow_mut()
+        .pop()
+        .expect("IndexError: pop from empty list");
+    let b: i64 = {
+        let arg_0 = rt::idx(0, xs.borrow().len());
+        xs.borrow_mut().remove(arg_0)
+    };
     rt::add(a, b)
 }
 
-pub fn order(xs: &mut Vec<i64>) -> Vec<i64> {
-    rt::sort(&mut *xs, false);
-    rt::sorted(xs.iter().cloned(), true)
+pub fn order(mut xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
+    rt::sort(&mut *xs.borrow_mut(), false);
+    rt::Shared::new(rt::sorted(
+        xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter(),
+        true,
+    ))
 }
 
-pub fn by_len(words: Vec<String>) -> Vec<String> {
-    rt::sorted_by_key(words.iter().cloned(), |w| w.chars().count() as i64, false)
+pub fn by_len(words: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::sorted_by_key(
+        words
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter(),
+        |w| w.chars().count() as i64,
+        false,
+    ))
 }
 
-pub fn sort_in_place(words: &mut Vec<String>) {
-    rt::sort_by_key(&mut *words, |w| rt::str_index(&w, 0), true);
+pub fn sort_in_place(mut words: rt::Shared<Vec<String>>) {
+    rt::sort_by_key(&mut *words.borrow_mut(), |w| rt::str_index(&w, 0), true);
 }
 
-pub fn setitem(xs: &mut Vec<i64>, i: i64) {
-    let tmp1 = rt::idx(i, xs.len());
-    xs[tmp1] = rt::add(xs[rt::idx(i, xs.len())], 1);
-    xs[0] = rt::add(xs[0], 5);
+pub fn setitem(mut xs: rt::Shared<Vec<i64>>, i: i64) {
+    let tmp1 = rt::idx(i, xs.borrow().len());
+    let rhs = rt::add(xs.borrow()[rt::idx(i, xs.borrow().len())], 1);
+    xs.borrow_mut()[tmp1] = rhs;
+    let rhs = rt::add(xs.borrow()[0], 5);
+    xs.borrow_mut()[0] = rhs;
 }
 
-pub fn concat(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
-    [[a.clone(), b.clone()].concat(), vec![0; 3 as usize]].concat()
+pub fn concat(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
+    rt::Shared::new(
+        rt::Shared::new(
+            a.borrow()
+                .iter()
+                .chain(b.borrow().iter())
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+        .borrow()
+        .iter()
+        .chain(rt::Shared::new(vec![0; 3 as usize]).borrow().iter())
+        .cloned()
+        .collect::<Vec<_>>(),
+    )
 }
 
-pub fn clone(xs: Vec<i64>) -> Vec<i64> {
-    let ys: Vec<i64> = xs.clone();
-    ys
+pub fn clone(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
+    let ys: Vec<i64> = xs.borrow().clone();
+    rt::Shared::new(ys)
 }

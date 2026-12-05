@@ -134,6 +134,7 @@ class Ctx:
     )  # root module -> unmapped imports
     features: set[str] = field(default_factory=set)  # python2rust-rt features the output needs
     loggers: set[str] = field(default_factory=set)  # module-level names bound to a logger
+    init_deps: list[str] = field(default_factory=list)  # project modules imported, in import order
     volatile: set[str] = field(default_factory=set)  # module names assigned more than once
     async_entry: bool = False  # the module script calls asyncio.run
     value_steps: dict[str, tuple[str, object, int]] = field(default_factory=dict)  # name -> step

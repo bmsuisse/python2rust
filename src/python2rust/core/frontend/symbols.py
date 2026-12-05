@@ -32,6 +32,7 @@ class ModuleSymbols:
     lit_enums: dict[str, dict[object, str]] = field(default_factory=dict)
     unions: dict[str, list[tuple[str, RType]]] = field(default_factory=dict)
     reexports: dict[str, tuple[str, str]] = field(default_factory=dict)  # local -> (module, name)
+    has_init: bool = False  # the module has import-time code: `py2rs_module_init()` exists
 
 
 @dataclass(frozen=True)
@@ -125,4 +126,7 @@ def export_symbols(ctx: Ctx, module: ir.Module, project: ProjectContext) -> Modu
         lit_enums=dict(ctx.lit_enums),
         unions=dict(ctx.unions),
         reexports=dict(ctx.reexports),
+        has_init=any(
+            isinstance(i, ir.Function) and i.name == "py2rs_module_init" for i in module.items
+        ),
     )

@@ -15,15 +15,16 @@ fn py2rs_todo_tb18cdb54() {
 #[serde(from = "rt::pydantic::Object<__NodeWire>")]
 pub struct Node {
     pub name: String,
-    #[serde(default)]
-    pub children: Vec<Node>,
+    #[serde(default = "default_node_children")]
+    #[schema(value_type = Vec<Node>)]
+    pub children: rt::Shared<Vec<rt::Shared<Node>>>,
 }
 
 #[derive(Deserialize)]
 struct __NodeWire {
     pub name: String,
-    #[serde(default)]
-    pub children: Vec<Node>,
+    #[serde(default = "default_node_children")]
+    pub children: rt::Shared<Vec<rt::Shared<Node>>>,
 }
 
 impl From<rt::pydantic::Object<__NodeWire>> for Node {
@@ -31,6 +32,10 @@ impl From<rt::pydantic::Object<__NodeWire>> for Node {
         let __NodeWire { name, children } = w.0;
         Node { name, children }
     }
+}
+
+pub fn default_node_children() -> rt::Shared<Vec<rt::Shared<Node>>> {
+    rt::Shared::new(Vec::new())
 }
 
 fn py2rs_todo_t41f6080e() {
@@ -42,15 +47,20 @@ fn py2rs_todo_t41f6080e() {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(from = "rt::pydantic::Object<__PageWire>")]
 pub struct Page {
-    pub items: Vec<
-        Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
+    #[schema(value_type = Vec<Py2rsUnmapped_T /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */>)]
+    pub items: rt::Shared<
+        Vec<
+            Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
+        >,
     >,
 }
 
 #[derive(Deserialize)]
 struct __PageWire {
-    pub items: Vec<
-        Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
+    pub items: rt::Shared<
+        Vec<
+            Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
+        >,
     >,
 }
 
@@ -71,7 +81,7 @@ pub fn py2rs_run(py2rs_main: bool) {
     py2rs_todo_tb18cdb54();
 }
 
-static PY2RS_INIT: std::sync::Once = std::sync::Once::new();
+static PY2RS_INIT: rt::ModuleInit = rt::ModuleInit::new();
 
 pub fn py2rs_module_init() {
     rt::module_init(&PY2RS_INIT, || py2rs_run(false));

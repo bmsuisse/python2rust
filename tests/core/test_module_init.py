@@ -45,7 +45,7 @@ def test_run_function_keeps_source_order_and_guards_the_main_block() -> None:
         )
     ]
     assert order == sorted(order)
-    assert "static PY2RS_INIT: std::sync::Once" in rust and "pub fn py2rs_main()" in rust
+    assert "static PY2RS_INIT: rt::ModuleInit" in rust and "pub fn py2rs_main()" in rust
 
 
 def test_module_with_import_time_effects_is_not_clean_unless_assumed() -> None:

@@ -41,11 +41,11 @@ pub fn roundtrip(s: String) -> String {
     rt::json_dumps(&rt::or_panic(rt::json_loads(s.clone().as_str())))
 }
 
-pub fn dump_dict(d: IndexMap<String, i64>) -> String {
+pub fn dump_dict(d: rt::Shared<IndexMap<String, i64>>) -> String {
     rt::json_dumps(&serde_json::json!(d.clone()))
 }
 
-pub fn dump_list(xs: Vec<String>) -> String {
+pub fn dump_list(xs: rt::Shared<Vec<String>>) -> String {
     rt::json_dumps(&serde_json::json!(xs.clone()))
 }
 
@@ -58,18 +58,18 @@ pub fn field(s: String, key: String) -> String {
     rt::json_dumps(&value.clone())
 }
 
-pub fn kinds(x: i64, s: String, xs: Vec<i64>) -> Vec<bool> {
-    vec![true, false, true, false || false, true, true || false]
+pub fn kinds(x: i64, s: String, xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<bool>> {
+    rt::Shared::new(vec![true, false, true, false || false, true, true || false])
 }
 
 pub fn maybe_kind(x: Option<i64>) -> bool {
     x.as_ref().is_some_and(|v| true)
 }
 
-pub fn last_dot(s: String) -> Vec<String> {
-    rt::rsplit_n(s.as_str(), ".", 1)
+pub fn last_dot(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::rsplit_n(s.as_str(), ".", 1))
 }
 
-pub fn lines(s: String) -> Vec<String> {
-    s.lines().map(|p| p.to_string()).collect::<Vec<String>>()
+pub fn lines(s: String) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(s.lines().map(|p| p.to_string()).collect::<Vec<String>>())
 }

@@ -4,55 +4,80 @@
 use indexmap::{IndexMap, IndexSet};
 use python2rust_rt as rt;
 
-pub fn squares(n: i64) -> Vec<i64> {
-    (0..n).map(|i| rt::mul(i, i)).collect::<Vec<i64>>()
+pub fn squares(n: i64) -> rt::Shared<Vec<i64>> {
+    rt::Shared::new((0..n).map(|i| rt::mul(i, i)).collect::<Vec<i64>>())
 }
 
-pub fn odd_squares(xs: Vec<i64>) -> Vec<i64> {
-    xs.iter()
-        .cloned()
-        .filter_map(|x| {
-            if rt::floormod(x, 2) == 1 && x > 0 {
-                Some(rt::mul(x, x))
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<i64>>()
+pub fn odd_squares(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
+    rt::Shared::new(
+        xs.borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|x| {
+                if rt::floormod(x, 2) == 1 && x > 0 {
+                    Some(rt::mul(x, x))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<i64>>(),
+    )
 }
 
-pub fn names(rows: IndexMap<String, i64>) -> Vec<String> {
-    rows.iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .filter_map(|(k, v)| if v > 1 { Some(k.clone()) } else { None })
-        .collect::<Vec<String>>()
+pub fn names(rows: rt::Shared<IndexMap<String, i64>>) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(
+        rows.borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|(k, v)| if v > 1 { Some(k.clone()) } else { None })
+            .collect::<Vec<String>>(),
+    )
 }
 
-pub fn lengths(words: Vec<String>) -> IndexMap<String, i64> {
-    words
-        .iter()
-        .cloned()
-        .map(|w| (w.clone(), w.chars().count() as i64))
-        .collect::<IndexMap<String, i64>>()
+pub fn lengths(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<String, i64>> {
+    rt::Shared::new(
+        words
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|w| (w.clone(), w.chars().count() as i64))
+            .collect::<IndexMap<String, i64>>(),
+    )
 }
 
-pub fn invert(d: IndexMap<String, i64>) -> IndexMap<i64, String> {
-    d.iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .map(|(k, v)| (v, k.clone()))
-        .collect::<IndexMap<i64, String>>()
+pub fn invert(d: rt::Shared<IndexMap<String, i64>>) -> rt::Shared<IndexMap<i64, String>> {
+    rt::Shared::new(
+        d.borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(k, v)| (v, k.clone()))
+            .collect::<IndexMap<i64, String>>(),
+    )
 }
 
-pub fn lens(words: Vec<String>) -> IndexSet<i64> {
-    words
-        .iter()
-        .cloned()
-        .map(|w| w.chars().count() as i64)
-        .collect::<IndexSet<i64>>()
+pub fn lens(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexSet<i64>> {
+    rt::Shared::new(
+        words
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|w| w.chars().count() as i64)
+            .collect::<IndexSet<i64>>(),
+    )
 }
 
-pub fn grid(n: i64) -> Vec<(i64, i64)> {
-    {
+pub fn grid(n: i64) -> rt::Shared<Vec<(i64, i64)>> {
+    rt::Shared::new({
         let mut out: Vec<(i64, i64)> = Vec::new();
         for i in 0..n {
             for j in 0..n {
@@ -62,36 +87,60 @@ pub fn grid(n: i64) -> Vec<(i64, i64)> {
             }
         }
         out
-    }
+    })
 }
 
-pub fn anyneg(xs: Vec<i64>) -> bool {
-    xs.iter().cloned().map(|x| x < 0).any(|b| b) && xs.iter().cloned().map(|x| x < 100).all(|b| b)
+pub fn anyneg(xs: rt::Shared<Vec<i64>>) -> bool {
+    xs.borrow()
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|x| x < 0)
+        .any(|b| b)
+        && xs
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|x| x < 100)
+            .all(|b| b)
 }
 
-pub fn total(xs: Vec<i64>) -> i64 {
+pub fn total(xs: rt::Shared<Vec<i64>>) -> i64 {
     rt::add(
         rt::add(
             rt::add(
-                rt::sum(xs.iter().cloned().map(|x| rt::mul(x, 2))),
-                rt::sum(xs.iter().cloned()),
+                rt::sum(
+                    xs.borrow()
+                        .iter()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|x| rt::mul(x, 2)),
+                ),
+                rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
             ),
-            rt::max(xs.iter().cloned()),
+            rt::max(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
         ),
-        rt::min(xs.iter().cloned()),
+        rt::min(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
     )
 }
 
-pub fn biggest(xs: Vec<i64>) -> i64 {
+pub fn biggest(xs: rt::Shared<Vec<i64>>) -> i64 {
     rt::add(
         rt::add(
-            rt::max_opt(xs.iter().cloned()).unwrap_or(0),
+            rt::max_opt(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()).unwrap_or(0),
             rt::max([1, 2]),
         ),
         rt::min([3, 4, 5]),
     )
 }
 
-pub fn totals(xs: Vec<f64>) -> f64 {
-    rt::sum_f64(xs.iter().cloned(), 0.5)
+pub fn totals(xs: rt::Shared<Vec<f64>>) -> f64 {
+    rt::sum_f64(
+        xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter(),
+        0.5,
+    )
 }

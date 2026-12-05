@@ -178,6 +178,15 @@ class Deref(Expr):
 
 
 @dataclass(kw_only=True)
+class Borrow(Expr):
+    """`handle.borrow()` / `handle.borrow_mut()`: the VALUE a `Shared<T>` handle holds (ty: T)."""
+
+    operand: RExpr
+    mut: bool = False  # decided by the ownership pass from how the value is used
+    deref: bool = False  # `*handle.borrow()`: operands of operators
+
+
+@dataclass(kw_only=True)
 class Closure(Expr):
     params: list[Pat] = field(default_factory=list)
     body: RExpr
@@ -596,7 +605,7 @@ class Module:
 
 # -- unions over every node (defined last: they name the 0.2 nodes too) --------------
 RExpr = (
-    Lit | Var | Path | Attr | Index | Call | Method | Macro | Un | Bin | Cast | Ref | Deref
+    Lit | Var | Path | Attr | Index | Call | Method | Macro | Un | Bin | Cast | Ref | Deref | Borrow
     | Closure | IfX | BlockX | TupleX | ArrayX | StructLit | RangeX | CloneX | Template | TodoX
     | AwaitX | YieldX | Question
 )  # fmt: skip
@@ -649,7 +658,9 @@ def walk(node: object) -> Iterator[object]:
 
 
 def is_place(e: RExpr) -> bool:
-    return isinstance(e, (Var, Attr, Index)) or (isinstance(e, Deref) and is_place(e.operand))
+    return isinstance(e, (Var, Attr, Index, Borrow)) or (
+        isinstance(e, Deref) and is_place(e.operand)
+    )
 
 
 def dup(e: RExpr) -> RExpr:

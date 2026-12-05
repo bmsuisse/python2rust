@@ -105,7 +105,8 @@ class CallLowerer(ExprLowerer):
             for a in args:
                 if isinstance(a, ir.Lit) and a.kind in ("int", "float"):
                     a.suffixed = True
-            return ir.Call(func=self.var(var), args=args)
+            ret = arg(var.ty) if var.ty.name == "Fn" and var.ty.args else UNKNOWN
+            return ir.Call(func=self.var(var), args=args, ty=ret)
         if name == "isinstance" and len(node.args) == 2 and not node.keywords:
             return self._isinstance(node)
         if name in self.ctx.sigs:
@@ -423,7 +424,7 @@ class CallLowerer(ExprLowerer):
         if isinstance(target, ast.Name):
             var = self.lookup(target.id)
             if var and not var.ty.known and var.ty.name != "&mut":
-                var.ty = ty
+                var.ty = self.inner_ty(ty) if var.rust in self.plain else self.store_ty(ty)
 
     def _receiver(self, node: ast.Call) -> ast.expr:
         assert isinstance(node.func, ast.Attribute)
@@ -455,21 +456,26 @@ class CallLowerer(ExprLowerer):
         v = self._argc(node, args, 1, 3)
         if any(peel(a.ty) != INT for a in v):
             raise Unsupported("PY2RS019", "range() with non-int arguments", node)
+        step = ir.lit_int(v[2]) if len(v) == 3 else None
         it = T("Iter", INT)
+        result: ir.RExpr
         if len(v) == 1:
-            return ir.RangeX(lo=int_lit(0), hi=v[0], ty=it)
-        if len(v) == 2:
-            return ir.RangeX(lo=v[0], hi=v[1], ty=it)
-        step = ir.lit_int(v[2])
-        if step is None:  # a computed step: the runtime handles sign and zero
-            return ir.rt("range", *v, ty=it)
-        if step > 0:
-            return ir.method(ir.RangeX(lo=v[0], hi=v[1]), "step_by", v[2], ty=it)
-        if step < 0:
+            result = ir.RangeX(lo=int_lit(0), hi=v[0], ty=it)
+        elif len(v) == 2:
+            result = ir.RangeX(lo=v[0], hi=v[1], ty=it)
+        elif step is None:  # a computed step: the runtime handles sign and zero
+            result = ir.rt("range", *v, ty=it)
+        elif step > 0:
+            result = ir.method(ir.RangeX(lo=v[0], hi=v[1]), "step_by", v[2], ty=it)
+        elif step < 0:
             lo = bin_("+", v[1], int_lit(1), INT)
             rev = ir.method(ir.RangeX(lo=lo, hi=v[0], inclusive=True), "rev")
-            return ir.method(rev, "step_by", int_lit(-step), ty=it)
-        raise Unsupported("PY2RS019", "range() step must not be zero", node)
+            result = ir.method(rev, "step_by", int_lit(-step), ty=it)
+        else:
+            raise Unsupported("PY2RS019", "range() step must not be zero", node)
+        if any(isinstance(part, ir.Borrow) for value in v for part in ir.walk(value)):
+            return self._owned_iterator(result)
+        return result
 
     def b_enumerate(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         args = self._argc(node, args, 1, 2)
@@ -656,6 +662,8 @@ class CallLowerer(ExprLowerer):
         x = self._argc(node, args, 1)[0]
         if peel(x.ty) == STR:
             return ir.rt("repr_str", self.as_str(x), ty=STR)
+        if peel(x.ty).name == "rt::PyError":  # `KeyError('k')`, `ValueError('bad value')`
+            return ir.method(x, "repr", ty=STR)
         return self.b_str(node, args, kw)
 
     def b_list(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -968,10 +976,22 @@ class CallLowerer(ExprLowerer):
         self._refine(self._receiver(node), T("Vec", peel(item.ty)))
         return ir.method(xs, "push", item, ty=UNIT)
 
+    def m_list_insert(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        i, x = self._argc(node, args, 2)
+        item = self.coerce(x, arg(xs.ty))
+        self._refine(self._receiver(node), T("Vec", peel(item.ty)))
+        size = ir.method(ir.dup(xs), "len", ty=T("usize"))
+        at = ir.rt("insert_at", self.coerce(i, INT), size, ty=T("usize"))
+        return ir.method(xs, "insert", at, item, ty=UNIT)
+
     def m_list_extend(
         self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
         (it,) = self._argc(node, args, 1)
+        if isinstance(xs, ir.Var) and isinstance(it, ir.Var) and xs.name == it.name:
+            return ir.method(xs, "extend_from_within", ir.Path(path=".."), ty=UNIT)
         items = self.as_iter(it, node)
         self._refine(self._receiver(node), T("Vec", arg(items.ty)))
         return ir.method(xs, "extend", items, ty=UNIT)
@@ -1011,7 +1031,11 @@ class CallLowerer(ExprLowerer):
     def m_list_copy(
         self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        return xs
+        return self._clone_container(xs)
+
+    def _clone_container(self, x: ir.RExpr) -> ir.RExpr:
+        """A new container with the same elements (handles are shared, like Python's copy())."""
+        return ir.method(x, "clone", ty=peel(x.ty)) if self.shared else x
 
     # -- dict methods ---------------------------------------------------------------------
     def m_dict_get(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1047,23 +1071,24 @@ class CallLowerer(ExprLowerer):
         k, v = ir.Var(name="k"), ir.Var(name="v")
         body = ir.TupleX(elems=[ir.method(k, "clone"), ir.method(v, "clone")])
         pair = ir.Closure(params=[ir.PTuple([ir.PVar("k"), ir.PVar("v")])], body=body)
-        return ir.method(
-            ir.method(d, "iter"), "map", pair, ty=T("Iter", T("tuple", *peel(d.ty).args))
-        )
+        item = T("Iter", T("tuple", *peel(d.ty).args))
+        return self._snapshot(d, ir.method(ir.method(d, "iter"), "map", pair, ty=item), item)
 
     def m_dict_keys(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return ir.method(ir.method(d, "keys"), "cloned", ty=T("Iter", arg(d.ty, 0)))
+        item = T("Iter", arg(d.ty, 0))
+        return self._snapshot(d, ir.method(ir.method(d, "keys"), "cloned", ty=item), item)
 
     def m_dict_values(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        return ir.method(ir.method(d, "values"), "cloned", ty=T("Iter", arg(d.ty, 1)))
+        item = T("Iter", arg(d.ty, 1))
+        return self._snapshot(d, ir.method(ir.method(d, "values"), "cloned", ty=item), item)
 
     def m_dict_update(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
         (other,) = self._argc(node, args, 1)
-        return ir.method(d, "extend", other, ty=UNIT)
+        return ir.method(d, "extend", self.m_dict_items(node, other, [], kw), ty=UNIT)
 
     def m_dict_clear(
         self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
@@ -1071,7 +1096,7 @@ class CallLowerer(ExprLowerer):
         return ir.method(d, "clear", ty=UNIT)
 
     def m_dict_copy(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return d
+        return self._clone_container(d)
 
     # -- set methods ----------------------------------------------------------------------
     def m_set_add(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1097,4 +1122,4 @@ class CallLowerer(ExprLowerer):
         return ir.method(s, "clear", ty=UNIT)
 
     def m_set_copy(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return s
+        return self._clone_container(s)

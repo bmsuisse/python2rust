@@ -9,17 +9,17 @@ use serde::{Deserialize, Serialize};
 #[serde(from = "rt::pydantic::Object<__BlobWire>")]
 pub struct Blob {
     pub payload: serde_json::Value,
-    pub raw: IndexMap<String, serde_json::Value>,
-    pub items: Vec<serde_json::Value>,
-    pub meta: IndexMap<String, serde_json::Value>,
+    pub raw: rt::Shared<IndexMap<String, serde_json::Value>>,
+    pub items: rt::Shared<Vec<serde_json::Value>>,
+    pub meta: rt::Shared<IndexMap<String, serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
 struct __BlobWire {
     pub payload: serde_json::Value,
-    pub raw: IndexMap<String, serde_json::Value>,
-    pub items: Vec<serde_json::Value>,
-    pub meta: IndexMap<String, serde_json::Value>,
+    pub raw: rt::Shared<IndexMap<String, serde_json::Value>>,
+    pub items: rt::Shared<Vec<serde_json::Value>>,
+    pub meta: rt::Shared<IndexMap<String, serde_json::Value>>,
 }
 
 impl From<rt::pydantic::Object<__BlobWire>> for Blob {

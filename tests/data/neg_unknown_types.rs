@@ -26,6 +26,6 @@ impl From<rt::pydantic::Object<__EventWire>> for Event {
     }
 }
 
-pub fn stamp(e: Event) -> String {
-    e.name.clone()
+pub fn stamp(e: rt::Shared<Event>) -> String {
+    e.borrow().name.clone()
 }

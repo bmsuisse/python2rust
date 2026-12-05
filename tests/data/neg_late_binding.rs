@@ -3,24 +3,24 @@
 
 use python2rust_rt as rt;
 
-pub fn closures() -> Vec<i64> {
-    let mut fs = Vec::new();
+pub fn closures() -> rt::Shared<Vec<i64>> {
+    let mut fs: Vec<impl Fn() -> i64> = Vec::new();
     for i in 0..3 {
         todo!(
             "python2rust taca02375 PY2RS026: closure reads i, which changes after the closure is made at neg_late_binding.py:7"
         );
     }
-    fs.iter().cloned().map(|f| f()).collect::<Vec<_>>()
+    rt::Shared::new(fs.iter().cloned().map(|f| f()).collect::<Vec<_>>())
 }
 
 pub fn adder(n: i64) -> impl Fn(i64) -> i64 {
     move |x| x + n
 }
 
-pub fn keyed(xs: Vec<String>, k: i64) -> Vec<String> {
-    rt::sorted_by_key(
-        xs.iter().cloned(),
+pub fn keyed(xs: rt::Shared<Vec<String>>, k: i64) -> rt::Shared<Vec<String>> {
+    rt::Shared::new(rt::sorted_by_key(
+        xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter(),
         |s| rt::add(s.chars().count() as i64, k),
         false,
-    )
+    ))
 }

@@ -12,8 +12,9 @@ from ..ir.types import TypeMapper
 from ..passes import ownership
 from ..passes.aliasing import find_hazards
 from ..passes.analysis import Analysis
+from ..passes.devirt import find_plain
 from .context import Ctx, FuncSig, ParamSig
-from .lowerer import Unsupported, Var, local_name
+from .lowerer import NotFresh, Unsupported, Var, local_name
 from .stmts import StmtLowerer
 
 DEFAULTABLE = {"String", "i64", "f64", "bool", "Vec", "IndexMap", "IndexSet", "Option"}
@@ -32,6 +33,8 @@ def todo_item(
 
 def convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
     """How a parameter is passed: "" by value, "&mut" when the body mutates it in place."""
+    if ctx.cfg.shared != "off":
+        return ""  # objects are handles: the callee gets a clone of the handle, not a &mut
     if name in ana.reassigned and name not in ana.method_mut:
         return ""
     if name in ana.method_mut and ty.name in ("Vec", MAP, SET):
@@ -170,7 +173,7 @@ def lower_function(
     if gen is not None:
         body = [ir.TodoS(ctx.col.todo("PY2RS027", gen, f"generator {node.name}"))]
     else:
-        body = _body(ctx, mapper, node, body_nodes, sig, ana)
+        body = _body_devirt(ctx, mapper, node, body_nodes, sig, ana)
     body = [*decorators, *body]
     params = [
         ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable)
@@ -193,16 +196,51 @@ def lower_function(
     return items
 
 
+def _body_devirt(
+    ctx: Ctx,
+    mapper: TypeMapper,
+    node: Func,
+    body: list[ast.stmt],
+    sig: FuncSig,
+    ana: Analysis,
+) -> list[ir.RStmt]:
+    """Lower the body with the locals that need no handle as plain values; a local assigned
+    something that may be shared goes back to a handle and the body is lowered again."""
+    plain = (
+        find_plain(
+            node,
+            (ctx.sigs.keys() | ctx.imports.keys() | ctx.consts.keys() | ctx.models.keys()),
+        )
+        - ana.hoist
+        if ctx.cfg.shared != "off" and ctx.cfg.devirtualize
+        else set()
+    )
+    while True:
+        snap = ctx.col.snapshot()
+        try:
+            return _body(ctx, mapper, node, body, sig, ana, plain)
+        except NotFresh as retry:
+            ctx.col.restore(snap)
+            plain = plain - {retry.name}
+
+
 def _body(
-    ctx: Ctx, mapper: TypeMapper, node: Func, body: list[ast.stmt], sig: FuncSig, ana: Analysis
+    ctx: Ctx,
+    mapper: TypeMapper,
+    node: Func,
+    body: list[ast.stmt],
+    sig: FuncSig,
+    ana: Analysis,
+    plain: set[str],
 ) -> list[ir.RStmt]:
     lw = StmtLowerer(ctx, mapper, sig.ret)
+    lw.plain_py = plain
     lw.mutated, lw.hoist, lw.leaky = ana.mutated, ana.hoist, ana.leaky_for
     lw.container_mut = ana.method_mut | ana.attr_mut
     lw.reassigned = ana.reassigned
     lw.late_bound = ana.late_bound
-    lw.loop_inplace = ana.loop_inplace
-    lw.alias_hazards = find_hazards(node)
+    lw.loop_inplace = set() if lw.shared else ana.loop_inplace
+    lw.alias_hazards = {} if lw.shared else find_hazards(node)
     lw.fallible = sig.fallible
     if sig.propagates:  # a caller catches these: they are Results here even outside a try
         lw.catch_stack.append(set(sig.propagates))

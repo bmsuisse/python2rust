@@ -8,9 +8,12 @@ pub async fn double(x: i64) -> i64 {
     rt::mul(x, 2)
 }
 
-pub async fn total(xs: Vec<i64>) -> i64 {
+pub async fn total(xs: rt::Shared<Vec<i64>>) -> i64 {
     let mut acc: i64 = 0;
-    for x in xs.iter().cloned() {
+    let mut tmp1 = 0;
+    while tmp1 < xs.borrow().len() {
+        let x = xs.borrow()[tmp1];
+        tmp1 += 1;
         acc = rt::add(acc, double(x).await);
     }
     acc

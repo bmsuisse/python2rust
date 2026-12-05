@@ -11,24 +11,27 @@ pub fn total(n: i64) -> i64 {
     acc
 }
 
-pub fn evens(n: i64) -> Vec<i64> {
+pub fn evens(n: i64) -> rt::Shared<Vec<i64>> {
     let mut out: Vec<_> = Vec::new();
     for i in (0..n).step_by(2) {
         out.push(i);
     }
-    out
+    rt::Shared::new(out)
 }
 
-pub fn countdown(n: i64) -> Vec<i64> {
+pub fn countdown(n: i64) -> rt::Shared<Vec<i64>> {
     let mut out: Vec<i64> = Vec::new();
     for i in (0 + 1..=n).rev().step_by(1) {
         out.push(i);
     }
-    out
+    rt::Shared::new(out)
 }
 
-pub fn first_big(xs: Vec<i64>) -> i64 {
-    for x in xs.iter().cloned() {
+pub fn first_big(xs: rt::Shared<Vec<i64>>) -> i64 {
+    let mut tmp1 = 0;
+    while tmp1 < xs.borrow().len() {
+        let x = xs.borrow()[tmp1];
+        tmp1 += 1;
         if x > 10 {
             return x;
         }
@@ -52,9 +55,12 @@ pub fn collatz(mut n: i64) -> i64 {
     steps
 }
 
-pub fn skip_odd(xs: Vec<i64>) -> i64 {
+pub fn skip_odd(xs: rt::Shared<Vec<i64>>) -> i64 {
     let mut s: i64 = 0;
-    for x in xs.iter().cloned() {
+    let mut tmp1 = 0;
+    while tmp1 < xs.borrow().len() {
+        let x = xs.borrow()[tmp1];
+        tmp1 += 1;
         if rt::floormod(x, 2) == 1 {
             continue;
         }

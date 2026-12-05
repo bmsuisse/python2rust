@@ -41,11 +41,13 @@ pub fn show(n: i64) -> String {
         .to_string()
 }
 
-pub fn lens(items: Vec<String>) -> i64 {
+pub fn lens(items: rt::Shared<Vec<String>>) -> i64 {
     rt::add(
         rt::add(
-            rt::add("abc".chars().count() as i64, items.len() as i64),
-            IndexMap::from([("a".to_string(), 1)]).len() as i64,
+            rt::add("abc".chars().count() as i64, items.borrow().len() as i64),
+            rt::Shared::new(IndexMap::from([("a".to_string(), 1)]))
+                .borrow()
+                .len() as i64,
         ),
         (0..3).count() as i64,
     )
