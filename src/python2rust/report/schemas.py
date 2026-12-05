@@ -646,6 +646,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                         "fixed": {"type": "object", "additionalProperties": _INT},
                         "rejected": _INT,
                         "gate_rejected": _INT,
+                        "invalid": _INT,
                         "gate_warnings": _INT,
                         "tokens": _INT,
                     }

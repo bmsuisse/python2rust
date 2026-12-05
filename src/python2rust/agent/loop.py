@@ -1,8 +1,12 @@
 """The repair loop behind `python2rust port`: a pure engine with injectable fixers.
 
 One round: check the whole crate once, group the errors by function, give each failing function to
-the cheapest fixer that still applies, stage every candidate that passes the anti-cheat gate, check
-once more, and keep a candidate only if its function got strictly better. Nothing here touches the
+the cheapest fixer that still applies, vet every candidate on its own (anti-cheat gate, brace balance,
+the workspace's parse check), stage the survivors, check once more, and keep a candidate only if its
+own function is clean afterwards and nothing got worse anywhere else. A failure that cannot be pinned
+on one function (a syntax error, a new unattributed error, a new error in an untouched function) rolls
+the staged candidates back and settles them again in halves, so one bad candidate can neither hide the
+errors of the others nor ride along with them. Nothing here touches the
 disk, cargo or the network: the `Workspace` and the `Fixer`s are injected, so tests drive it with
 fakes. Fixers are tried in cost order (stored fix, deterministic autofix, small model, strong model);
 a function moves to the next fixer after its attempts at one are used up and is retired to the review
@@ -11,6 +15,7 @@ queue when none is left.
 
 from __future__ import annotations
 
+import re
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -18,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from python2rust.agent.patches import constant_body_warnings, gate
+from python2rust.agent.patches import constant_body_warnings, gate, strip_noise
 
 
 @dataclass(frozen=True)
@@ -77,7 +82,9 @@ class Attempt:
     """What a fixer tried for a function and why it was not kept (fed back to later fixers)."""
 
     fixer: str
-    outcome: str  # no-candidate | gate | not-better | error
+    outcome: (
+        str  # no-candidate | gate | invalid | still-failing | not-better | breaks-other | error
+    )
     detail: str = ""
     body: str = ""
     errors: list[Err] = field(default_factory=list)
@@ -97,6 +104,10 @@ class Fixer(Protocol):
 
 
 class Workspace(Protocol):
+    def validate(self, key: str, body: str) -> str | None:
+        """Why `body` is not a function body that parses in place (None: it parses)."""
+        ...
+
     def check(self) -> Report: ...
     def stage(self, key: str, body: str) -> None: ...
     def unstage(self, key: str) -> None: ...
@@ -108,6 +119,50 @@ class Budget:
     iterations: int = 8
     tokens: int | None = None
     seconds: float | None = None
+
+
+def brace_problem(body: str) -> str | None:
+    """Why the braces of `body` do not balance (comments, strings and chars do not count), or None."""
+    depth = 0
+    for n, line in enumerate(strip_noise(body).splitlines(), 1):
+        for c in line:
+            depth += (c == "{") - (c == "}")
+            if depth < 0:
+                return f"unbalanced braces: a closing brace on line {n} has no opening brace"
+    return f"unbalanced braces: {depth} opening brace(s) never closed" if depth else None
+
+
+def _shape(msg: str) -> str:
+    return re.sub(r"\d+", "#", msg)  # line numbers move when a body above grows or shrinks
+
+
+def _loose(r: Report) -> dict[str, tuple[int, str]]:
+    """Errors a single function cannot own: unattributed ones and failures without a rustc code."""
+    out: dict[str, tuple[int, str]] = {}
+    errs = [e for f in r.failures.values() for e in f.errors if e.code is None] + r.unattributed
+    for e in errs:
+        n, _ = out.get(_shape(e.message), (0, e.message))
+        out[_shape(e.message)] = (n + 1, e.message)
+    return out
+
+
+def _crate_problem(after: Report, before: Report, own: set[str]) -> tuple[str, str] | None:
+    """Why `after` (the staged functions `own` applied) is worse than `before` in a way that no single
+    staged function's own errors explain: a new error without a rustc code (a syntax error aborts
+    the whole crate), a new unattributed error, or more problems in a function nobody staged.
+    Returns (attempt outcome, detail)."""
+    for key, f in sorted(after.failures.items()):
+        was = before.failures[key].badness if key in before.failures else 0
+        if key not in own and f.badness > was:
+            return (
+                "breaks-other",
+                f"it breaks {f.function}: {f.errors[0].message if f.errors else 'a new todo!()'}",
+            )
+    old = _loose(before)
+    for shape, (n, message) in sorted(_loose(after).items()):
+        if n > old.get(shape, (0, ""))[0]:
+            return "invalid", f"it breaks the crate: {message}"
+    return None
 
 
 @dataclass
@@ -230,6 +285,7 @@ def run(
             "fixed": Counter(),
             "rejected": 0,
             "gate_rejected": 0,
+            "invalid": 0,
             "gate_warnings": 0,
             "tokens": 0,
         }
@@ -252,33 +308,72 @@ def run(
                     (key, fx, Attempt(fx.name, "gate", f"{v['token']}: {v['message']}", cand.body))
                 )
                 continue
+            if reason := brace_problem(cand.body) or ws.validate(key, cand.body):
+                entry["invalid"] += 1
+                failed.append((key, fx, Attempt(fx.name, "invalid", reason, cand.body)))
+                continue
             sig = before.failures[key]
             entry["gate_warnings"] += len(constant_body_warnings(cand.body, sig.rust, sig.python))
             ws.stage(key, cand.body)
             staged.append((key, fx, cand))
 
-        # 3. one check for all staged candidates; keep only strict improvements
-        after = before
-        if staged:
-            after = ws.check()
+        # 3. check all staged candidates once; keep a candidate only if its function is clean and
+        #    nothing else got worse. A failure nobody can own rolls back and settles in halves.
+        stale = False  # the crate on disk still holds a candidate that was rolled back
+
+        def settle(
+            group: list[tuple[str, Fixer, Candidate]],
+            base: Report,
+            checked: Report | None = None,
+            entry: dict[str, Any] = entry,
+            failed: list[tuple[str, Fixer, Attempt]] = failed,
+        ) -> Report:
+            """Decide `group` against `base` (the committed state); returns the committed state."""
+            nonlocal stale
+            if checked is None:
+                for key, _, cand in group:
+                    ws.stage(key, cand.body)
+                checked, stale = ws.check(), False
+            problem = _crate_problem(checked, base, {key for key, _, _ in group})
+            if problem and len(group) > 1:
+                for key, _, _ in group:
+                    ws.unstage(key)
+                mid = len(group) // 2
+                for half in (group[:mid], group[mid:]):
+                    base = settle(half, base)
+                return base
             rejected_any = False
-            for key, fx, cand in staged:
-                now = after.failures[key].badness if key in after.failures else 0
-                if now < before.failures[key].badness:
+            for key, fx, cand in group:
+                now = checked.failures[key].badness if key in checked.failures else 0
+                was = base.failures[key].badness if key in base.failures else 0
+                if now == 0 and not problem:
                     ws.commit(key, fx.name, cand.note)
                     entry["fixed"][fx.name] += 1
                     state[key].used = 0
                     state[key].history.clear()
+                    continue
+                ws.unstage(key)
+                rejected_any = True
+                errs = list(checked.failures[key].errors) if key in checked.failures else []
+                if problem:
+                    entry["invalid" if problem[0] == "invalid" else "rejected"] += 1
+                    attempt = Attempt(fx.name, problem[0], problem[1], cand.body, errs)
                 else:
-                    ws.unstage(key)
-                    rejected_any = True
                     entry["rejected"] += 1
-                    errs = after.failures[key].errors if key in after.failures else []
-                    failed.append(
-                        (key, fx, Attempt(fx.name, "not-better", cand.note, cand.body, list(errs)))
-                    )
+                    left = f"{now} problem(s) of {was} left"
+                    outcome = "still-failing" if now < was else "not-better"
+                    attempt = Attempt(fx.name, outcome, left, cand.body, errs)
+                failed.append((key, fx, attempt))
+            if problem:  # the only candidate was rolled back: the report is still `base`
+                stale = True
+                return base
             if rejected_any:
-                after = ws.check()  # the committed state, without the rejected candidates
+                checked, stale = ws.check(), False
+            return checked
+
+        after = settle(staged, before, ws.check()) if staged else before
+        if stale:  # leave the crate as committed, not as the last rejected trial wrote it
+            after = ws.check()
 
         # 4. escalate / retire functions whose attempt did not stick
         tier_changed = False

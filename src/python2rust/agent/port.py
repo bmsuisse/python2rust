@@ -12,6 +12,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shutil
+import subprocess
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -206,6 +209,32 @@ class CrateWorkspace:
         display, name = key.split("::", 1)
         f = self.by_name[display]
         return f, next(fid for fid, i in f.funcs.items() if i["name"] == name)
+
+    def validate(self, key: str, body: str) -> str | None:
+        """Parse the function with `body` spliced in (rustfmt reads, it does not compile)."""
+        f, fid = self._fid(key)
+        info = f.funcs[fid]
+        rust, smap, _ = f.current()
+        span = function_span(rust, smap, info["start"], info["end"])
+        exe = shutil.which("rustfmt")
+        if span is None or exe is None:  # nothing to splice into / nothing to parse with
+            return None
+        start, b0, _ = span
+        head = rust[start:b0]
+        try:
+            done = subprocess.run(
+                [exe, "--edition", "2024", "--emit", "stdout"],
+                input=f"{head}\n{body.strip()}\n}}\n", capture_output=True, text=True, timeout=60,
+            )  # fmt: skip
+        except OSError, subprocess.SubprocessError:
+            return None
+        if done.returncode == 0:
+            return None
+        msg = next((m for m in done.stderr.splitlines() if m.startswith("error")), "parse error")
+        at = re.search(r"<stdin>:(\d+)", done.stderr)
+        line = int(at.group(1)) - head.count("\n") - 1 if at else 0
+        where = f" (line {line} of the body)" if line >= 1 else ""
+        return f"does not parse as a function body{where}: {msg.removeprefix('error: ')}"
 
     def stage(self, key: str, body: str) -> None:
         f, fid = self._fid(key)

@@ -256,6 +256,7 @@ def test_json_round_log_contract(proj):
     doc = port_cli(proj).json
     for r in doc["rounds"]:
         assert {"round", "errors_before", "errors_after", "fixed", "tokens"} <= r.keys()
+        assert {"rejected", "gate_rejected", "invalid"} <= r.keys()
     assert json.dumps(doc)  # serialisable
 
 
