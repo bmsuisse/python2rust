@@ -97,7 +97,23 @@ flowchart LR
 2. `check` and `verify` compile the result and map every error to a Python line.
 3. An agent (or a person) fixes only what failed. Accepted fixes are stored under `.python2rust/patches/` and
    re-applied on the next translate, so a fix is only ever paid for once.
-4. Repeat until it compiles. A built-in `python2rust port` command runs this loop for you (in progress).
+4. Repeat until it compiles. `python2rust port` runs this loop for you.
+
+**One command.** `python2rust port` translates, compiles the whole crate once per round, groups the errors per
+function through the source map, and repairs only what fails, cheapest fixer first: a stored fix, the compiler's own
+suggested edits, then a model, with a stronger one after a few failed rounds. Every candidate passes the anti-cheat
+gate and a re-check before it is kept, and stops are explicit (converged, budget, no progress). It prints a JSON round
+log (errors before and after, functions fixed per tier, tokens, seconds).
+
+```bash
+uvx python2rust port src/ -o rust/                                         # dry run: prints the tasks it WOULD send
+uvx python2rust port src/ -o rust/ --agent cmd --agent-cmd "claude -p"     # any CLI agent: task JSON in, patch JSON out
+uvx python2rust port src/ -o rust/ --agent anthropic --model <model>       # or openai / azure, keys from the environment
+```
+
+**Privacy.** Nothing leaves your machine unless you choose an `--agent`. Without one, `port` is a dry run that lists the
+exact tasks (the Python function, the generated Rust, the compiler errors, signatures of the items it uses) and sends
+nothing. With one, the same text is sent and a notice says so; prompts are only printed with `--verbose`.
 
 ## Status
 
@@ -108,7 +124,11 @@ of *your* code translates) over this README.
 - Dynamic Python (`getattr` with computed names, `**kwargs` forwarding, `eval`, metaclasses, shared mutable state)
   has no static Rust form. It is a TODO by design, always.
 - A file that compiles is not a proven-equivalent file. `check` proves the Rust type-checks; behaviour needs tests
-  on both sides.
+  on both sides (`verify --level equiv` compares outputs, see [docs/EQUIVALENCE.md](docs/EQUIVALENCE.md)).
+- **Security.** `translate`, `todos`, `check`, `coverage`, `eval`, `explain`, `contract` and `port` never import,
+  execute or `eval` your code: they only parse it with `ast`. Only `verify --level equiv --run-python` runs your
+  Python, in a sandboxed subprocess, and only when you pass that flag. `cargo` does execute code (build scripts,
+  proc-macros), so the MCP server's compiling tools are off unless started with `--allow-compile`.
 
 ## What it is for
 
@@ -126,7 +146,7 @@ supported profile, not the centre of the tool.
 | Classes with methods, properties, `Protocol` | explicit TODOs | translated |
 | Common libraries: `httpx`, `json`, `re`, `datetime`, `logging`, `uuid`, `hashlib` | explicit TODOs | mapped through a configurable table |
 | FastAPI routes and `Depends` to Axum with `#[utoipa::path]` | explicit TODOs | later, as a profile |
-| OpenAPI contract check (`python2rust contract`) | available | |
+| OpenAPI contract check (`python2rust contract`) | available, experimental | |
 
 Do not expect a large codebase to port with one command. Models and plain logic come out mechanically and are
 checked for compiling **and** producing the same output; the rest is closed task by task by an agent. The table is
@@ -150,7 +170,8 @@ uvx python2rust coverage src/                        # corpus metrics as a markd
 | `todos` | the agent hand-off list, one task per `todo!()` |
 | `check` / `verify` | compile the output and map errors to Python lines; `verify` climbs a ladder of checks |
 | `apply` | store an agent's fix for a task, behind an anti-cheat gate |
-| `contract` | diff a Python OpenAPI document against the Rust one |
+| `port` | the one-command loop: translate, compile, repair (dry run unless `--agent` is set) |
+| `contract` | diff a Python OpenAPI document against the Rust one (experimental) |
 | `eval` / `coverage` | metrics over a corpus |
 | `explain` / `constructs` / `schema` | documentation for diagnostics, supported constructs and JSON output |
 | `mcp` / `skill` / `doctor` | MCP server, the bundled agent skill, environment check |
@@ -163,8 +184,10 @@ only for formatting and `check` (`python2rust doctor` reports what is available)
 `python2rust skill` prints a ready-to-use agent skill with the exact JSON contracts, and [AGENTS.md](AGENTS.md)
 holds the rules (never edit generated files blindly, always verify, escalate review items). For MCP clients:
 `pip install 'python2rust[mcp]'`, then register `python2rust mcp` (stdio). The tools are `translate_source`,
-`list_todos`, `explain_diagnostic`, `check_rust` and `coverage`, each returning the same JSON as the CLI. Files the
-tools read are limited to `--root` (default: the working directory).
+`list_todos`, `explain_diagnostic`, `check_rust`, `coverage`, `apply_patch` and the workflow tools, each returning the
+same JSON as the CLI. Files the tools read are limited to `--root` (default: the working directory). The tools that
+run cargo (`check_rust`, `apply_patch`, coverage levels check and above) are off unless the server is started with
+`--allow-compile`: cargo executes code, and these tools compile Rust that a model supplied.
 
 <details>
 <summary><b>Start a port: a prompt to give your agent</b></summary>
@@ -187,11 +210,14 @@ Plan
 2. Translate one module: `uvx python2rust translate <module.py> -o <rust crate>/src/ --json`.
 3. List the work: `uvx python2rust todos <module.py> -o <rust crate>/src/ --json`. Each item has the Python
    snippet, the Rust context and an instruction.
-4. Fix every `todo!()` by hand from its snippet. Edit only the `todo!()` span, keep the surrounding
-   generated code, and keep behaviour identical to the Python (error cases, defaults, order of checks).
+4. Fix every `todo!()` from its snippet and submit the fix with `uvx python2rust apply <TODO_ID> --patch FILE`
+   (or `-` for stdin). NEVER edit the generated files: `apply` stores the fix and every re-translate puts it back, so
+   re-translating is always safe. Keep behaviour identical to the Python (error cases, defaults, order of checks).
+   Or let `uvx python2rust port <python src> -o <rust crate>` do the loop (add `--agent` to let it call a model).
 5. Verify: `uvx python2rust check <rust crate>/src/ --deps-from <rust crate>/Cargo.toml --json`, then
-   `cargo test`. Fix by category until both pass. Do not silence errors with `unwrap()`, `as any`-style
-   escapes or `#[allow]`.
+   `cargo test`. Fix by category until both pass. `apply` rejects `todo!`, `unwrap`, `expect`, `panic!`,
+   `#[allow]`, `Default::default()` stand-ins and `unsafe`: do not try to get around that, and never edit or delete a
+   test to make the Rust pass.
 6. Port the Python tests for the module and make them pass against the Rust code.
 7. Commit one module at a time, then repeat from step 1.
 
@@ -222,9 +248,10 @@ silences it). Nothing is ever interactive; `-` reads stdin; output order is stab
 | code | meaning |
 |---|---|
 | 0 | ok: no TODOs, no error diagnostics (`check`: it compiles) |
-| 1 | translated, but TODOs, error diagnostics or compile errors remain |
+| 1 | translated, but TODOs or error diagnostics remain, or the result could not be verified (for example no cargo) |
 | 2 | usage error (bad flag, missing path, invalid config) |
 | 3 | internal error, or a missing core or optional dependency |
+| 4 | the Rust does not compile or verify: compile errors, a failing rung (clippy, test, equiv), a rejected fix |
 
 `python2rust schema [translate|todos|coverage|check|...]` prints the JSON Schema of each output.
 

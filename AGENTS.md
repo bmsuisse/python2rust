@@ -39,21 +39,33 @@ list.
 uvx python2rust doctor --json                              # python, rustfmt, cargo, config
 uvx python2rust translate src/ -o rust/ --json             # 1. translate (exit 1 = TODOs remain)
 uvx python2rust todos src/ -o rust/ --json                 # 2. the work list, one object per TODO
-# 3. for each TODO: edit rust/<file>.rs at `rust_line`, replacing only the todo!() span
+# 3. for each TODO, submit ONLY the replacement for its todo!():
+uvx python2rust apply <TODO_ID> --patch fix.rs --json       #    stored in .python2rust/patches/, gated and compiled
 uvx python2rust check rust/ --deps-from Cargo.toml --json  # 4. compile in a scratch crate
 # 5. repeat 3-4; stop when check exits 0 and no TODO is left that you have not handled
 ```
 
-Exit codes, for every command: `0` ok, `1` TODOs / errors / compile errors remain, `2` usage error,
-`3` internal error. With `--json` stdout is exactly one JSON document (parse it, do not scrape text);
+Or let the tool drive the loop: `uvx python2rust port src/ -o rust/` (a dry run that prints the tasks it would
+send) and `... --agent cmd --agent-cmd "claude -p"` (or `--agent anthropic|openai|azure --model NAME`) to repair
+with a model. Nothing leaves the machine unless `--agent` is set.
+
+Exit codes, for every command: `0` ok, `1` TODOs or error diagnostics remain (or the result could not be
+verified, for example without cargo), `2` usage error, `3` internal error (including a missing core), `4` the Rust
+does not compile or verify (compile errors, a failing clippy/test/equiv rung, a fix rejected by `apply`). With `--json` stdout is exactly one JSON document (parse it, do not scrape text);
 human text is on stderr. Nothing is interactive. `-` reads stdin.
 
 ### Rules
 
 1. **Work from the todo, not from memory.** Each todo carries `python_snippet`, `rust_context`,
-   `rust_line` and an `instruction`. Follow the instruction literally and change only that span (plus
-   `use` lines). Do not rewrite the file, rename items or change signatures.
-2. **Never edit generated files blindly.** Re-translating overwrites them. Put project knowledge into
+   `rust_line` and an `instruction`. Follow the instruction literally: write the replacement for that
+   `todo!()` only (plus `use` lines), keep signatures, and submit it with `apply`.
+2. **Never edit generated files. Submit fixes with `apply`.** Re-translating regenerates them and puts every
+   stored fix back, so re-translating is always safe. `apply` rejects a patch containing `todo!`,
+   `unimplemented!`, `unreachable!`, `unwrap`/`expect` (also as `Option::unwrap`), `panic!`, `loop {}`,
+   `#[allow]`/`#[expect]`, `Default::default()`/`T::default()` stand-ins, `process::exit`, `unsafe`,
+   `transmute`, `asm!`, `include*!`, `env!`, `#[path]` and build-script directives, and accepts one only if the
+   function it touches compiles (`unverified`, not accepted, when cargo is missing). Do not look for ways around
+   the gate, and NEVER edit or delete a test to make the Rust pass. Put project knowledge into
    the `--config` TOML (`import_map`, `library_map`, `type_map`, `review_patterns`) and re-translate,
    so the fix applies to every file and survives regeneration. Commit the hand-written Rust, not the
    raw generator output.
@@ -66,7 +78,11 @@ human text is on stderr. Nothing is interactive. `-` reads stdin.
    (dynamic attribute access, `**kwargs` forwarding, `eval`, shared mutable state) must be reviewed by a
    human or a stronger model before it counts as done. Hand over the todo object unchanged.
 6. **Compiling is not correct.** `check` proves the Rust type-checks, nothing more. For behaviour that
-   matters, add tests (or replay recorded inputs) on both sides.
+   matters, add tests on both sides and run `verify --level equiv --run-python` (it executes the user's Python in
+   a sandbox, so only with the human's yes): it compares outputs and reports `passed`, `passed-judged`, `failed`
+   (with a shrunk counterexample), `needs-judgement` or `not-applicable` (untested, never a pass). A judged
+   pass on a `needs_review` function is never enough: it needs a rules-level pass or `--ack-review TODO_ID`.
+   `python2rust contract` (experimental) diffs a FastAPI app's OpenAPI document against the Rust one.
 7. **Say what is left.** End every run with: files translated, TODOs closed, TODOs left (with ids),
    items flagged for review, `check` status. Never claim "done" while any of these is open.
 
@@ -75,8 +91,11 @@ model the whole file when todos depend on each other or when `check` errors are 
 touch.
 
 An MCP server (`python2rust mcp`, `pip install 'python2rust[mcp]'`) exposes the same loop as tools:
-`translate_source`, `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`, plus the workflow tools
-`init_questions`, `init_apply`, `plan`, `next_unit`, `mark_done` and `status`.
+`translate_source`, `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`, `apply_patch`, plus the workflow
+tools `init_questions`, `init_apply`, `plan`, `next_unit`, `mark_done` and `status`. The tools that run cargo
+(`check_rust`, `apply_patch`, coverage levels check and above) are off unless the server is started with
+`--allow-compile`: cargo executes code and these tools compile Rust a model supplied. Tell the human before
+enabling it.
 
 ## Working on this repository
 

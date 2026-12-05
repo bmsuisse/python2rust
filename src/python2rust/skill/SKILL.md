@@ -52,19 +52,26 @@ never pass `--force` or `--reviewed` yourself; never use `--run-python` unless t
 | code | meaning |
 |---|---|
 | 0 | ok: no TODOs, no error diagnostics, (check: it compiles) |
-| 1 | ran fine, but there are TODOs / error diagnostics / compile errors |
+| 1 | ran fine, but TODOs / error diagnostics remain, or the result could not be verified (no cargo) |
 | 2 | usage error: bad flag, missing path, invalid config (`--json` gives an error document) |
-| 3 | internal error or missing optional dependency (a bug in python2rust, or `mcp` extra missing) |
+| 3 | internal error, missing core or missing optional dependency (a bug, or `mcp` extra missing) |
+| 4 | the Rust does not compile or verify: compile errors, a failing clippy/test/equiv rung, a fix rejected by `apply` |
 
-Error document (exit 2 and 3, with `--json`): `{"schema_version": 1, "ok": false, "error": {"kind": "usage|internal|missing_dependency", "message": "..."}}`.
+Error document (exit 2 and 3, with `--json`): `{"schema_version": 1, "ok": false, "error": {"kind": "usage|internal|missing_dependency|missing_core|rust_openapi", "message": "..."}}`.
 
 ## The loop
 
 1. **Translate**: `python2rust translate src/ -o rust_out/ --json [--config project.toml]`
    Writes `<name>.rs`, `<name>.todo.json` and `<name>.diagnostics.json` per Python file.
 2. **Read the TODOs**: `python2rust todos src/ -o rust_out/ --json` (the hand-off contract below).
-3. **Fix one TODO at a time**: open the Rust file at `rust_line`, replace only the `todo!()` span
-   using `python_snippet` and `rust_context`. Keep signatures and everything else unchanged.
+3. **Fix one TODO at a time**: write the replacement for the `todo!()` using `python_snippet` and
+   `rust_context` (keep signatures) and submit it: `python2rust apply TODO_ID --patch fix.rs --json`
+   (`-` for stdin). The fix is stored in `.python2rust/patches/` and re-applied by every translate; never edit the
+   generated file. `apply` rejects `todo!`, `unimplemented!`, `unreachable!`, `unwrap`/`expect`, `panic!`,
+   `loop {}`, `#[allow]`, `Default::default()` stand-ins, `process::exit`, `unsafe`, `transmute`, `include*!`,
+   `env!` and build-script tricks (exit 1, JSON reason), and accepts a fix only if the function compiles
+   (`unverified`, not accepted, when cargo is missing; exit 4 on compile errors). Never edit or delete a test to
+   make the Rust pass.
 4. **Check**: `python2rust check rust_out/ --json [--deps-from Cargo.toml] [--offline]`
    Compiles the Rust in a throwaway crate and groups errors by category with the Python line.
 5. **Iterate** until `check` exits 0 and `todos` lists nothing you have not handled. If an edit
@@ -72,8 +79,15 @@ Error document (exit 2 and 3, with `--json`): `{"schema_version": 1, "ok": false
 6. **Escalate** every TODO with `needs_review: true` (and any translated function a diagnostic flags
    with a review code) to a human or a stronger model. Do not call those finished.
 
-Never edit generated Rust blindly (without the matching Python snippet), never delete a `todo!()`
-without replacing it by real code, never mark work done while `check` fails or TODOs remain.
+Never edit generated Rust, never delete a `todo!()` without replacing it by real code through `apply`, never
+mark work done while `check` fails or TODOs remain.
+
+`python2rust port SRC -o CRATE` runs the whole loop (translate, one `cargo check` per round, repair per function:
+stored fix, compiler suggestions, then a model) and prints a JSON round log. `--agent none` (default) is a dry run
+that lists the tasks it would send; nothing leaves the machine without `--agent cmd|anthropic|openai|azure`
+(`cmd` gets task JSON on stdin, see `python2rust schema port-task`, and prints patch JSON, see `port-patch`).
+`python2rust contract PYTHON_OPENAPI.json RUST_CRATE_OR_OPENAPI.json` (experimental) diffs a FastAPI port's
+OpenAPI document against the Python one (stable `PY2RS-C###` codes, exit 0 identical / 1 differences).
 
 ## JSON contracts (full JSON Schemas: `python2rust schema [NAME]`)
 
@@ -166,6 +180,8 @@ proven by any of this: add tests on both sides for anything that matters.
 ## MCP
 
 `python2rust mcp` serves the same operations over stdio: `translate_source`, `list_todos`,
-`explain_diagnostic`, `check_rust`, `coverage`, and the workflow tools `init_questions`, `init_apply`,
+`explain_diagnostic`, `check_rust`, `coverage`, `apply_patch`, and the workflow tools `init_questions`, `init_apply`,
 `plan`, `next_unit`, `mark_done` (needs `--allow-compile`; never runs your Python) and `status`. Each returns the JSON documents above. Paths the tools
-read (config, coverage) are limited to `--root` (default: the working directory).
+read (config, coverage) are limited to `--root` (default: the working directory). The tools that run cargo
+(`check_rust`, `apply_patch`, coverage levels check and above) need `--allow-compile`: cargo executes code and
+they compile model-supplied Rust, so enable it only with the human's agreement.

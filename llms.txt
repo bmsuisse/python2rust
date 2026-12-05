@@ -6,7 +6,7 @@
 
 Key facts: Python >= 3.14, stdlib `ast` frontend, typed IR, Rust text emitter + rustfmt. Every CLI
 command takes `--json` (stdout is exactly one JSON document). Exit codes: 0 ok, 1 TODOs/errors remain,
-2 usage, 3 internal. Install and run: `uvx python2rust translate src/ -o rust/ --json`.
+2 usage, 3 internal, 4 does not compile/verify. Install and run: `uvx python2rust translate src/ -o rust/ --json`.
 
 ## Port a whole project (agents start here)
 
