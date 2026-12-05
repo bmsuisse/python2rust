@@ -1,20 +1,16 @@
-"""Statement lowering: ast.stmt -> Rust statement lines. A failing statement becomes a todo!()."""
+"""Statement lowering: ast.stmt -> IR statements. A failing statement becomes a todo!()."""
 
 from __future__ import annotations
 
 import ast
-import re
 
-from . import fstrings
-from .calls import CallLowerer
-from .diagnostics import rust_escape
-from .emit import indent
+from . import fstrings, ir
+from .calls import CallLowerer, lit_str
 from .lowerer import Unsupported, Var, local_name
 from .names import camel
-from .rtypes import BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, RE, RType, T, arg, unify
+from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel, unify
 from .walrus import hoist_walrus
 
-STRUCT_LITERAL = re.compile(r"[A-Za-z_]\w*\s*\{\s*\w+\s*:")
 ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 # Statements that map to a dedicated TODO code instead of the generic "unsupported statement".
 STMT_CODES = {
@@ -32,11 +28,13 @@ STMT_CODES = {
     "Import": ("PY2RS010", "import inside a function"),
     "ImportFrom": ("PY2RS010", "import inside a function"),
 }
+MUTABLE_TYPES = ("Vec", MAP, SET)
 
 
-def header(code: str) -> str:
-    """Struct literals are not allowed bare in an `if`/`while`/`for`/`match` head."""
-    return f"({code})" if STRUCT_LITERAL.search(code) else code
+def _root(node: ast.expr) -> str | None:
+    while isinstance(node, (ast.Subscript, ast.Attribute)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
 
 
 class StmtLowerer(CallLowerer):
@@ -47,38 +45,41 @@ class StmtLowerer(CallLowerer):
         self._tmp = 0
 
     # -- blocks ---------------------------------------------------------------------------
-    def block(self, stmts: list[ast.stmt], tail: bool = False, after: int = 0) -> list[str]:
-        lines: list[str] = []
+    def block(self, stmts: list[ast.stmt], tail: bool = False, after: int = 0) -> list[ir.RStmt]:
+        out: list[ir.RStmt] = []
         prev = after
         for i, s in enumerate(stmts):
-            lines += self.ctx.take_comments(prev, s.lineno)
+            out += [ir.CommentS(c[3:], span=self.sp(s)) for c in self.ctx.take_comments(prev, s.lineno)]
             prev = s.end_lineno or s.lineno
             depth = len(self.frames)
             try:
-                lines += self.stmt(s, tail and i == len(stmts) - 1)
+                made = self.stmt(s, tail and i == len(stmts) - 1)
             except Unsupported as exc:
                 del self.frames[depth:]
-                lines += self._failed(s, exc.code, exc.construct, exc.node, exc.hint)
+                made = self._failed(s, exc.code, exc.construct, exc.node, exc.hint)
             except Exception as exc:  # noqa: BLE001 - never lose the whole file to one statement
                 del self.frames[depth:]
-                lines += self._failed(s, "PY2RS002", f"{type(exc).__name__}: {exc}"[:120], s, None)
-        return lines
+                made = self._failed(s, "PY2RS002", f"{type(exc).__name__}: {exc}"[:120], s, None)
+            for st in made:
+                if st.span is None:
+                    st.span = self.sp(s)
+            out += made
+        return out
 
-    def _failed(self, s: ast.stmt, code: str, construct: str, node: ast.AST | None, hint: str | None) -> list[str]:
+    def _failed(self, s: ast.stmt, code: str, construct: str, node: ast.AST | None, hint: str | None) -> list[ir.RStmt]:
         marker = self.ctx.col.todo(code, node or s, construct, hint=hint)
-        text = f'todo!("{rust_escape(marker)}")'
-        targets = s.targets if isinstance(s, ast.Assign) else [s.target] if isinstance(s, (ast.AnnAssign, ast.AugAssign)) else []
+        todo = ir.TodoX(marker=marker)
+        targets = s.targets if isinstance(s, ast.Assign) else [s.target] if isinstance(s, ast.AnnAssign) else []
         names = [t.id for t in targets if isinstance(t, ast.Name)]
-        if len(names) == 1 and len(targets) == 1 and not isinstance(s, ast.AugAssign):
+        if len(names) == 1 and len(targets) == 1:
             var = self.lookup(names[0])
             if var:
-                return [f"{var.rust} = {text};"]
-            mut = "mut " if names[0] in self.mutated else ""
+                return [ir.Assign(self.var(var), todo)]
             self.declare(names[0], UNKNOWN)
-            return [f"let {mut}{local_name(names[0])} = {text};"]
-        return [f"{text};"]
+            return [ir.Let(ir.PVar(local_name(names[0]), names[0] in self.mutated), None, todo)]
+        return [ir.TodoS(marker)]
 
-    def stmt(self, s: ast.stmt, tail: bool) -> list[str]:
+    def stmt(self, s: ast.stmt, tail: bool) -> list[ir.RStmt]:
         name = type(s).__name__
         if name in STMT_CODES:
             code, what = STMT_CODES[name]
@@ -88,10 +89,10 @@ class StmtLowerer(CallLowerer):
             raise Unsupported("PY2RS003", f"{name} statement", s)
         return handler(s, tail) if name == "Return" else handler(s)
 
-    def scoped(self, stmts: list[ast.stmt], after: int) -> list[str]:
+    def scoped(self, stmts: list[ast.stmt], after: int) -> list[ir.RStmt]:
         self.push()
         try:
-            return indent(self.block(stmts, after=after))
+            return self.block(stmts, after=after)
         finally:
             self.pop()
 
@@ -100,135 +101,147 @@ class StmtLowerer(CallLowerer):
         return f"tmp{self._tmp}"
 
     # -- simple statements ----------------------------------------------------------------
-    def st_Pass(self, s: ast.Pass) -> list[str]:
+    def st_Pass(self, s: ast.Pass) -> list[ir.RStmt]:
         return []
 
-    def st_Break(self, s: ast.Break) -> list[str]:
-        return ["break;"]
+    def st_Break(self, s: ast.Break) -> list[ir.RStmt]:
+        return [ir.Break()]
 
-    def st_Continue(self, s: ast.Continue) -> list[str]:
-        return ["continue;"]
+    def st_Continue(self, s: ast.Continue) -> list[ir.RStmt]:
+        return [ir.Continue()]
 
-    def st_Expr(self, s: ast.Expr) -> list[str]:
+    def st_Expr(self, s: ast.Expr) -> list[ir.RStmt]:
         if isinstance(s.value, ast.Constant):
             return []
-        return [f"{self.expr(s.value).code};"]
+        return [ir.ExprS(self.expr(s.value))]
 
-    def st_Return(self, s: ast.Return, tail: bool = False) -> list[str]:
+    def st_Return(self, s: ast.Return, tail: bool = False) -> list[ir.RStmt]:
         if s.value is None or (isinstance(s.value, ast.Constant) and s.value.value is None and self.ret == UNIT):
-            return [] if tail else ["return;"]
+            return [] if tail else [ir.Return(None)]
         if self.ret == UNIT:
             raise Unsupported("PY2RS038", "return with a value in a function returning None", s)
-        code = self.coerce(self.expr(s.value), self.ret).code
-        return [code] if tail else [f"return {code};"]
+        return [ir.Return(self.coerce(self.expr(s.value), self.ret), tail)]
 
-    def st_Assert(self, s: ast.Assert) -> list[str]:
-        cond = self.cond(s.test).code
-        if s.msg is None:
-            return [f"assert!({cond});"]
-        return [f'assert!({cond}, "{{}}", {fstrings.display(self, self.expr(s.msg), s)});']
+    def st_Assert(self, s: ast.Assert) -> list[ir.RStmt]:
+        args = [self.cond(s.test)]
+        if s.msg is not None:
+            args.append(fstrings.display(self, self.expr(s.msg), s))
+        return [ir.ExprS(ir.Macro(name="assert", args=args, ty=UNIT))]
 
-    def st_Delete(self, s: ast.Delete) -> list[str]:
-        lines = []
+    def st_Delete(self, s: ast.Delete) -> list[ir.RStmt]:
+        out: list[ir.RStmt] = []
         for t in s.targets:
             if not isinstance(t, ast.Subscript) or isinstance(t.slice, ast.Slice):
                 raise Unsupported("PY2RS003", "del of anything but d[k] / xs[i]", s)
             base, key = self.expr(t.value), self.expr(t.slice)
-            if base.ty.name == "HashMap":
-                lines.append(f"{base.paren()}.remove({self.ref_of(key)});")
-            elif base.ty.name == "Vec":
-                lines.append(f"{base.paren()}.remove(py::idx({self.val(key).code}, {base.paren()}.len()));")
+            kind = peel(base.ty).name
+            if kind == MAP:
+                out.append(ir.ExprS(ir.method(base, "shift_remove", self.ref_of(key))))
+            elif kind == "Vec":
+                pos = ir.rt("idx", key, ir.method(ir.dup(base), "len", ty=T("usize")), ty=T("usize"))
+                out.append(ir.ExprS(ir.method(base, "remove", pos)))
             else:
-                raise Unsupported("PY2RS003", f"del on {base.ty.rust()}", s)
-        return lines
+                raise Unsupported("PY2RS003", f"del on {peel(base.ty).rust()}", s)
+        return out
 
     # -- assignment -----------------------------------------------------------------------
-    def bind(self, name: str, e: RE, declared: RType | None = None) -> list[str]:
+    def bind(self, name: str, e: ir.RExpr, declared: RType | None = None) -> list[ir.RStmt]:
         """Bind or rebind local `name` to `e`."""
-        var = self.lookup(name)
-        if var is not None and var.ty.known and e.ty.known and declared is None and unify(var.ty, e.ty) != var.ty:
+        var, et = self.lookup(name), peel(e.ty)
+        if var is not None and var.ty.known and et.known and declared is None and unify(var.ty, et) != var.ty:
             var = None  # Python rebinding to another type: shadow with a new let
         if var is not None and declared is None:
             if not var.ty.known:
-                var.ty = unify(var.ty, e.ty)
-            return [f"{var.rust} = {self.coerce(e, var.ty).code};"]
+                var.ty = unify(var.ty, et)
+            return [ir.Assign(self.var(var), self.coerce(e, var.ty))]
         if name in self.hoist and name not in self.hoisted and declared is None:
-            var = self.hoisted[name] = Var(local_name(name), e.ty)
-            self.frames[0][name] = var
-            return [f"{var.rust} = {self.own(e).code};"]
-        ty = declared or e.ty
-        value = self.coerce(e, ty)
+            hv = self.hoisted[name] = Var(local_name(name), et)
+            self.frames[0][name] = hv
+            return [ir.Assign(self.var(hv), e)]
+        ty = declared or et
         new = self.declare(name, ty)
-        mut = "mut " if name in self.mutated else ""
-        note = f": {ty.rust()}" if ty.name != "?" else ""
-        return [f"let {mut}{new.rust}{note} = {value.code};"]
+        note = ty if ty.name != "?" else None
+        return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
 
-    def assign_to(self, target: ast.expr, e: RE) -> list[str]:
+    def assign_to(self, target: ast.expr, e: ir.RExpr) -> list[ir.RStmt]:
         if isinstance(target, ast.Name):
             return self.bind(target.id, e)
         if isinstance(target, ast.Subscript) and not isinstance(target.slice, ast.Slice):
             base = self.expr(target.value)
-            if base.ty.name == "HashMap":
-                key, value = self.coerce(self.expr(target.slice), arg(base.ty, 0)), self.coerce(e, arg(base.ty, 1))
-                self._refine(target.value, T("HashMap", key.ty, value.ty))
-                return [f"{base.paren()}.insert({key.code}, {value.code});"]
+            if peel(base.ty).name == MAP:
+                key = self.coerce(self.expr(target.slice), arg(base.ty, 0))
+                value = self.coerce(e, arg(base.ty, 1))
+                self._refine(target.value, T(MAP, peel(key.ty), peel(value.ty)))
+                return [ir.ExprS(ir.method(base, "insert", key, value))]
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             lhs = self.expr(target)
-            return [f"{lhs.code} = {self.coerce(e, lhs.ty).code};"]
+            return [ir.Assign(lhs, self.coerce(e, lhs.ty))]
         raise Unsupported("PY2RS003", f"assignment to {type(target).__name__}", target)
 
-    def st_Assign(self, s: ast.Assign) -> list[str]:
-        value = self.expr(s.value)
-        lines: list[str] = []
-        for i, target in enumerate(s.targets):
-            e = value if i == 0 else RE(self.own(value).code, value.ty, place=True)
-            if isinstance(target, (ast.Tuple, ast.List)):
-                lines += self._unpack(target, e, s)
-            else:
-                lines += self.assign_to(target, e)
-        return lines
+    def _alias_check(self, targets: list[ast.expr], value: ast.expr, e: ir.RExpr) -> None:
+        """`b = a` shares one list in Python; Rust clones it, so later mutation would diverge."""
+        if not isinstance(value, (ast.Name, ast.Attribute, ast.Subscript)):
+            return
+        ty = peel(e.ty)
+        if ty.name not in MUTABLE_TYPES and self.ctx.model_by_rust(ty.name) is None:
+            return
+        names = {_root(value)} | {t.id for t in targets if isinstance(t, ast.Name)}
+        hit = names & self.container_mut
+        if hit:
+            raise Unsupported("PY2RS040", f"aliasing of mutable {ty.rust()} ({sorted(n for n in hit if n)[0]} is mutated in place)", value)
 
-    def _unpack(self, target: ast.Tuple | ast.List, e: RE, s: ast.stmt) -> list[str]:
+    def st_Assign(self, s: ast.Assign) -> list[ir.RStmt]:
+        value = self.expr(s.value)
+        self._alias_check(s.targets, s.value, value)
+        out: list[ir.RStmt] = []
+        for i, target in enumerate(s.targets):
+            e = value if i == 0 else ir.dup(value)
+            out += self._unpack(target, e, s) if isinstance(target, (ast.Tuple, ast.List)) else self.assign_to(target, e)
+        return out
+
+    def _unpack(self, target: ast.Tuple | ast.List, e: ir.RExpr, s: ast.stmt) -> list[ir.RStmt]:
+        ty = peel(e.ty)
         if any(isinstance(x, ast.Starred) for x in target.elts):
             raise Unsupported("PY2RS003", "starred unpacking target", s)
-        if e.ty.name != "tuple" or len(e.ty.args) != len(target.elts):
-            raise Unsupported("PY2RS019", f"unpacking a value of type {e.ty.rust()}", s)
+        if ty.name != "tuple" or len(ty.args) != len(target.elts):
+            raise Unsupported("PY2RS019", f"unpacking a value of type {ty.rust()}", s)
         names = [x for x in target.elts if isinstance(x, ast.Name)]
-        if len(names) == len(target.elts) and all(
-            not self.lookup(n.id) and n.id not in self.hoist for n in names
-        ):
-            parts = [("mut " if n.id in self.mutated else "") + self.declare(n.id, t).rust for n, t in zip(names, e.ty.args)]
-            return [f"let ({', '.join(parts)}) = {self.own(e).code};"]
+        if len(names) == len(target.elts) and all(not self.lookup(n.id) and n.id not in self.hoist for n in names):
+            pats = [ir.PVar(self.declare(n.id, t).rust, n.id in self.mutated) for n, t in zip(names, ty.args)]
+            return [ir.Let(ir.PTuple(list(pats)), None, e)]
         temps = [self._tmp_name() for _ in target.elts]
-        lines = [f"let ({', '.join(temps)}) = {self.own(e).code};"]
-        for x, tmp, ty in zip(target.elts, temps, e.ty.args):
-            lines += self.assign_to(x, RE(tmp, ty))
-        return lines
+        out: list[ir.RStmt] = [ir.Let(ir.PTuple([ir.PVar(t) for t in temps]), None, e)]
+        for x, tmp, t in zip(target.elts, temps, ty.args):
+            out += self.assign_to(x, ir.Var(name=tmp, ty=t))
+        return out
 
-    def st_AnnAssign(self, s: ast.AnnAssign) -> list[str]:
+    def st_AnnAssign(self, s: ast.AnnAssign) -> list[ir.RStmt]:
         if not isinstance(s.target, ast.Name):
             raise Unsupported("PY2RS003", "annotated assignment to an attribute", s)
         name = s.target.id
         ty = self.mapper.map(s.annotation, camel(name))
         if s.value is None:
-            return [f"let {'mut ' if name in self.mutated else ''}{self.declare(name, ty).rust}: {ty.rust()};"]
+            return [ir.Let(ir.PVar(self.declare(name, ty).rust, name in self.mutated), ty, None)]
         return self.bind(name, self.expr(s.value), declared=ty)
 
-    def st_AugAssign(self, s: ast.AugAssign) -> list[str]:
+    def st_AugAssign(self, s: ast.AugAssign) -> list[ir.RStmt]:
         op, tgt = type(s.op), s.target
         rhs = self.expr(s.value)
         if isinstance(tgt, ast.Subscript) and not isinstance(tgt.slice, ast.Slice):
             base = self.expr(tgt.value)
-            if base.ty.name == "HashMap" and op in ARITH_SYM and arg(base.ty, 1) in (INT, FLOAT):
-                slot = f'*{base.paren()}.get_mut({self.ref_of(self.expr(tgt.slice))}).expect("KeyError")'
-                return [f"{slot} {ARITH_SYM[op]}= {self.coerce(rhs, arg(base.ty, 1)).code};"]
-        cur = self.expr(tgt)
-        if cur.ty == STR and op is ast.Add and rhs.ty == STR:
-            return [f"{cur.code}.push_str({self.as_str(rhs)});"]
-        if cur.ty.name == "Vec" and op is ast.Add:
-            return [f"{cur.code}.extend({self.as_iter(rhs, s).code});"]
-        if op in ARITH_SYM and cur.ty in (INT, FLOAT) and rhs.ty in (INT, FLOAT) and (cur.ty == rhs.ty or cur.ty == FLOAT):
-            return [f"{cur.code} {ARITH_SYM[op]}= {self.coerce(rhs, cur.ty).code};"]
+            if peel(base.ty).name == MAP and op in ARITH_SYM and arg(base.ty, 1) in (INT, FLOAT):
+                got = ir.method(ir.method(base, "get_mut", self.ref_of(self.expr(tgt.slice))), "expect", lit_str("KeyError"))
+                return [ir.Assign(ir.Deref(operand=got, ty=arg(base.ty, 1)), self.coerce(rhs, arg(base.ty, 1)), f"{ARITH_SYM[op]}=")]
+        cur, tc, tr = self.expr(tgt), None, peel(rhs.ty)
+        tc = peel(cur.ty)
+        if tc == STR and op is ast.Add and tr == STR:
+            return [ir.ExprS(ir.method(cur, "push_str", self.as_str(rhs)))]
+        if tc.name == "Vec" and op is ast.Add:
+            return [ir.ExprS(ir.method(cur, "extend", self.as_iter(rhs, s)))]
+        if op in ARITH_SYM and tc in (INT, FLOAT) and tr in (INT, FLOAT) and (tc == tr or tc == FLOAT):
+            if tc == INT:
+                self.ctx.col.drift("PY2RS041", s, "i64 arithmetic")
+            return [ir.Assign(cur, self.coerce(rhs, tc), f"{ARITH_SYM[op]}=")]
         combined = ast.copy_location(ast.BinOp(left=tgt, op=s.op, right=s.value), s)
         return self.assign_to(tgt, self.expr(combined))
 
@@ -239,41 +252,41 @@ class StmtLowerer(CallLowerer):
             raise Unsupported("PY2RS021", "walrus (:=) in a position that cannot be hoisted", s)
         return hoisted
 
-    def _lets(self, binds: list[tuple[str, ast.expr]]) -> list[str]:
-        return [line for name, value in binds for line in self.bind(name, self.expr(value))]
+    def _lets(self, binds: list[tuple[str, ast.expr]]) -> list[ir.RStmt]:
+        return [st for name, value in binds for st in self.bind(name, self.expr(value))]
 
-    def st_If(self, s: ast.If) -> list[str]:
+    def st_If(self, s: ast.If) -> list[ir.RStmt]:
         binds, test = self._hoist(s.test, True, s)
-        return self._lets(binds) + self._if_chain(s, test)
+        return [*self._lets(binds), self._if_chain(s, test)]
 
-    def _if_chain(self, s: ast.If, test: ast.expr) -> list[str]:
-        lines = [f"if {header(self.cond(test).code)} {{", *self.scoped(s.body, s.lineno), "}"]
+    def _if_chain(self, s: ast.If, test: ast.expr) -> ir.IfS:
+        cond = self.cond(test)
+        then = self.scoped(s.body, s.lineno)
+        other: list[ir.RStmt] | None = None
         if len(s.orelse) == 1 and isinstance(s.orelse[0], ast.If):
             nested = s.orelse[0]
-            rest = self._if_chain(nested, self._hoist(nested.test, False, nested)[1])
-            lines[-1] += " else " + rest[0]
-            return lines + rest[1:]
-        if s.orelse:
-            lines[-1] = "} else {"
-            lines += [*self.scoped(s.orelse, s.body[-1].end_lineno or s.lineno), "}"]
-        return lines
+            other = [self._if_chain(nested, self._hoist(nested.test, False, nested)[1])]
+            other[0].span = self.sp(nested)
+        elif s.orelse:
+            other = self.scoped(s.orelse, s.body[-1].end_lineno or s.lineno)
+        return ir.IfS(cond, then, other)
 
-    def st_While(self, s: ast.While) -> list[str]:
+    def st_While(self, s: ast.While) -> list[ir.RStmt]:
         if s.orelse:
             raise Unsupported("PY2RS003", "while/else", s)
         binds, test = self._hoist(s.test, True, s)
         if not binds:
-            return [f"while {header(self.cond(test).code)} {{", *self.scoped(s.body, s.lineno), "}"]
+            return [ir.WhileS(self.cond(test), self.scoped(s.body, s.lineno))]
         self.push()
         try:
             lets = self._lets(binds)
-            guard = f"if !({self.cond(test).code}) {{ break; }}"
+            guard = ir.IfS(ir.Un(op="!", operand=self.cond(test), ty=BOOL), [ir.Break()])
             body = self.block(s.body, after=s.lineno)
         finally:
             self.pop()
-        return ["loop {", *indent([*lets, guard, *body]), "}"]
+        return [ir.LoopS([*lets, guard, *body])]
 
-    def st_For(self, s: ast.For) -> list[str]:
+    def st_For(self, s: ast.For) -> list[ir.RStmt]:
         if s.orelse:
             raise Unsupported("PY2RS003", "for/else", s)
         if any(isinstance(n, ast.Name) and n.id in self.leaky for n in ast.walk(s.target)):
@@ -281,56 +294,55 @@ class StmtLowerer(CallLowerer):
         it = self.as_iter(self.expr(s.iter), s.iter)
         self.push()
         try:
-            pat = self.bind_target(s.target, arg(it.ty))
-            body = indent(self.block(s.body, after=s.lineno))
+            pat = self.bind_target(s.target, arg(it.ty), allow_mut=True)
+            body = self.block(s.body, after=s.lineno)
         finally:
             self.pop()
-        return [f"for {pat} in {header(it.code)} {{", *body, "}"]
+        return [ir.ForS(pat, it, body)]
 
     # -- match ----------------------------------------------------------------------------
-    def st_Match(self, s: ast.Match) -> list[str]:
+    def _is_enum(self, ty: RType) -> bool:
+        return ty.name in self.ctx.lit_enums or any(e.rust == ty.name for e in self.ctx.enums.values())
+
+    def st_Match(self, s: ast.Match) -> list[ir.RStmt]:
         subject = self.expr(s.subject)
-        ty = subject.ty
+        ty = peel(subject.ty)
         if ty == STR:
-            head = self.as_str(subject)
-        elif ty in (INT, BOOL) or ty.name in self.ctx.lit_enums or self.ctx.model_by_rust(ty.name) is None and any(
-            e.rust == ty.name for e in self.ctx.enums.values()
-        ):
-            head = self.val(subject).code
-        else:
+            subject = self.as_str(subject)
+        elif ty not in (INT, BOOL) and not self._is_enum(ty):
             raise Unsupported("PY2RS020", f"match on a value of type {ty.rust()}", s)
-        arms: list[str] = []
+        arms: list[ir.Arm] = []
         catch_all = False
         for case in s.cases:
             self.push()
             try:
                 pat = self._pattern(case.pattern, ty)
-                guard = f" if {self.cond(case.guard).code}" if case.guard else ""
-                body = indent(self.block(case.body, after=case.pattern.lineno))
+                guard = self.cond(case.guard) if case.guard else None
+                body = self.block(case.body, after=case.pattern.lineno)
             finally:
                 self.pop()
-            catch_all |= isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None and not guard
-            arms += [f"{pat}{guard} => {{", *body, "}"]
+            catch_all |= isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None and guard is None
+            arms.append(ir.Arm(pat, body, guard, span=self.sp(case.pattern)))
         if not catch_all:
-            arms.append("_ => {}")
-        return [f"match {head} {{", *indent(arms), "}"]
+            arms.append(ir.Arm(ir.PWild(), []))
+        return [ir.MatchS(subject, arms)]
 
-    def _pattern(self, p: ast.pattern, ty: RType) -> str:
+    def _pattern(self, p: ast.pattern, ty: RType) -> ir.Pat:
         if isinstance(p, ast.MatchValue):
             lit = self.expr(p.value)
-            if ty.name in self.ctx.lit_enums or ty.name in {e.rust for e in self.ctx.enums.values()}:
+            if self._is_enum(ty):
                 lit = self.coerce(lit, ty)
-            if lit.ty not in (STR, INT, BOOL) and lit.ty != ty:
-                raise Unsupported("PY2RS020", f"value pattern of type {lit.ty.rust()}", p)
-            return lit.code
+            if peel(lit.ty) not in (STR, INT, BOOL) and peel(lit.ty) != ty:
+                raise Unsupported("PY2RS020", f"value pattern of type {peel(lit.ty).rust()}", p)
+            return ir.PExpr(lit)
         if isinstance(p, ast.MatchSingleton) and isinstance(p.value, bool):
-            return "true" if p.value else "false"
+            return ir.PExpr(ir.lit("bool", p.value, BOOL))
         if isinstance(p, ast.MatchOr):
-            return " | ".join(self._pattern(x, ty) for x in p.patterns)
+            return ir.POr([self._pattern(x, ty) for x in p.patterns])
         if isinstance(p, ast.MatchAs):
             inner = self._pattern(p.pattern, ty) if p.pattern else None
             if p.name is None:
-                return inner or "_"
+                return inner or ir.PWild()
             bound = self.declare(p.name, ty).rust
-            return f"{bound} @ {inner}" if inner else bound
+            return ir.PBind(bound, inner) if inner else ir.PVar(bound)
         raise Unsupported("PY2RS020", f"{type(p).__name__} pattern", p)

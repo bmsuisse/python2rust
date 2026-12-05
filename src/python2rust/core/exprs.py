@@ -1,14 +1,13 @@
-"""Expression lowering: ast.expr -> RE (Rust code + Python-level type)."""
+"""Expression lowering: ast.expr -> typed IR expression."""
 
 from __future__ import annotations
 
 import ast
 
-from . import fstrings
-from .diagnostics import rust_escape
-from .lowerer import Lowerer, Unsupported
+from . import fstrings, ir
+from .lowerer import Lowerer, Unsupported, bin_, int_lit, is_none, not_
 from .rtypes import (
-    BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, RE, RType, T, arg, unify,
+    BOOL, BYTES, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel, unify,
 )  # fmt: skip
 from .types import dotted
 
@@ -17,344 +16,390 @@ ARITH = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 BITS = {ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^", ast.LShift: "<<", ast.RShift: ">>"}
 CMP = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
 SIMPLE_NODES = (ast.Name, ast.Constant, ast.Attribute)
+USIZE, U32 = T("usize"), T("u32")
+
+
+def nonneg(e: ir.RExpr) -> bool:
+    """Structurally known to be >= 0 (literals, len(), sums/products of those)."""
+    if isinstance(e, ir.Lit):
+        return e.kind == "int" and e.value >= 0  # type: ignore[operator]
+    if isinstance(e, ir.Cast):
+        return isinstance(e.operand, ir.Method) and e.operand.name in ("len", "count")
+    return isinstance(e, ir.Bin) and e.op in ("+", "*") and nonneg(e.left) and nonneg(e.right)
+
+
+def usize(e: ir.RExpr) -> ir.RExpr:
+    """A Python count/size operand as usize (negative counts mean zero)."""
+    inner = e if nonneg(e) else ir.method(e, "max", int_lit(0), ty=INT)
+    return ir.Cast(operand=inner, ty=USIZE)
+
+
+def cmp_operand(e: ir.RExpr) -> ir.RExpr:
+    return ir.Deref(operand=e, ty=peel(e.ty)) if e.ty.name in ("&", "&mut") else e
 
 
 class ExprLowerer(Lowerer):
-    def expr(self, node: ast.expr) -> RE:
+    def expr(self, node: ast.expr) -> ir.RExpr:
         handler = getattr(self, f"expr_{type(node).__name__}", None)
         if handler is None:
             raise Unsupported("PY2RS004", f"{type(node).__name__} expression", node)
-        return handler(node)
+        out = handler(node)
+        if out.span is None:
+            out.span = self.sp(node)
+        return out
+
+    def drift(self, code: str, node: ast.AST, what: str) -> None:
+        self.ctx.col.drift(code, node, what)
 
     # -- literals and names ---------------------------------------------------------------
-    def expr_Constant(self, node: ast.Constant) -> RE:
+    def expr_Constant(self, node: ast.Constant) -> ir.RExpr:
         v = node.value
         if v is None:
-            return RE("None", T("Option", UNKNOWN), lit=("none", None))
+            return ir.Lit(kind="none", ty=T("Option", UNKNOWN))
         if isinstance(v, bool):
-            return RE("true" if v else "false", BOOL, lit=("bool", v))
+            return ir.lit("bool", v, BOOL)
         if isinstance(v, int):
-            if v > I64_MAX:
+            if v > I64_MAX or v < -I64_MAX - 1:
                 raise Unsupported("PY2RS009", "integer literal outside the i64 range", node)
-            return RE(str(v), INT, nonneg=True, lit=("int", v))
+            return ir.lit("int", v, INT)
         if isinstance(v, float):
-            return RE(_float_literal(v), FLOAT, lit=("float", v))
+            return ir.lit("float", v, FLOAT)
         if isinstance(v, str):
-            return RE(f'"{rust_escape(v)}"', STR, ref="&", lit=("str", v))
+            return ir.lit("str", v, STR)
         if isinstance(v, bytes):
-            body = "".join(f"\\x{b:02x}" for b in v)
-            return RE(f'b"{body}"', BYTES, ref="&")
+            return ir.lit("bytes", v, BYTES)
         raise Unsupported("PY2RS004", f"{type(v).__name__} literal", node)
 
-    def expr_Name(self, node: ast.Name) -> RE:
+    def expr_Name(self, node: ast.Name) -> ir.RExpr:
         var = self.lookup(node.id)
         if var:
-            return RE(var.rust, var.ty, ref=var.ref, place=True)
+            return self.var(var)
         const = self.ctx.consts.get(node.id)
         if const:
-            return RE(const.rust, const.ty, ref=const.ref, atom=not const.ref)
+            return ir.Path(path=const.rust, ty=const.ty, borrowed=const.borrowed)
         raise Unsupported("PY2RS004", f"unresolved name {node.id}", node)
 
-    def expr_Attribute(self, node: ast.Attribute) -> RE:
+    def expr_Attribute(self, node: ast.Attribute) -> ir.RExpr:
         if isinstance(node.value, ast.Name):
             enum = self.ctx.enums.get(node.value.id)
             if enum and node.attr in enum.members:
-                return RE(f"{enum.rust}::{enum.members[node.attr]}", T(enum.rust))
+                return ir.Path(path=f"{enum.rust}::{enum.members[node.attr]}", ty=T(enum.rust))
         name = dotted(node)
-        root = name.split(".")[0]
-        entry = self.ctx.cfg.library_map.get(self.ctx.resolve(name)) or self.ctx.cfg.library_map.get(name)
-        if entry and not self.lookup(root):
-            return RE(entry["rust"], _returns(self, entry))
+        entry = self.ctx.library_entry(name)
+        if entry and not self.lookup(name.split(".")[0]):
+            return ir.Template(template=entry["rust"], ty=self.ctx.library_type(entry))
         base = self.expr(node.value)
-        model = self.ctx.model_by_rust(base.ty.name)
+        model = self.ctx.model_by_rust(peel(base.ty).name)
         if model:
             info = next((f for f in model.fields.values() if f.py_name == node.attr), None)
             if info:
-                return RE(f"{base.paren()}.{info.rust}", info.ty, place=True)
-        raise Unsupported("PY2RS029", f"attribute .{node.attr} of {base.ty.rust()}", node)
+                return ir.Attr(base=base, name=info.rust, ty=info.ty)
+        raise Unsupported("PY2RS029", f"attribute .{node.attr} of {peel(base.ty).rust()}", node)
 
     # -- operators ------------------------------------------------------------------------
-    def expr_UnaryOp(self, node: ast.UnaryOp) -> RE:
+    def expr_UnaryOp(self, node: ast.UnaryOp) -> ir.RExpr:
         if isinstance(node.op, ast.Not):
-            return RE(f"!{self.cond(node.operand).paren()}", BOOL, atom=False)
-        e = self.val(self.expr(node.operand))
-        if isinstance(node.op, ast.USub) and e.ty in (INT, FLOAT):
-            lit = ("int" if e.ty == INT else "float", -e.lit[1]) if e.lit else None  # type: ignore[operator]
-            return RE(f"-{e.paren()}", e.ty, atom=False, lit=lit)
-        if isinstance(node.op, ast.UAdd) and e.ty in (INT, FLOAT):
+            return not_(self.cond(node.operand))
+        e = self.expr(node.operand)
+        ty = peel(e.ty)
+        if isinstance(node.op, ast.USub) and ty in (INT, FLOAT):
+            if isinstance(e, ir.Lit):
+                return ir.lit(e.kind, -e.value, ty)  # type: ignore[operator]
+            return ir.Un(op="-", operand=e, ty=ty)
+        if isinstance(node.op, ast.UAdd) and ty in (INT, FLOAT):
             return e
-        if isinstance(node.op, ast.Invert) and e.ty == INT:
-            return RE(f"!{e.paren()}", INT, atom=False)
-        raise Unsupported("PY2RS038", f"unary operator on {e.ty.rust()}", node)
+        if isinstance(node.op, ast.Invert) and ty == INT:
+            return ir.Un(op="!", operand=e, ty=INT)
+        raise Unsupported("PY2RS038", f"unary operator on {ty.rust()}", node)
 
-    def numeric(self, a: RE, b: RE) -> tuple[RE, RE, RType]:
-        a, b = self.val(a), self.val(b)
-        if FLOAT in (a.ty, b.ty) and {a.ty, b.ty} <= {INT, FLOAT}:
+    def numeric(self, a: ir.RExpr, b: ir.RExpr) -> tuple[ir.RExpr, ir.RExpr, RType]:
+        ta, tb = peel(a.ty), peel(b.ty)
+        if FLOAT in (ta, tb) and {ta, tb} <= {INT, FLOAT}:
             return self.coerce(a, FLOAT), self.coerce(b, FLOAT), FLOAT
-        return a, b, a.ty if a.ty == b.ty else UNKNOWN
+        return a, b, ta if ta == tb else UNKNOWN
 
-    def expr_BinOp(self, node: ast.BinOp) -> RE:
+    def expr_BinOp(self, node: ast.BinOp) -> ir.RExpr:
         a, b = self.expr(node.left), self.expr(node.right)
         op = type(node.op)
         special = self._seq_op(node, op, a, b)
         if special:
             return special
         a, b, ty = self.numeric(a, b)
-        both_nonneg = a.nonneg and b.nonneg
         if op in ARITH:
-            known = ty in (INT, FLOAT) or ty.unknown
-            if not known:
-                raise Unsupported("PY2RS038", f"operator on {a.ty.rust()} and {b.ty.rust()}", node)
-            return RE(f"{a.paren()} {ARITH[op]} {b.paren()}", ty, atom=False, nonneg=both_nonneg and op is not ast.Sub)
+            if ty not in (INT, FLOAT) and not ty.unknown:
+                raise Unsupported("PY2RS038", f"operator on {peel(a.ty).rust()} and {peel(b.ty).rust()}", node)
+            if ty == INT:
+                self.drift("PY2RS041", node, "i64 arithmetic")
+            return bin_(ARITH[op], a, b, ty)
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS036", "arithmetic on operands of unknown type", node)
         if op is ast.Div:
-            fa, fb = self.coerce(a, FLOAT), self.coerce(b, FLOAT)
-            return RE(f"{fa.paren()} / {fb.paren()}", FLOAT, atom=False)
+            self.drift("PY2RS046", node, "float division")
+            return bin_("/", self.coerce(a, FLOAT), self.coerce(b, FLOAT), FLOAT)
         if op in (ast.FloorDiv, ast.Mod):
-            return self._floor_op(op, a, b, ty, both_nonneg)
+            return self._floor_op(op, a, b, ty)
         if op is ast.Pow:
-            return self._pow(a, b, ty, node)
+            return self._pow(node, a, b, ty)
         if op in BITS and ty == INT:
-            return RE(f"{a.paren()} {BITS[op]} {b.paren()}", INT, atom=False)
+            return bin_(BITS[op], a, b, INT)
         raise Unsupported("PY2RS038", f"operator {op.__name__}", node)
 
-    def _floor_op(self, op: type, a: RE, b: RE, ty: RType, nonneg: bool) -> RE:
-        sym = "/" if op is ast.FloorDiv else "%"
+    def _floor_op(self, op: type, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.RExpr:
+        floor = op is ast.FloorDiv
         if ty == FLOAT:
-            fn = "floordiv_f" if op is ast.FloorDiv else "floormod_f"
-            return RE(f"py::{fn}({a.code}, {b.code})", FLOAT)
-        if nonneg and b.lit and b.lit[1] != 0:
-            return RE(f"{a.paren()} {sym} {b.paren()}", INT, atom=False, nonneg=True)
-        fn = "floordiv" if op is ast.FloorDiv else "floormod"
-        return RE(f"py::{fn}({a.code}, {b.code})", INT)
+            return ir.rt("floordiv_f" if floor else "floormod_f", a, b, ty=FLOAT)
+        if nonneg(a) and isinstance(b, ir.Lit) and b.kind == "int" and b.value > 0:  # type: ignore[operator]
+            return bin_("/" if floor else "%", a, b, INT)
+        return ir.rt("floordiv" if floor else "floormod", a, b, ty=INT)
 
-    def _pow(self, a: RE, b: RE, ty: RType, node: ast.AST) -> RE:
+    def _pow(self, node: ast.AST, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.RExpr:
         if ty == FLOAT:
-            return RE(f"{a.paren()}.powf({b.code})", FLOAT)
-        if b.lit and b.lit[1] >= 0:  # type: ignore[operator]
-            return RE(f"{a.paren()}.pow({b.code})", INT, nonneg=a.nonneg)
-        if b.nonneg:
-            return RE(f"{a.paren()}.pow({b.paren()} as u32)", INT)
+            return ir.method(a, "powf", b, ty=FLOAT)
+        self.drift("PY2RS041", node, "i64 power")
+        if isinstance(b, ir.Lit) and b.kind == "int" and b.value >= 0:  # type: ignore[operator]
+            return ir.method(a, "pow", b, ty=INT)
+        if nonneg(b):
+            return ir.method(a, "pow", ir.Cast(operand=b, ty=U32), ty=INT)
         raise Unsupported("PY2RS038", "integer ** with a possibly negative exponent", node)
 
-    def _seq_op(self, node: ast.BinOp, op: type, a: RE, b: RE) -> RE | None:
-        if op is ast.Add and a.ty == STR and b.ty == STR:
-            return RE(f'format!("{{}}{{}}", {a.code}, {b.code})', STR)
-        if op is ast.Add and a.ty.name == "Vec" and a.ty == b.ty:
-            return RE(f"[{self.own(a).code}, {self.own(b).code}].concat()", a.ty)
+    def _seq_op(self, node: ast.BinOp, op: type, a: ir.RExpr, b: ir.RExpr) -> ir.RExpr | None:
+        ta, tb = peel(a.ty), peel(b.ty)
+        if op is ast.Add and ta == STR and tb == STR:
+            return ir.Macro(name="format", args=[a, b], template="{}{}", ty=STR)
+        if op is ast.Add and ta.name == "Vec" and ta == tb:
+            return ir.method(ir.ArrayX(elems=[a, b], ty=T("Array", ta)), "concat", ty=ta)
         if op is ast.Mult:
-            if b.ty.name in ("String", "Vec") and a.ty == INT:
-                a, b = b, a
-            if b.ty == INT and a.ty == STR:
-                return RE(f"{a.paren()}.repeat({_count(self.val(b))})", STR)
-            if b.ty == INT and isinstance(node.left, ast.List) and len(node.left.elts) == 1:
-                first = self.own(self.expr(node.left.elts[0]))
-                return RE(f"vec![{first.code}; {_count(self.val(b))}]", T("Vec", first.ty))
-            if b.ty == INT and a.ty.name == "Vec":
-                return RE(f"std::iter::repeat_n({self.own(a).code}, {_count(self.val(b))}).flatten().collect::<Vec<_>>()", a.ty)
+            if tb.name in ("String", "Vec") and ta == INT:
+                a, b, ta, tb = b, a, tb, ta
+            if tb == INT and ta == STR:
+                return ir.method(a, "repeat", usize(b), ty=STR)
+            if tb == INT and isinstance(node.left, ast.List) and len(node.left.elts) == 1:
+                first = self.expr(node.left.elts[0])
+                return ir.Macro(name="vec_repeat", args=[first, usize(b)], ty=T("Vec", first.ty))
+            if tb == INT and ta.name == "Vec":
+                rep = ir.Call(func=ir.Path(path="std::iter::repeat_n"), args=[a, usize(b)])
+                return ir.method(ir.method(rep, "flatten"), "collect", ty=ta, turbofish=T("Vec", UNKNOWN))
         return None
 
     # -- boolean logic and comparisons ----------------------------------------------------
-    def cond(self, node: ast.expr) -> RE:
-        """`node` as a Rust bool expression, applying Python truthiness to each operand."""
+    def cond(self, node: ast.expr) -> ir.RExpr:
+        """`node` as a Rust bool, applying Python truthiness to each operand."""
         if isinstance(node, ast.BoolOp):
-            sym = " && " if isinstance(node.op, ast.And) else " || "
-            parts = [self.cond(v).paren() for v in node.values]
-            return RE(sym.join(parts), BOOL, atom=False)
+            op = "&&" if isinstance(node.op, ast.And) else "||"
+            out = self.cond(node.values[0])
+            for v in node.values[1:]:
+                out = bin_(op, out, self.cond(v), BOOL)
+            return out
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-            return RE(f"!{self.cond(node.operand).paren()}", BOOL, atom=False)
+            return not_(self.cond(node.operand))
         return self.truthy(self.expr(node), node)
 
-    def expr_BoolOp(self, node: ast.BoolOp) -> RE:
+    def expr_BoolOp(self, node: ast.BoolOp) -> ir.RExpr:
         vals = [self.expr(v) for v in node.values]
-        if all(v.ty == BOOL for v in vals):
+        if all(peel(v.ty) == BOOL for v in vals):
             return self.cond(node)
         if isinstance(node.op, ast.Or) and len(vals) == 2:
             return self._or_value(node, vals[0], vals[1])
         raise Unsupported("PY2RS036", "and/or on non-bool operands", node)
 
-    def _or_value(self, node: ast.BoolOp, a: RE, b: RE) -> RE:
-        ty = unify(a.ty, b.ty)
-        if a.ty.name == "Option":
-            inner = arg(a.ty)
-            probe = RE("v", inner, ref="&")
-            keep = self.truthy(probe, node).code
-            filtered = f"{self.own(a).paren()}.filter(|v| {keep})"
-            if b.ty.name == "Option":
-                return RE(f"{filtered}.or({self.own(b).code})", ty)
-            return RE(f"{filtered}.unwrap_or({self.coerce(b, inner).code})", inner)
-        if a.ty == STR and b.ty == STR:
-            return RE(f"{{ let t = {self.own(a).code}; if t.is_empty() {{ {self.own(b).code} }} else {{ t }} }}", STR)
+    def _or_value(self, node: ast.BoolOp, a: ir.RExpr, b: ir.RExpr) -> ir.RExpr:
+        ta, tb = peel(a.ty), peel(b.ty)
+        if ta.name == "Option":
+            inner = arg(ta)
+            probe = ir.Var(name="v", ty=T("&", inner))
+            keep = ir.Closure(params=[ir.PVar("v")], body=self.truthy(probe, node))
+            owned = ir.CloneX(operand=a, ty=ta) if ir.is_place(a) else a  # filter() consumes the Option
+            filtered = ir.method(owned, "filter", keep, ty=ta)
+            if tb.name == "Option":
+                return ir.method(filtered, "or", b, ty=unify(ta, tb))
+            return ir.method(filtered, "unwrap_or", self.coerce(b, inner), ty=inner)
+        if ta == STR and tb == STR and ir.is_place(a):
+            return ir.IfX(cond=not_(ir.method(a, "is_empty", ty=BOOL)), then=ir.dup(a), other=b, ty=STR)
         raise Unsupported("PY2RS036", "`or` on these operand types", node)
 
-    def expr_Compare(self, node: ast.Compare) -> RE:
+    def expr_Compare(self, node: ast.Compare) -> ir.RExpr:
         operands = [node.left, *node.comparators]
-        parts = []
+        parts: list[ir.RExpr] = []
         for i, op in enumerate(node.ops):
             if i and not isinstance(operands[i], SIMPLE_NODES):
                 raise Unsupported("PY2RS038", "chained comparison with a computed middle operand", node)
             parts.append(self._compare(node, op, operands[i], operands[i + 1]))
-        return RE(" && ".join(parts if len(parts) == 1 else [f"({p})" for p in parts]), BOOL, atom=False)
+        out = parts[0]
+        for p in parts[1:]:
+            out = bin_("&&", out, p, BOOL)
+        return out
 
-    def _compare(self, node: ast.AST, op: ast.cmpop, a_node: ast.expr, b_node: ast.expr) -> str:
+    def _compare(self, node: ast.AST, op: ast.cmpop, a_node: ast.expr, b_node: ast.expr) -> ir.RExpr:
         if isinstance(op, (ast.In, ast.NotIn)):
-            text = self._contains(self.expr(a_node), b_node, node)
-            return f"!({text})" if isinstance(op, ast.NotIn) else text
+            found = self._contains(self.expr(a_node), b_node, node)
+            return not_(found) if isinstance(op, ast.NotIn) else found
         a, b = self.expr(a_node), self.expr(b_node)
-        is_none = [x for x in (a, b) if x.lit and x.lit[0] == "none"]
-        if is_none and isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
-            other = b if a is is_none[0] else a
+        nones = [x for x in (a, b) if is_none(x)]
+        if nones and isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
+            other = b if a is nones[0] else a
             negate = isinstance(op, (ast.IsNot, ast.NotEq))
-            if other.ty.name != "Option":
-                return "true" if negate else "false"
-            return f"{other.paren()}.{'is_some' if negate else 'is_none'}()"
+            if peel(other.ty).name != "Option":
+                return ir.lit("bool", negate, BOOL)
+            return ir.method(other, "is_some" if negate else "is_none", ty=BOOL)
         sym = CMP.get(type(op))
         if sym is None:
             raise Unsupported("PY2RS038", f"comparison {type(op).__name__}", node)
-        return self._cmp_code(a, sym, b)
+        return self._cmp(a, sym, b)
 
-    def _cmp_code(self, a: RE, sym: str, b: RE) -> str:
+    def _cmp(self, a: ir.RExpr, sym: str, b: ir.RExpr) -> ir.RExpr:
+        ta, tb = peel(a.ty), peel(b.ty)
         lit_enums = self.ctx.lit_enums
-        if a.ty.name == "Option" and b.ty.name != "Option":
-            b = self.coerce(b, a.ty)
-        elif b.ty.name == "Option" and a.ty.name != "Option":
-            a = self.coerce(a, b.ty)
-        elif b.ty.name in lit_enums:
-            a = self.coerce(a, b.ty)
-        elif a.ty.name in lit_enums:
-            b = self.coerce(b, a.ty)
-        elif a.ty == STR and b.ty == STR:
-            return f"{self.as_str(a)} {sym} {self.as_str(b)}"
+        if ta.name == "Option" and tb.name != "Option":
+            b = self.coerce(b, ta)
+        elif tb.name == "Option" and ta.name != "Option":
+            a = self.coerce(a, tb)
+        elif tb.name in lit_enums:
+            a = self.coerce(a, tb)
+        elif ta.name in lit_enums:
+            b = self.coerce(b, ta)
+        elif ta == STR and tb == STR:
+            return bin_(sym, self.as_str(a), self.as_str(b), BOOL)
         else:
             a, b, _ = self.numeric(a, b)
-        return f"{_cmp_operand(a)} {sym} {_cmp_operand(b)}"
+        return bin_(sym, cmp_operand(a), cmp_operand(b), BOOL)
 
-    def _contains(self, item: RE, box: ast.expr, node: ast.AST) -> str:
-        if isinstance(box, (ast.Tuple, ast.List, ast.Set)) and box.elts and all(
+    def _contains(self, item: ir.RExpr, box: ast.expr, node: ast.AST) -> ir.RExpr:
+        ti = peel(item.ty)
+        consts = isinstance(box, (ast.Tuple, ast.List, ast.Set)) and box.elts and all(
             isinstance(e, ast.Constant) and isinstance(e.value, (str, int)) and not isinstance(e.value, bool)
             for e in box.elts
-        ):
-            pats = " | ".join(self.expr(e).code for e in box.elts)  # type: ignore[arg-type]
-            subject = self.as_str(item) if item.ty == STR else self.val(item).code
-            if item.ty in (STR, INT):
-                return f"matches!({subject}, {pats})"
+        )
+        if consts and ti in (STR, INT):
+            pats = [ir.PExpr(self.expr(e)) for e in box.elts]  # type: ignore[attr-defined]
+            subject = self.as_str(item) if ti == STR else item
+            return ir.Macro(name="matches", args=[subject], pat=ir.POr(pats), ty=BOOL)
         c = self.expr(box)
-        name = c.ty.name
-        if name == "HashMap":
-            return f"{c.paren()}.contains_key({self.ref_of(item)})"
-        if name == "HashSet":
-            return f"{c.paren()}.contains({self.ref_of(item)})"
-        if name == "String" and item.ty == STR:
-            return f"{c.paren()}.contains({self.ref_of(item)})"
+        name = peel(c.ty).name
+        if name == MAP:
+            return ir.method(c, "contains_key", self.ref_of(item), ty=BOOL)
+        if name in (SET, "String") and (name == SET or ti == STR):
+            return ir.method(c, "contains", self.ref_of(item), ty=BOOL)
         if name == "Vec":
-            return f"{c.paren()}.iter().any(|e| *e == {self.val(item).paren()})"
-        raise Unsupported("PY2RS038", f"`in` on {c.ty.rust()}", node)
+            test = ir.Closure(params=[ir.PVar("e")], body=bin_("==", ir.Deref(operand=ir.Var(name="e", ty=T("&", ti)), ty=ti), cmp_operand(item), BOOL))
+            return ir.method(ir.method(c, "iter"), "any", test, ty=BOOL)
+        raise Unsupported("PY2RS038", f"`in` on {peel(c.ty).rust()}", node)
 
-    def expr_IfExp(self, node: ast.IfExp) -> RE:
+    def expr_IfExp(self, node: ast.IfExp) -> ir.RExpr:
         test, a, b = self.cond(node.test), self.expr(node.body), self.expr(node.orelse)
-        ty = unify(a.ty, b.ty)
-        a, b = self.coerce(a, ty), self.coerce(b, ty)
-        return RE(f"if {test.code} {{ {a.code} }} else {{ {b.code} }}", ty, atom=False)
+        ty = unify(peel(a.ty), peel(b.ty))
+        return ir.IfX(cond=test, then=self.coerce(a, ty), other=self.coerce(b, ty), ty=ty)
 
     # -- containers, subscripts -----------------------------------------------------------
-    def _elements(self, nodes: list[ast.expr]) -> tuple[list[RE], RType]:
-        items = [self.expr(n) if not isinstance(n, ast.Starred) else self._star(n) for n in nodes]
+    def _elements(self, nodes: list[ast.expr]) -> tuple[list[ir.RExpr], RType]:
+        items = []
+        for n in nodes:
+            if isinstance(n, ast.Starred):
+                raise Unsupported("PY2RS034", "starred expression in a literal", n)
+            items.append(self.expr(n))
         ty = UNKNOWN
         for it in items:
-            ty = unify(ty, it.ty)
+            ty = unify(ty, peel(it.ty))
         return [self.coerce(i, ty) for i in items], ty
 
-    def _star(self, node: ast.Starred) -> RE:
-        raise Unsupported("PY2RS034", "starred expression in a literal", node)
-
-    def expr_List(self, node: ast.List) -> RE:
+    def expr_List(self, node: ast.List) -> ir.RExpr:
         items, ty = self._elements(node.elts)
-        code = f"vec![{', '.join(i.code for i in items)}]" if items else "Vec::new()"
-        return RE(code, T("Vec", ty))
+        if not items:
+            return ir.Call(func=ir.Path(path="Vec::new"), ty=T("Vec", UNKNOWN))
+        return ir.Macro(name="vec", args=items, ty=T("Vec", ty))
 
-    def expr_Tuple(self, node: ast.Tuple) -> RE:
-        items = [self.own(self.expr(n)) for n in node.elts]
-        code = f"({items[0].code},)" if len(items) == 1 else f"({', '.join(i.code for i in items)})"
-        return RE(code if items else "()", T("tuple", *(i.ty for i in items)) if items else UNIT)
+    def expr_Tuple(self, node: ast.Tuple) -> ir.RExpr:
+        items = [self.expr(n) for n in node.elts]
+        return ir.TupleX(elems=items, ty=T("tuple", *(peel(i.ty) for i in items)) if items else UNIT)
 
-    def expr_Set(self, node: ast.Set) -> RE:
+    def expr_Set(self, node: ast.Set) -> ir.RExpr:
         items, ty = self._elements(node.elts)
-        return RE(f"HashSet::from([{', '.join(i.code for i in items)}])", T("HashSet", ty))
+        arr = ir.ArrayX(elems=items, ty=T("Array", ty))
+        return ir.Call(func=ir.Path(path=f"{SET}::from"), args=[arr], ty=T(SET, ty))
 
-    def expr_Dict(self, node: ast.Dict) -> RE:
+    def expr_Dict(self, node: ast.Dict) -> ir.RExpr:
         if any(k is None for k in node.keys):
             raise Unsupported("PY2RS034", "dict unpacking **x in a literal", node)
         keys, kt = self._elements([k for k in node.keys if k is not None])
         vals, vt = self._elements(node.values)
         if not keys:
-            return RE("HashMap::new()", T("HashMap", UNKNOWN, UNKNOWN))
-        pairs = ", ".join(f"({k.code}, {v.code})" for k, v in zip(keys, vals))
-        return RE(f"HashMap::from([{pairs}])", T("HashMap", kt, vt))
+            return ir.Call(func=ir.Path(path=f"{MAP}::new"), ty=T(MAP, UNKNOWN, UNKNOWN))
+        pairs = ir.ArrayX(elems=[ir.TupleX(elems=[k, v]) for k, v in zip(keys, vals)], ty=T("Array", UNKNOWN))
+        return ir.Call(func=ir.Path(path=f"{MAP}::from"), args=[pairs], ty=T(MAP, kt, vt))
 
-    def expr_Subscript(self, node: ast.Subscript) -> RE:
+    def expr_Subscript(self, node: ast.Subscript) -> ir.RExpr:
         base = self.expr(node.value)
         if isinstance(node.slice, ast.Slice):
             return self._slice(node, base, node.slice)
         index = self.expr(node.slice)
-        name = base.ty.name
-        if name == "HashMap":
-            return RE(f"{base.paren()}[{self.ref_of(index)}]", arg(base.ty, 1), place=True)
-        i = self.val(index)
-        if i.ty != INT and not i.ty.unknown:
-            raise Unsupported("PY2RS038", f"subscript with a {i.ty.rust()} index", node)
-        if name == "Vec":
-            pos = i.code if i.lit and i.lit[1] >= 0 else f"py::idx({i.code}, {base.paren()}.len())"  # type: ignore[operator]
-            return RE(f"{base.paren()}[{pos}]", arg(base.ty), place=True)
-        if name == "String":
-            return RE(f"py::str_index({self.ref_of(base)}, {i.code})", STR)
-        if name == "tuple" and i.lit and 0 <= i.lit[1] < len(base.ty.args):  # type: ignore[operator]
-            return RE(f"{base.paren()}.{i.lit[1]}", base.ty.args[i.lit[1]], place=True)  # type: ignore[index]
-        raise Unsupported("PY2RS019", f"subscript on a value of type {base.ty.rust()}", node)
+        tb, ti = peel(base.ty), peel(index.ty)
+        if tb.name == MAP:
+            return ir.Index(base=base, index=self.ref_of(index), ty=arg(tb, 1))
+        if ti != INT and not ti.unknown:
+            raise Unsupported("PY2RS038", f"subscript with a {ti.rust()} index", node)
+        self.drift("PY2RS045", node, "indexing panics instead of raising IndexError/KeyError")
+        if tb.name == "Vec":
+            direct = isinstance(index, ir.Lit) and index.value >= 0  # type: ignore[operator]
+            pos = index if direct else ir.rt("idx", index, ir.method(ir.dup(base), "len", ty=USIZE), ty=USIZE)
+            return ir.Index(base=base, index=pos, ty=arg(tb))
+        if tb.name == "String":
+            return ir.rt("str_index", self.ref_of(base), index, ty=STR)
+        if tb.name == "tuple" and isinstance(index, ir.Lit) and 0 <= index.value < len(tb.args):  # type: ignore[operator]
+            return ir.Attr(base=base, name=str(index.value), ty=tb.args[index.value])  # type: ignore[index]
+        raise Unsupported("PY2RS019", f"subscript on a value of type {tb.rust()}", node)
 
-    def _slice(self, node: ast.Subscript, base: RE, sl: ast.Slice) -> RE:
-        if base.ty.name not in ("String", "Vec"):
-            raise Unsupported("PY2RS023", f"slice of {base.ty.rust()}", node)
+    def _slice(self, node: ast.Subscript, base: ir.RExpr, sl: ast.Slice) -> ir.RExpr:
+        tb = peel(base.ty)
+        if tb.name not in ("String", "Vec"):
+            raise Unsupported("PY2RS023", f"slice of {tb.rust()}", node)
         step = self.expr(sl.step) if sl.step else None
-        if step is not None and step.lit != ("int", 1):
-            if step.lit == ("int", -1) and not sl.lower and not sl.upper:
-                rev = ".chars().rev().collect::<String>()" if base.ty == STR else ".iter().rev().cloned().collect::<Vec<_>>()"
-                return RE(f"{base.paren()}{rev}", base.ty)
+        if step is not None and not (isinstance(step, ir.Lit) and step.value == 1):
+            if isinstance(step, ir.Lit) and step.value == -1 and not sl.lower and not sl.upper:
+                if tb == STR:
+                    chars = ir.method(ir.method(base, "chars"), "rev")
+                    return ir.method(chars, "collect", ty=STR, turbofish=STR)
+                rev = ir.method(ir.method(ir.method(base, "iter"), "rev"), "cloned")
+                return ir.method(rev, "collect", ty=tb, turbofish=T("Vec", UNKNOWN))
             raise Unsupported("PY2RS023", "slice step other than 1 or a full reverse", node)
 
-        def bound(part: ast.expr | None) -> str:
-            return f"Some({self.val(self.expr(part)).code})" if part else "None"
+        def bound(part: ast.expr | None) -> ir.RExpr:
+            if part is None:
+                return ir.Lit(kind="none", ty=T("Option", INT))
+            return ir.Call(func=ir.Path(path="Some"), args=[self.expr(part)], ty=T("Option", INT))
 
-        fn = "str_slice" if base.ty == STR else "list_slice"
-        return RE(f"py::{fn}({self.ref_of(base)}, {bound(sl.lower)}, {bound(sl.upper)})", base.ty)
+        fn = "str_slice" if tb == STR else "list_slice"
+        return ir.rt(fn, self.ref_of(base), bound(sl.lower), bound(sl.upper), ty=tb)
 
     # -- strings, lambdas, comprehensions -------------------------------------------------
-    def expr_JoinedStr(self, node: ast.JoinedStr) -> RE:
+    def expr_JoinedStr(self, node: ast.JoinedStr) -> ir.RExpr:
         return fstrings.joined(self, node)
 
-    def expr_Lambda(self, node: ast.Lambda, param_types: list[RType] | None = None) -> RE:
+    def expr_Lambda(self, node: ast.Lambda, param_types: list[RType] | None = None) -> ir.RExpr:
         a = node.args
         if a.vararg or a.kwarg or a.kwonlyargs or a.defaults:
             raise Unsupported("PY2RS015", "lambda with defaults or variadic parameters", node)
         self.push()
-        names = []
-        for i, p in enumerate(a.posonlyargs + a.args):
-            ty = param_types[i] if param_types and i < len(param_types) else UNKNOWN
-            names.append(self.declare(p.arg, ty).rust)
-        body = self.own(self.expr(node.body))
-        self.pop()
-        return RE(f"|{', '.join(names)}| {body.code}", T("Fn"), atom=False)
+        try:
+            params = []
+            for i, p in enumerate(a.posonlyargs + a.args):
+                ty = param_types[i] if param_types and i < len(param_types) else UNKNOWN
+                params.append(ir.PVar(self.declare(p.arg, ty).rust))
+            body = self.expr(node.body)
+        finally:
+            self.pop()
+        return ir.Closure(params=params, body=body, ty=T("Fn"))
 
-    def bind_target(self, target: ast.expr, ty: RType) -> str:
+    def bind_target(self, target: ast.expr, ty: RType, allow_mut: bool = False) -> ir.Pat:
         """Declare the names bound by a for/comprehension target; return the Rust pattern."""
         if isinstance(target, ast.Name):
-            return "_" if target.id == "_" else self.declare(target.id, ty).rust
+            if target.id == "_":
+                return ir.PWild()
+            return ir.PVar(self.declare(target.id, ty).rust, allow_mut and target.id in self.mutated)
         if isinstance(target, ast.Tuple) and not any(isinstance(e, ast.Starred) for e in target.elts):
             kids = [ty.args[i] if ty.name == "tuple" and i < len(ty.args) else UNKNOWN for i in range(len(target.elts))]
-            return "(" + ", ".join(self.bind_target(e, k) for e, k in zip(target.elts, kids)) + ")"
+            return ir.PTuple([self.bind_target(e, k, allow_mut) for e, k in zip(target.elts, kids)])
         raise Unsupported("PY2RS035", "unsupported loop target", target)
 
-    def _comp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> RE:
+    def _comp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> ir.RExpr:
         if any(g.is_async for g in node.generators):
             raise Unsupported("PY2RS011", "async comprehension", node)
         self.push()
@@ -365,96 +410,86 @@ class ExprLowerer(Lowerer):
         finally:
             self.pop()
 
-    def _comp_elt(self, node: ast.AST) -> tuple[str, RType]:
+    def _comp_elt(self, node: ast.AST) -> tuple[ir.RExpr, RType]:
         if isinstance(node, ast.DictComp):
-            k, v = self.own(self.expr(node.key)), self.own(self.expr(node.value))
-            return f"({k.code}, {v.code})", T("tuple", k.ty, v.ty)
-        e = self.own(self.expr(node.elt))  # type: ignore[attr-defined]
-        return e.code, e.ty
+            k, v = self.expr(node.key), self.expr(node.value)
+            ty = T("tuple", peel(k.ty), peel(v.ty))
+            return ir.TupleX(elems=[k, v], ty=ty), ty
+        e = self.expr(node.elt)  # type: ignore[attr-defined]
+        return e, peel(e.ty)
 
-    def _comp_chain(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> RE:
+    def _comp_type(self, kind: str, ety: RType) -> RType:
+        if kind == "set":
+            return T(SET, ety)
+        if kind == "dict":
+            return T(MAP, arg(ety, 0), arg(ety, 1))
+        return T("Vec", ety)
+
+    def _comp_chain(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> ir.RExpr:
         gen = node.generators[0]
         it = self.as_iter(self.expr(gen.iter), gen.iter)
         pat = self.bind_target(gen.target, arg(it.ty))
-        conds = " && ".join(self.cond(c).paren() for c in gen.ifs)
+        conds = [self.cond(c) for c in gen.ifs]
         elt, ety = self._comp_elt(node)
         if conds:
-            chain = f"{it.code}.filter_map(|{pat}| if {conds} {{ Some({elt}) }} else {{ None }})"
+            test = conds[0]
+            for c in conds[1:]:
+                test = bin_("&&", test, c, BOOL)
+            some = ir.Call(func=ir.Path(path="Some"), args=[elt], ty=T("Option", ety))
+            body = ir.IfX(cond=test, then=some, other=ir.Lit(kind="none", ty=T("Option", ety)), ty=T("Option", ety))
+            chain = ir.method(it, "filter_map", ir.Closure(params=[pat], body=body), ty=T("Iter", ety))
         else:
-            chain = f"{it.code}.map(|{pat}| {elt})"
-        return self._collect(chain, ety, kind)
-
-    def _collect(self, chain: str, ety: RType, kind: str) -> RE:
+            chain = ir.method(it, "map", ir.Closure(params=[pat], body=elt), ty=T("Iter", ety))
         if kind == "gen":
-            return RE(chain, T("Iter", ety))
-        ty = {"list": T("Vec", ety), "set": T("HashSet", ety)}.get(kind) or T("HashMap", arg(ety, 0), arg(ety, 1))
-        return RE(f"{chain}.collect::<{ty.rust()}>()", ty)
+            return chain
+        ty = self._comp_type(kind, ety)
+        return ir.method(chain, "collect", ty=ty, turbofish=ty)
 
-    def _comp_loops(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> RE:
+    def _comp_loops(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> ir.RExpr:
         """Several `for` clauses: nested loops filling a collection inside a block expression."""
-        heads: list[str] = []
+        spans: list[tuple[ir.Pat, ir.RExpr, list[ir.RExpr]]] = []
         for gen in node.generators:
             it = self.as_iter(self.expr(gen.iter), gen.iter)
-            heads.append(f"for {self.bind_target(gen.target, arg(it.ty))} in {it.code} {{")
-            heads += [f"if {self.cond(c).code} {{" for c in gen.ifs]
+            pat = self.bind_target(gen.target, arg(it.ty))
+            spans.append((pat, it, [self.cond(c) for c in gen.ifs]))
         elt, ety = self._comp_elt(node)
-        ty = _loop_type(kind, ety)
-        add = {"set": f"out.insert({elt});", "dict": f"out.insert{elt};"}.get(kind, f"out.push({elt});")
-        lines = [f"let mut out: {ty.rust()} = {ty.name}::new();", *heads, add, *["}"] * len(heads)]
-        lines.append("out.into_iter()" if kind == "gen" else "out")
-        return RE("{\n" + "\n".join(lines) + "\n}", T("Iter", ety) if kind == "gen" else ty, atom=False)
+        ty = self._comp_type(kind, ety)
+        out = ir.Var(name="out", ty=ty)
+        if kind == "set":
+            add = ir.method(out, "insert", elt)
+        elif kind == "dict":
+            add = ir.method(out, "insert", ir.Attr(base=ir.dup(elt), name="0"), ir.Attr(base=ir.dup(elt), name="1"))
+        else:
+            add = ir.method(out, "push", elt)
+        inner: list[ir.RStmt] = [ir.ExprS(add)]
+        for pat, it, conds in reversed(spans):
+            for c in reversed(conds):
+                inner = [ir.IfS(c, inner)]
+            inner = [ir.ForS(pat, it, inner)]
+        new = ir.Call(func=ir.Path(path=f"{ty.name}::new"), ty=ty)
+        stmts: list[ir.RStmt] = [ir.Let(ir.PVar("out", True), ty, new), *inner]
+        tail: ir.RExpr = ir.method(ir.Var(name="out", ty=ty), "into_iter", ty=T("Iter", ety)) if kind == "gen" else ir.Var(name="out", ty=ty)
+        return ir.BlockX(stmts=stmts, tail=tail, ty=T("Iter", ety) if kind == "gen" else ty)
 
-    def expr_ListComp(self, node: ast.ListComp) -> RE:
+    def expr_ListComp(self, node: ast.ListComp) -> ir.RExpr:
         return self._comp(node, "list")
 
-    def expr_SetComp(self, node: ast.SetComp) -> RE:
+    def expr_SetComp(self, node: ast.SetComp) -> ir.RExpr:
         return self._comp(node, "set")
 
-    def expr_DictComp(self, node: ast.DictComp) -> RE:
+    def expr_DictComp(self, node: ast.DictComp) -> ir.RExpr:
         return self._comp(node, "dict")
 
-    def expr_GeneratorExp(self, node: ast.GeneratorExp) -> RE:
+    def expr_GeneratorExp(self, node: ast.GeneratorExp) -> ir.RExpr:
         return self._comp(node, "gen")
 
-    def expr_NamedExpr(self, node: ast.NamedExpr) -> RE:
+    def expr_NamedExpr(self, node: ast.NamedExpr) -> ir.RExpr:
         raise Unsupported("PY2RS021", "walrus (:=) inside an expression that cannot be hoisted", node)
 
-    def expr_Await(self, node: ast.Await) -> RE:
+    def expr_Await(self, node: ast.Await) -> ir.RExpr:
         raise Unsupported("PY2RS011", "await", node)
 
-    def expr_Yield(self, node: ast.Yield) -> RE:
+    def expr_Yield(self, node: ast.Yield) -> ir.RExpr:
         raise Unsupported("PY2RS027", "yield", node)
 
     expr_YieldFrom = expr_Yield
-
-
-def _loop_type(kind: str, ety: RType) -> RType:
-    if kind == "set":
-        return T("HashSet", ety)
-    if kind == "dict":
-        return T("HashMap", arg(ety, 0), arg(ety, 1))
-    return T("Vec", ety)
-
-
-def _cmp_operand(e: RE) -> str:
-    if e.ref and not e.ty.unknown and e.ty.name != "String":
-        return f"*{e.paren()}"
-    return e.paren()
-
-
-def _count(e: RE) -> str:
-    return f"{e.code} as usize" if e.nonneg else f"{e.paren()}.max(0) as usize"
-
-
-def _float_literal(v: float) -> str:
-    if v != v:
-        return "f64::NAN"
-    if v in (float("inf"), float("-inf")):
-        return "f64::INFINITY" if v > 0 else "f64::NEG_INFINITY"
-    text = repr(v)
-    return text if any(c in text for c in ".e") else text + ".0"
-
-
-def _returns(lw: Lowerer, entry: dict[str, str]) -> RType:
-    kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL}
-    return kinds.get(entry.get("returns", ""), UNKNOWN)

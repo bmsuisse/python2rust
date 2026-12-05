@@ -7,9 +7,10 @@ import io
 import tokenize
 from dataclasses import dataclass, field
 
+from . import ir
 from .config import Config
 from .diagnostics import Collector
-from .rtypes import RType
+from .rtypes import BOOL, FLOAT, INT, STR, UNKNOWN, RType
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
 CONSUMED_MODULES = frozenset(
@@ -44,13 +45,15 @@ class FieldInfo:
     py_name: str
     rust: str
     ty: RType
-    default: str | None  # Rust expression used when the field is omitted, None if required
+    default: ir.RExpr | None  # Rust expression used when the field is omitted, None if required
 
 
 @dataclass
 class ModelInfo:
     rust: str
     fields: dict[str, FieldInfo] = field(default_factory=dict)
+    ir_fields: list = field(default_factory=list)  # ir.FieldDef copies, for subclasses
+    newtype: RType | None = None
 
 
 @dataclass
@@ -61,9 +64,9 @@ class EnumInfo:
 
 @dataclass
 class ConstInfo:
-    rust: str
+    rust: str  # the path expression, e.g. `LIMIT` or `&*TABLE`
     ty: RType
-    ref: str = ""
+    borrowed: bool = False  # const/static item: already `&T`, converted when moved
 
 
 @dataclass
@@ -79,6 +82,7 @@ class Ctx:
     consts: dict[str, ConstInfo] = field(default_factory=dict)
     imports: dict[str, str] = field(default_factory=dict)  # local name -> dotted original
     opaque: set[str] = field(default_factory=set)  # names imported through import_map
+    uses: list[str] = field(default_factory=list)  # `use` lines from import_map
     _comments: list[tuple[int, str]] = field(default_factory=list)
 
     def load_comments(self) -> None:
@@ -102,6 +106,14 @@ class Ctx:
 
     def model_by_rust(self, rust: str) -> ModelInfo | None:
         return next((m for m in self.models.values() if m.rust == rust), None)
+
+    def library_entry(self, dotted_name: str) -> dict[str, str] | None:
+        lib = self.cfg.library_map
+        return lib.get(self.resolve(dotted_name)) or lib.get(dotted_name)
+
+    def library_type(self, entry: dict[str, str]) -> RType:
+        kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL}
+        return kinds.get(entry.get("returns", ""), UNKNOWN)
 
     def resolve(self, dotted: str) -> str:
         """Resolve the first component of a dotted name through the import table."""

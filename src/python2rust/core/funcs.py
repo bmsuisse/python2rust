@@ -1,98 +1,79 @@
-"""Function items: signature conventions (borrow or own), bodies, decorators, review flags."""
+"""Function items: signatures (owned parameters, `&mut` only for in-place mutation), bodies, review flags."""
 
 from __future__ import annotations
 
 import ast
 import re
 
-from . import ir
+from . import ir, ownership
 from .analysis import Analysis
 from .context import Ctx, FuncSig, ParamSig
-from .diagnostics import rust_escape
-from .lowerer import Var, local_name
+from .lowerer import Unsupported, Var, local_name
 from .names import is_private, snake
-from .rtypes import STR, UNIT, VALUE, RType, T, arg
+from .rtypes import MAP, SET, STR, UNIT, RType, T
 from .stmts import StmtLowerer
 from .types import TypeMapper
 
-BORROWED = {"String", "Vec", "HashMap", "HashSet"}
 MUTABLE_DEFAULTS = (ast.List, ast.Dict, ast.Set)
+Func = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def item_todo(ctx: Ctx, code: str, node: ast.AST, construct: str, kind: str = "item") -> ir.Raw:
-    """A TODO in item position: Rust has no todo!() there, so it is a line comment."""
-    marker = ctx.col.todo(code, node, construct, kind=kind)
-    return ir.Raw([f'// todo!("{rust_escape(marker)}")'])
-
-
-def _param_type(ctx: Ctx, mapper: TypeMapper, node: ast.arg, fn: str) -> RType:
-    if node.annotation is None:
-        marker = ctx.col.todo("PY2RS006", node, f"missing annotation for parameter {node.arg}", kind="type")
-        return T(f"{VALUE.name} /* {marker} */")
-    return mapper.map(node.annotation, f"{fn}_{node.arg}")
+def todo_item(ctx: Ctx, code: str, node: ast.AST, construct: str, kind: str = "item") -> ir.TodoItem:
+    """A TODO in item position: Rust has no todo!() there, so it is rendered as a line comment."""
+    return ir.TodoItem(marker=ctx.col.todo(code, node, construct, kind=kind), span=ir.span_of(node, ctx.col.file))
 
 
 def _convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
-    """How a parameter is passed: "" by value, "&" shared borrow, "&mut" mutable borrow."""
+    """How a parameter is passed: "" by value, "&mut" when the body mutates it in place."""
     if name in ana.reassigned and name not in ana.method_mut:
         return ""
-    is_model = ctx.model_by_rust(ty.name) is not None
-    if ty.name in BORROWED or is_model:
-        if name in ana.method_mut or (is_model and name in ana.attr_mut):
-            return "&mut"
-        return "&"
+    if name in ana.method_mut and ty.name in ("Vec", MAP, SET):
+        return "&mut"
+    if name in ana.attr_mut and ctx.model_by_rust(ty.name) is not None:
+        return "&mut"
     return ""
 
 
-def rust_param_type(ty: RType, conv: str) -> str:
-    if conv == "&mut":
-        return f"&mut {ty.rust()}"
-    if conv == "&":
-        if ty == STR:
-            return "&str"
-        return f"&[{arg(ty).rust()}]" if ty.name == "Vec" else f"&{ty.rust()}"
-    return ty.rust()
-
-
-def build_sig(ctx: Ctx, mapper: TypeMapper, node: ast.FunctionDef | ast.AsyncFunctionDef, ana: Analysis) -> FuncSig:
+def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSig:
+    """The Rust signature; raises Unsupported (the function becomes a TODO) when an annotation is missing."""
     a = node.args
     positional = a.posonlyargs + a.args
     defaults: list[ast.expr | None] = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
-    params: list[ParamSig] = []
     entries = [(p, d, "pos") for p, d in zip(positional, defaults)]
     entries += [(p, d, "kwonly") for p, d in zip(a.kwonlyargs, a.kw_defaults)]
+    missing = [p.arg for p, _, _ in entries if p.annotation is None]
+    missing += [v.arg for v in (a.vararg, a.kwarg) if v is not None and v.annotation is None]
+    if missing or (node.returns is None and _returns_value(node)):
+        what = f"parameter {missing[0]}" if missing else "return type"
+        raise Unsupported("PY2RS006", f"missing annotation for {what} of {node.name}()", node)
+    params: list[ParamSig] = []
     for p, default, kind in entries:
-        ty = _param_type(ctx, mapper, p, node.name)
+        ty = mapper.map(p.annotation, f"{node.name}_{p.arg}")
         conv = _convention(ctx, p.arg, ty, ana)
         params.append(ParamSig(p.arg, local_name(p.arg), ty, conv, default, kind, p.arg in ana.mutated and not conv))
         if isinstance(default, MUTABLE_DEFAULTS):
             ctx.col.diag("PY2RS033", p, f"mutable default for {p.arg}", construct=p.arg)
-    for var, kind, wrap in ((a.vararg, "vararg", "Vec"), (a.kwarg, "kwarg", "HashMap")):
+    for var, kind in ((a.vararg, "vararg"), (a.kwarg, "kwarg")):
         if var is None:
             continue
-        inner = _param_type(ctx, mapper, var, node.name)
-        ty = T("Vec", inner) if wrap == "Vec" else T("HashMap", STR, inner)
+        inner = mapper.map(var.annotation, f"{node.name}_{var.arg}")
+        ty = T("Vec", inner) if kind == "vararg" else T(MAP, STR, inner)
         params.append(ParamSig(var.arg, local_name(var.arg), ty, "", None, kind))
         ctx.col.diag("PY2RS015", var, f"{'*' if kind == 'vararg' else '**'}{var.arg} became {ty.rust()}", construct=var.arg)
     if any(d is not None for _, d, _ in entries):
         ctx.col.diag("PY2RS016", node, f"{node.name}() has default arguments", severity="info", construct=node.name)
-    return FuncSig(node.name, snake(node.name), params, _return_type(ctx, mapper, node))
+    ret = mapper.map(node.returns, f"{node.name}_result") if node.returns is not None else UNIT
+    return FuncSig(node.name, snake(node.name), params, ret)
 
 
-def _return_type(ctx: Ctx, mapper: TypeMapper, node: ast.FunctionDef | ast.AsyncFunctionDef) -> RType:
-    if node.returns is not None:
-        return mapper.map(node.returns, f"{node.name}_result")
-    returns_value = any(
+def _returns_value(node: Func) -> bool:
+    return any(
         isinstance(n, ast.Return) and n.value is not None and not (isinstance(n.value, ast.Constant) and n.value.value is None)
         for n in ast.walk(node)
     )
-    if not returns_value:
-        return UNIT
-    marker = ctx.col.todo("PY2RS006", node, f"missing return annotation for {node.name}()", kind="type")
-    return T(f"{VALUE.name} /* {marker} */")
 
 
-def _is_generator(node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST | None:
+def _is_generator(node: Func) -> ast.AST | None:
     stack: list[ast.AST] = list(node.body)
     while stack:
         n = stack.pop()
@@ -114,36 +95,31 @@ def review_reason(ctx: Ctx, node: ast.AST) -> str | None:
     return None
 
 
-def lower_function(
-    ctx: Ctx,
-    mapper: TypeMapper,
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    sig: FuncSig,
-    ana: Analysis,
-    ) -> list[ir.Item]:
+def docstring(body: list[ast.stmt]) -> tuple[list[str], list[ast.stmt]]:
+    first = body[0] if body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        return [ln.rstrip() for ln in first.value.value.strip().splitlines()], body[1:]
+    return [], body
+
+
+def lower_function(ctx: Ctx, mapper: TypeMapper, node: Func, sig: FuncSig, ana: Analysis) -> list[ir.Item]:
     first_todo = len(ctx.col.todos)
-    items: list[ir.Item] = [item_todo(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator") for d in node.decorator_list]
-    doc: list[str] = []
-    body_nodes = node.body
-    if body_nodes and isinstance(body_nodes[0], ast.Expr) and isinstance(body_nodes[0].value, ast.Constant) and isinstance(body_nodes[0].value.value, str):
-        doc = [ln.rstrip() for ln in body_nodes[0].value.value.strip().splitlines()]
-        body_nodes = body_nodes[1:]
+    items: list[ir.Item] = [todo_item(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator") for d in node.decorator_list]
+    doc, body_nodes = docstring(node.body)
     gen = _is_generator(node)
     if isinstance(node, ast.AsyncFunctionDef):
-        marker = ctx.col.todo("PY2RS011", node, f"async def {node.name}", kind="async")
-        lines = [f'todo!("{rust_escape(marker)}")']
+        body: list[ir.RStmt] = [ir.TodoS(ctx.col.todo("PY2RS011", node, f"async def {node.name}", kind="async"))]
     elif gen is not None:
-        marker = ctx.col.todo("PY2RS027", gen, f"generator {node.name}", kind="stmt")
-        lines = [f'todo!("{rust_escape(marker)}")']
+        body = [ir.TodoS(ctx.col.todo("PY2RS027", gen, f"generator {node.name}"))]
     else:
-        lines = _body(ctx, mapper, node, body_nodes, sig, ana)
-    params = [ir.Param(p.rust, rust_param_type(p.ty, p.conv), p.mutable) for p in sig.params]
-    items.append(
-        ir.Function(
-            sig.rust, params, sig.ret.rust(), lines, doc, "" if is_private(node.name) else "pub ",
-            isinstance(node, ast.AsyncFunctionDef),
-        )
-    )
+        body = _body(ctx, mapper, node, body_nodes, sig, ana)
+    params = [ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable) for p in sig.params]
+    fn = ir.Function(
+        sig.rust, params, sig.ret, body, doc, "" if is_private(node.name) else "pub ",
+        isinstance(node, ast.AsyncFunctionDef), span=ir.span_of(node, ctx.col.file),
+    )  # fmt: skip
+    ownership.apply(fn)
+    items.append(fn)
     reason = review_reason(ctx, node)
     if reason:
         ctx.col.diag("PY2RS030", node, f"{node.name}: {reason}", severity="info", construct=node.name)
@@ -152,14 +128,14 @@ def lower_function(
     return items
 
 
-def _body(ctx: Ctx, mapper: TypeMapper, node: ast.FunctionDef | ast.AsyncFunctionDef, body: list[ast.stmt], sig: FuncSig, ana: Analysis) -> list[str]:
+def _body(ctx: Ctx, mapper: TypeMapper, node: Func, body: list[ast.stmt], sig: FuncSig, ana: Analysis) -> list[ir.RStmt]:
     lw = StmtLowerer(ctx, mapper, sig.ret)
     lw.mutated, lw.hoist, lw.leaky = ana.mutated, ana.hoist, ana.leaky_for
+    lw.container_mut = ana.method_mut | ana.attr_mut
     for p in sig.params:
-        lw.frames[0][p.name] = Var(p.rust, p.ty, p.conv)
-    lines = lw.block(body, tail=True, after=body[0].lineno - 1 if body else node.lineno)
-    decls = []
-    for name, var in lw.hoisted.items():
-        note = f": {var.ty.rust()}" if var.ty.name != "?" else ""
-        decls.append(f"let mut {var.rust}{note};")
-    return decls + lines
+        lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)
+    stmts = lw.block(body, tail=True, after=body[0].lineno - 1 if body else node.lineno)
+    decls: list[ir.RStmt] = []
+    for var in lw.hoisted.values():
+        decls.append(ir.Let(ir.PVar(var.rust, True), var.ty if var.ty.name != "?" else None, None))
+    return decls + stmts

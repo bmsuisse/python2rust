@@ -1,62 +1,63 @@
-"""f-strings and str() -> format!, with Python's formatting rules for common specs."""
+"""f-strings and str() -> format!, following Python's formatting rules for common specs."""
 
 from __future__ import annotations
 
 import ast
 import re
 
-from .diagnostics import rust_escape
+from . import ir
 from .lowerer import Lowerer, Unsupported
-from .rtypes import BOOL, FLOAT, INT, STR, RE
+from .rtypes import BOOL, FLOAT, INT, STR, peel
 
 SPEC = re.compile(r"^(?:(.)?([<>^]))?([+-])?(0)?(\d+)?(?:\.(\d+))?([dfFsxXbo])?$")
 
 
-def display(lw: Lowerer, e: RE, node: ast.AST | None) -> str:
-    """Code that yields `str(e)` for use as a format! argument."""
-    e = lw.val(e)
-    if e.ty in (STR, INT):
-        return e.code
-    if e.ty == FLOAT:
-        return f"py::fmt_float({e.code})"
-    if e.ty == BOOL:
-        return f"py::fmt_bool({e.code})"
-    raise Unsupported("PY2RS022", f"str() of a value of type {e.ty.rust()}", node)
+def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
+    """An expression that yields `str(e)` as a format! argument."""
+    ty = peel(e.ty)
+    if ty in (STR, INT):
+        return e
+    if ty == FLOAT:
+        lw.ctx.col.drift("PY2RS042", node, "str(float)")
+        return ir.rt("fmt_float", e, ty=STR)
+    if ty == BOOL:
+        return ir.rt("fmt_bool", e, ty=STR)
+    raise Unsupported("PY2RS022", f"str() of a value of type {ty.rust()}", node)
 
 
-def _rust_spec(spec: str, e: RE, node: ast.AST | None) -> tuple[str, RE]:
+def _rust_spec(lw: Lowerer, spec: str, e: ir.RExpr, node: ast.AST | None) -> tuple[str, ir.RExpr]:
     m = SPEC.match(spec)
-    if not m:
+    ty = peel(e.ty)
+    if not m or m[1] in ("{", "}"):
         raise Unsupported("PY2RS022", f"format spec {spec!r}", node)
     fill, align, sign, zero, width, prec, kind = m.groups()
-    if fill in ("{", "}"):
-        raise Unsupported("PY2RS022", f"format spec {spec!r}", node)
     if kind in ("f", "F"):
-        if e.ty not in (INT, FLOAT):
-            raise Unsupported("PY2RS022", f"format spec {spec!r} on {e.ty.rust()}", node)
+        if ty not in (INT, FLOAT):
+            raise Unsupported("PY2RS022", f"format spec {spec!r} on {ty.rust()}", node)
         prec = prec or "6"
-        if e.ty == INT:
-            e = RE(f"{e.paren()} as f64", FLOAT, atom=False)
-    elif e.ty == FLOAT and kind is None and prec is None:
-        e = RE(f"py::fmt_float({e.code})", STR)
-    elif e.ty == BOOL:
-        e = RE(f"py::fmt_bool({e.code})", STR)
-    numeric = e.ty in (INT, FLOAT) or e.code.startswith("py::fmt_float")
-    if numeric and width and not align:
+        if ty == INT:
+            e = ir.Cast(operand=e, ty=FLOAT)
+    elif ty == FLOAT and kind is None and prec is None:
+        e = display(lw, e, node)
+    elif ty == BOOL:
+        e = display(lw, e, node)
+    if width and not align and (ty in (INT, FLOAT)):
         align = ">"
     out = (f"{fill or ''}{align}" if align else "") + (sign or "") + ("0" if zero else "")
     out += (width or "") + (f".{prec}" if prec else "") + (kind if kind in ("x", "X", "b", "o") else "")
     return out, e
 
 
-def piece(lw: Lowerer, node: ast.FormattedValue) -> tuple[str, str]:
+def piece(lw: Lowerer, node: ast.FormattedValue) -> tuple[str, ir.RExpr]:
     """(placeholder, argument) for one `{expr!c:spec}` field."""
-    e = lw.val(lw.expr(node.value))
+    e = lw.expr(node.value)
+    ty = peel(e.ty)
     if node.conversion == ord("r"):
-        if e.ty != STR and e.ty != INT:
-            raise Unsupported("PY2RS022", f"!r on a value of type {e.ty.rust()}", node)
-        arg = f"py::repr_str({lw.as_str(e)})" if e.ty == STR else e.code
-        return "{}", arg
+        if ty == STR:
+            return "{}", ir.rt("repr_str", lw.as_str(e), ty=STR)
+        if ty == INT:
+            return "{}", e
+        raise Unsupported("PY2RS022", f"!r on a value of type {ty.rust()}", node)
     if node.conversion not in (-1, ord("s")):
         raise Unsupported("PY2RS022", "!a conversion", node)
     spec = ""
@@ -66,14 +67,14 @@ def piece(lw: Lowerer, node: ast.FormattedValue) -> tuple[str, str]:
             raise Unsupported("PY2RS022", "nested format spec", node)
         spec = "".join(str(p.value) for p in parts)  # type: ignore[attr-defined]
     if spec:
-        rspec, e = _rust_spec(spec, e, node)
-        return "{:" + rspec + "}", e.code
+        rspec, e = _rust_spec(lw, spec, e, node)
+        return "{:" + rspec + "}", e
     return "{}", display(lw, e, node)
 
 
-def joined(lw: Lowerer, node: ast.JoinedStr) -> RE:
+def joined(lw: Lowerer, node: ast.JoinedStr) -> ir.RExpr:
     text: list[str] = []
-    args: list[str] = []
+    args: list[ir.RExpr] = []
     for part in node.values:
         if isinstance(part, ast.Constant):
             text.append(str(part.value).replace("{", "{{").replace("}", "}}"))
@@ -81,8 +82,7 @@ def joined(lw: Lowerer, node: ast.JoinedStr) -> RE:
             placeholder, arg = piece(lw, part)
             text.append(placeholder)
             args.append(arg)
-    fmt = rust_escape("".join(text))
     if not args:
         literal = "".join(str(p.value) for p in node.values if isinstance(p, ast.Constant))
-        return RE(f'"{rust_escape(literal)}"', STR, ref="&", lit=("str", literal))
-    return RE(f'format!("{fmt}", {", ".join(args)})', STR)
+        return ir.lit("str", literal, STR)
+    return ir.Macro(name="format", args=args, template="".join(text), ty=STR)

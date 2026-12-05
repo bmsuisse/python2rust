@@ -1,7 +1,8 @@
-"""Lowering base: scopes and the value-conversion helpers every expression lowering uses.
+"""Lowering base: scopes, spans and the value-conversion helpers used by every lowering module.
 
-Conventions: Python values are modelled as owned Rust values. A place (variable, field, index)
-is cloned when moved; parameters that are obviously read-only arrive as `&str`/`&[T]`/`&T`.
+Lowering never decides clone-or-borrow: it emits plain places and the ownership pass adds
+`.clone()` where a place is moved. Types on IR nodes are Rust types (`&mut Vec<T>` for a
+mutably borrowed parameter); `peel` strips references when a rule only cares about the value.
 """
 
 from __future__ import annotations
@@ -10,10 +11,11 @@ import ast
 import re
 from dataclasses import dataclass
 
+from . import ir
 from .context import Ctx
 from .names import mangle, snake
 from .rtypes import (
-    BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RE, RType, T, arg, is_copy,
+    BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, peel,
 )  # fmt: skip
 from .types import TypeMapper
 
@@ -21,7 +23,7 @@ SIMPLE_LOCAL = re.compile(r"[a-z_][a-z0-9_]*")
 
 
 class Unsupported(Exception):
-    """Raised by lowering code; the nearest expression or statement becomes a todo!()."""
+    """Raised by lowering code; the nearest statement (or item) becomes a todo!()."""
 
     def __init__(self, code: str, construct: str, node: ast.AST | None = None, hint: str | None = None):
         super().__init__(construct)
@@ -32,11 +34,35 @@ class Unsupported(Exception):
 class Var:
     rust: str
     ty: RType
-    ref: str = ""
 
 
 def local_name(py_name: str) -> str:
     return mangle(py_name) if SIMPLE_LOCAL.fullmatch(py_name) else snake(py_name)
+
+
+def int_lit(value: int) -> ir.Lit:
+    return ir.lit("int", value, INT)
+
+
+def true_lit() -> ir.Lit:
+    return ir.lit("bool", True, BOOL)
+
+
+def not_(e: ir.RExpr) -> ir.Un:
+    return ir.Un(op="!", operand=e, ty=BOOL)
+
+
+def bin_(op: str, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.Bin:
+    return ir.Bin(op=op, left=a, right=b, ty=ty)
+
+
+def _is_ref_item(e: ir.RExpr) -> bool:
+    """Literals and const/static items are already `&T` in Rust."""
+    return isinstance(e, ir.Lit) or (isinstance(e, ir.Path) and e.borrowed)
+
+
+def is_none(e: ir.RExpr) -> bool:
+    return isinstance(e, ir.Lit) and e.kind == "none"
 
 
 class Lowerer:
@@ -47,6 +73,10 @@ class Lowerer:
         self.frames: list[dict[str, Var]] = [{}]
         self.mutated: set[str] = set()
         self.hoist: set[str] = set()
+        self.container_mut: set[str] = set()
+
+    def sp(self, node: ast.AST | None) -> ir.Span | None:
+        return ir.span_of(node, self.ctx.col.file)
 
     # -- scopes ---------------------------------------------------------------------------
     def push(self) -> None:
@@ -61,114 +91,109 @@ class Lowerer:
                 return frame[name]
         return None
 
-    def declare(self, name: str, ty: RType, ref: str = "") -> Var:
-        var = Var(local_name(name), ty, ref)
+    def declare(self, name: str, ty: RType) -> Var:
+        var = Var(local_name(name), ty)
         self.frames[-1][name] = var
         return var
 
-    # -- abstract entry points (implemented by the subclasses) ----------------------------
-    def expr(self, node: ast.expr) -> RE:
+    def expr(self, node: ast.expr) -> ir.RExpr:
         raise NotImplementedError
 
-    # -- diagnostics ----------------------------------------------------------------------
-    def todo_re(self, exc: Unsupported, node: ast.AST) -> RE:
-        text = self.ctx.col.todo_expr(exc.code, exc.node or node, exc.construct, hint=exc.hint)
-        return RE(text, UNKNOWN)
+    def var(self, v: Var) -> ir.Var:
+        return ir.Var(name=v.rust, ty=v.ty)
 
-    # -- value conversions ----------------------------------------------------------------
-    def val(self, e: RE) -> RE:
-        """Value form of a Copy expression (dereferences borrowed scalars)."""
-        if e.ref and is_copy(e.ty):
-            return RE(f"*{e.code}", e.ty, atom=False, nonneg=e.nonneg, lit=e.lit)
+    # -- conversions ----------------------------------------------------------------------
+    def coerce(self, e: ir.RExpr, target: RType) -> ir.RExpr:
+        """`e` converted to `target`: Some(..), int -> f64, Literal variant, untagged union, Value."""
+        if target.unknown:
+            return e
+        if target.name == "Option":
+            if is_none(e):
+                return ir.Lit(kind="none", ty=target, span=e.span)
+            if peel(e.ty).name == "Option":
+                return e
+            return ir.Call(func=ir.Path(path="Some"), args=[self.coerce(e, arg(target))], ty=target, span=e.span)
+        ty = peel(e.ty)
+        if target == FLOAT and ty == INT:
+            if isinstance(e, ir.Lit):
+                return ir.lit("float", float(e.value), FLOAT, e.span)  # type: ignore[arg-type]
+            return ir.Cast(operand=e, ty=FLOAT, span=e.span)
+        if target.name in self.ctx.lit_enums and isinstance(e, ir.Lit) and e.kind == "str":
+            variant = self.ctx.lit_enums[target.name].get(e.value)
+            if variant:
+                return ir.Path(path=f"{target.name}::{variant}", ty=target, span=e.span)
+        if target.name in self.ctx.unions and ty != target:
+            for vname, vty in self.ctx.unions[target.name]:
+                if vty == ty:
+                    return ir.Call(func=ir.Path(path=f"{target.name}::{vname}"), args=[e], ty=target, span=e.span)
+        if target.name.startswith(VALUE.name) and not ty.name.startswith(VALUE.name) and ty.known:
+            return ir.Macro(name="json", args=[e], ty=VALUE, span=e.span)
         return e
 
-    def own(self, e: RE) -> RE:
-        """The expression as an owned value (clone or convert borrowed data)."""
-        e = self.val(e)
-        if e.ref == "&":
-            method = {"String": "to_string", "Vec": "to_vec"}.get(e.ty.name, "clone")
-            return RE(f"{e.paren()}.{method}()", e.ty, nonneg=e.nonneg, lit=e.lit)
-        if e.ref == "&mut" or (e.place and not is_copy(e.ty)):
-            return RE(f"{e.paren()}.clone()", e.ty)
-        return RE(e.code, e.ty, atom=e.atom, nonneg=e.nonneg, lit=e.lit)
+    def as_str(self, e: ir.RExpr) -> ir.RExpr:
+        """`e` (a str) in a `&str` position."""
+        return e if _is_ref_item(e) else ir.method(e, "as_str", ty=STR)
 
-    def ref_of(self, e: RE) -> str:
-        """Code that borrows `e` for a `&T` parameter or a lookup key."""
-        return e.code if e.ref else f"&{e.paren()}"
+    def ref_of(self, e: ir.RExpr) -> ir.RExpr:
+        return e if _is_ref_item(e) else ir.Ref(operand=e, ty=T("&", e.ty), span=e.span)
 
-    def as_str(self, e: RE) -> str:
-        return e.code if e.ref else f"{e.paren()}.as_str()"
+    def mut_ref(self, e: ir.RExpr) -> ir.RExpr:
+        """`&mut e`; an existing `&mut` binding is reborrowed instead of moved."""
+        inner = ir.Deref(operand=e, ty=peel(e.ty)) if e.ty.name == "&mut" else e
+        return ir.Ref(operand=inner, mut=True, ty=T("&mut", peel(e.ty)), span=e.span)
 
-    def coerce(self, e: RE, target: RType) -> RE:
-        """Owned `e` converted to `target` (Some(..), int -> f64, Literal variant, Value)."""
-        if target.unknown:
-            return self.own(e)
-        if target.name == "Option":
-            if e.lit and e.lit[0] == "none":
-                return RE("None", target, lit=e.lit)
-            if e.ty.name == "Option":
-                return self.own(e)
-            return RE(f"Some({self.coerce(e, arg(target)).code})", target)
-        if target == FLOAT and e.ty == INT:
-            if e.lit:
-                return RE(f"{e.lit[1]}.0", FLOAT, lit=("float", float(e.lit[1])))  # type: ignore[arg-type]
-            return RE(f"{self.val(e).paren()} as f64", FLOAT, atom=False)
-        if target.name in self.ctx.lit_enums and e.lit and e.lit[0] == "str":
-            variant = self.ctx.lit_enums[target.name].get(e.lit[1])
-            if variant:
-                return RE(f"{target.name}::{variant}", target)
-        if target.name in self.ctx.unions and e.ty != target:
-            for vname, vty in self.ctx.unions[target.name]:
-                if vty == e.ty:
-                    return RE(f"{target.name}::{vname}({self.own(e).code})", target)
-        if target.name.startswith(VALUE.name) and not e.ty.name.startswith(VALUE.name) and e.ty.known:
-            return RE(f"serde_json::json!({self.own(e).code})", VALUE)
-        return self.own(e)
-
-    def truthy(self, e: RE, node: ast.AST | None = None) -> RE:
+    def truthy(self, e: ir.RExpr, node: ast.AST | None = None) -> ir.RExpr:
         """Python truthiness of `e` as a Rust bool expression."""
-        ty, e = e.ty, self.val(e)
+        ty = peel(e.ty)
         if ty == BOOL:
             return e
-        code = e.paren()
         if ty == INT:
-            return RE(f"{code} != 0", BOOL, atom=False)
+            return bin_("!=", e, int_lit(0), BOOL)
         if ty == FLOAT:
-            return RE(f"{code} != 0.0", BOOL, atom=False)
-        if ty.name in ("String", "Vec", "HashMap", "HashSet"):
-            return RE(f"!{code}.is_empty()", BOOL, atom=False)
+            return bin_("!=", e, ir.lit("float", 0.0, FLOAT), BOOL)
+        if ty.name in ("String", "Vec", MAP, SET):
+            return not_(ir.method(e, "is_empty", ty=BOOL))
         if ty.name == "Option":
-            return RE(self._opt_truthy(e, arg(ty)), BOOL)
+            return self._opt_truthy(e, arg(ty))
         if ty.name.startswith(VALUE.name):
-            return RE(f"py::truthy({self.ref_of(e)})", BOOL)
-        if ty.name == "tuple" or (ty.known and ty.name not in ("Iter", "()")):
-            return RE("true", BOOL)
+            return ir.rt("truthy", self.ref_of(e), ty=BOOL)
         if ty == UNIT:
-            return RE("false", BOOL)
+            return ir.lit("bool", False, BOOL)
+        if ty.known and ty.name not in ("Iter", "Fn"):
+            return true_lit()
         raise Unsupported("PY2RS036", "truthiness of a value with unknown type", node)
 
-    def _opt_truthy(self, e: RE, inner: RType) -> str:
-        code = e.paren()
+    def _opt_truthy(self, e: ir.RExpr, inner: RType) -> ir.RExpr:
+        v = ir.Var(name="v", ty=T("&", inner))
         if inner == STR:
-            return f"{code}.as_deref().is_some_and(|s| !s.is_empty())"
+            ref = ir.method(e, "as_deref", ty=T("Option", STR))
+            test = not_(ir.method(ir.Var(name="s", ty=T("&", STR)), "is_empty", ty=BOOL))
+            return ir.method(ref, "is_some_and", ir.Closure(params=[ir.PVar("s")], body=test), ty=BOOL)
         if inner in (INT, FLOAT, BOOL):
-            test = {INT: "*v != 0", FLOAT: "*v != 0.0", BOOL: "*v"}[inner]
-            return f"{code}.is_some_and(|v| {test})"
-        if inner.name in ("Vec", "HashMap", "HashSet"):
-            return f"{code}.as_ref().is_some_and(|v| !v.is_empty())"
-        return f"{code}.is_some()"
+            zero = {INT: int_lit(0), FLOAT: ir.lit("float", 0.0, FLOAT)}.get(inner)
+            deref = ir.Deref(operand=v, ty=inner)
+            body = bin_("!=", deref, zero, BOOL) if zero else deref
+            return ir.method(e, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=body), ty=BOOL)
+        if inner.name in ("Vec", MAP, SET):
+            test = not_(ir.method(v, "is_empty", ty=BOOL))
+            as_ref = ir.method(e, "as_ref", ty=T("Option", T("&", inner)))
+            return ir.method(as_ref, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=test), ty=BOOL)
+        return ir.method(e, "is_some", ty=BOOL)
 
-    def as_iter(self, e: RE, node: ast.AST | None = None) -> RE:
+    def as_iter(self, e: ir.RExpr, node: ast.AST | None = None) -> ir.RExpr:
         """`e` as a Rust iterator yielding owned items."""
-        ty = e.ty
+        ty = peel(e.ty)
         if ty.name in ("Iter", "Range"):
-            return RE(e.code, T("Iter", arg(ty)), atom=e.atom)
-        if ty.name in ("Vec", "HashSet"):
-            if e.ref or e.place:
-                return RE(f"{e.paren()}.iter().cloned()", T("Iter", arg(ty)))
-            return RE(f"{e.paren()}.into_iter()", T("Iter", arg(ty)))
-        if ty.name == "HashMap":
-            return RE(f"{e.paren()}.keys().cloned()", T("Iter", arg(ty)))
+            return e
+        item = T("Iter", arg(ty))
+        if ty.name in ("Vec", SET):
+            if ir.is_place(e) or e.ty.name in ("&", "&mut"):
+                return ir.method(ir.method(e, "iter"), "cloned", ty=item)
+            return ir.method(e, "into_iter", ty=item)
+        if ty.name == MAP:
+            return ir.method(ir.method(e, "keys"), "cloned", ty=item)
         if ty == STR:
-            return RE(f"{e.paren()}.chars().map(|c| c.to_string())", T("Iter", STR))
+            c = ir.Var(name="c", ty=T("char"))
+            to_s = ir.Closure(params=[ir.PVar("c")], body=ir.method(c, "to_string", ty=STR))
+            return ir.method(ir.method(e, "chars"), "map", to_s, ty=T("Iter", STR))
         raise Unsupported("PY2RS004", f"iteration over a value of type {ty.rust()}", node)

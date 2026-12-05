@@ -1,4 +1,4 @@
-"""Rust types and lowered-expression records shared by every lowering module."""
+"""Rust types. `RType.name` is the Rust spelling; `tuple`, `Iter`, `Fn`, `&`, `&mut` and `?` are internal."""
 
 from __future__ import annotations
 
@@ -7,14 +7,18 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class RType:
-    """A Rust type. `name` is the Rust spelling; `tuple`, `Iter` and `?` are internal."""
-
     name: str
     args: tuple[RType, ...] = ()
 
     def rust(self) -> str:
         if self.name == "?":
             return "_"
+        if self.name == "&":
+            return f"&{self.args[0].rust()}"
+        if self.name == "&mut":
+            return f"&mut {self.args[0].rust()}"
+        if self.name == "[]":
+            return f"[{self.args[0].rust()}]"
         if self.name == "tuple":
             inner = ", ".join(a.rust() for a in self.args)
             return f"({inner},)" if len(self.args) == 1 else f"({inner})"
@@ -40,10 +44,22 @@ STR, INT, FLOAT, BOOL, UNIT = T("String"), T("i64"), T("f64"), T("bool"), T("()"
 VALUE = T("serde_json::Value")
 BYTES = T("Vec", T("u8"))
 COPY_NAMES = frozenset({"i64", "f64", "bool", "()", "usize", "u8", "char"})
+NOT_CLONED = frozenset({"Iter", "Fn", "?"})  # moved as-is, never cloned
+MAP, SET = "IndexMap", "IndexSet"
 
 
 def option(inner: RType) -> RType:
     return inner if inner.name == "Option" else T("Option", inner)
+
+
+def peel(ty: RType) -> RType:
+    while ty.name in ("&", "&mut"):
+        ty = ty.args[0]
+    return ty
+
+
+def is_ref(ty: RType) -> bool:
+    return ty.name in ("&", "&mut")
 
 
 def is_copy(ty: RType) -> bool:
@@ -51,16 +67,15 @@ def is_copy(ty: RType) -> bool:
 
 
 def arg(ty: RType, i: int = 0) -> RType:
+    ty = peel(ty)
     return ty.args[i] if len(ty.args) > i else UNKNOWN
 
 
 def elem_type(ty: RType) -> RType:
-    """Element type produced when iterating a value of type `ty`."""
+    ty = peel(ty)
     if ty.name == "String":
         return STR
-    if ty.name in ("Vec", "HashSet", "Iter", "HashMap", "Range"):
-        return arg(ty)
-    return UNKNOWN
+    return arg(ty) if ty.name in ("Vec", SET, "Iter", MAP) else UNKNOWN
 
 
 def unify(a: RType, b: RType) -> RType:
@@ -80,23 +95,3 @@ def unify(a: RType, b: RType) -> RType:
     if {a.name, b.name} == {"i64", "f64"}:
         return FLOAT
     return a
-
-
-@dataclass
-class RE:
-    """A lowered Rust expression with its Python-level type.
-
-    ref: "" for an owned value or a place, "&" for a shared reference, "&mut" for a mutable one.
-    place: the expression names existing storage, so moving it out needs a clone.
-    """
-
-    code: str
-    ty: RType = UNKNOWN
-    ref: str = ""
-    atom: bool = True
-    place: bool = False
-    nonneg: bool = False
-    lit: tuple[str, object] | None = None  # ("str"|"int"|"float"|"bool"|"none", value)
-
-    def paren(self) -> str:
-        return self.code if self.atom else f"({self.code})"

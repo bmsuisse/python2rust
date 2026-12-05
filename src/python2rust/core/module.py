@@ -1,0 +1,220 @@
+"""Module-level translation: imports, aliases, constants, classes and functions in source order."""
+
+from __future__ import annotations
+
+import ast
+from collections import Counter
+from dataclasses import dataclass
+
+from . import ir, ownership
+from .analysis import analyze
+from .context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig
+from .exprs import ExprLowerer
+from .funcs import build_sig, docstring, lower_function, todo_item
+from .lowerer import Unsupported
+from .models import classify, lower_class, lower_newtype, register_class
+from .names import camel, const_name
+from .rtypes import BOOL, FLOAT, INT, STR, RType, T, peel
+from .types import TypeMapper, dotted
+
+TYPE_HEADS = {
+    "Optional", "Union", "Literal", "Annotated", "List", "Dict", "Set", "Tuple", "FrozenSet", "Sequence",
+    "Mapping", "list", "dict", "set", "tuple", "frozenset", "Callable", "Final",
+}  # fmt: skip
+SIMPLE_TYPES = {"str", "int", "float", "bool", "bytes", "Any", "object"}
+
+
+@dataclass
+class Deferred:
+    """A function whose signature is known; its body is lowered after all signatures exist."""
+
+    node: ast.FunctionDef | ast.AsyncFunctionDef
+    sig: FuncSig
+    ana: object
+    todos_before: int
+    todos_sig: int
+
+
+@dataclass
+class Build:
+    module: ir.Module
+    stats: Counter[str]
+
+
+def looks_like_type(ctx: Ctx, node: ast.expr) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in SIMPLE_TYPES or node.id in ctx.models or node.id in ctx.enums or node.id in ctx.aliases
+    if isinstance(node, ast.Subscript):
+        return dotted(node.value).split(".")[-1] in TYPE_HEADS
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return looks_like_type(ctx, node.left) and looks_like_type(ctx, node.right)
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+# -- imports ------------------------------------------------------------------------------
+def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
+    items: list[ir.Item] = []
+    if isinstance(node, ast.ImportFrom):
+        module = ("." * node.level) + (node.module or "")
+        pairs = [(module, a.name, a.asname or a.name) for a in node.names]
+    else:
+        pairs = [(a.name, "", a.asname or a.name.split(".")[0]) for a in node.names]
+    for module, name, local in pairs:
+        full = f"{module}.{name}" if name else module
+        if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
+            continue
+        mapped = ctx.cfg.import_map.get(module)
+        library = any(k == full or k.startswith(full + ".") for k in ctx.cfg.library_map)
+        if mapped is not None:
+            ctx.imports[local] = full
+            ctx.opaque.add(local)
+            target = f"{mapped}::{name}" if name else mapped
+            ctx.uses.append(f"use {target}{' as ' + local if local != name else ''};")
+        elif library:
+            ctx.imports[local] = full if name else module
+        else:
+            items.append(todo_item(ctx, "PY2RS010", node, f"import {full}", "import"))
+    return items
+
+
+# -- constants ----------------------------------------------------------------------------
+def _literal_kind(node: ast.expr) -> type | None:
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        node = node.operand
+    if isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str)):
+        return type(node.value)
+    return None
+
+
+def lower_const(ctx: Ctx, mapper: TypeMapper, name: str, ann: ast.expr | None, value: ast.expr, stmt: ast.stmt) -> list[ir.Item]:
+    rust = const_name(name)
+    lw = ExprLowerer(ctx, mapper)
+    span = ir.span_of(stmt, ctx.col.file)
+    declared = mapper.map(ann, rust) if ann is not None else None
+    try:
+        if isinstance(value, (ast.List, ast.Tuple)) and value.elts and len({_literal_kind(e) for e in value.elts}) == 1 and _literal_kind(value.elts[0]):
+            elems = [lw.expr(e) for e in value.elts]
+            ety = peel(elems[0].ty)
+            elem_rust = T("&", T("str")) if ety == STR else ety
+            arr = ir.Ref(operand=ir.ArrayX(elems=elems))
+            ctx.consts[name] = ConstInfo(rust, T("Vec", ety), True)
+            return [ir.Const(rust, T("&", T("[]", elem_rust)), arr, "const", "pub ", span=span)]
+        e = lw.expr(value)
+        ty = peel(e.ty)
+        if isinstance(value, (ast.Dict, ast.Set)) and ty.known:
+            ctx.consts[name] = ConstInfo(f"&*{rust}", ty, True)
+            return [ir.Const(rust, ty, ownership.expr(e, True), "static", "pub ", span=span)]
+        if _const_evaluable(e) and ty in (INT, FLOAT, BOOL, STR):
+            ty = declared or ty
+            if ty == STR:
+                ctx.consts[name] = ConstInfo(rust, STR, True)
+                return [ir.Const(rust, T("&", T("str")), e, "const", "pub ", span=span)]
+            ctx.consts[name] = ConstInfo(rust, ty)
+            return [ir.Const(rust, ty, lw.coerce(e, ty), "const", "pub ", span=span)]
+        raise Unsupported("PY2RS032", f"module value {name} is not a literal", stmt)
+    except Unsupported as exc:
+        return [todo_item(ctx, "PY2RS032" if exc.code != "PY2RS032" else exc.code, stmt, exc.construct, "const")]
+
+
+def _const_evaluable(e: ir.RExpr) -> bool:
+    if isinstance(e, ir.Lit):
+        return e.kind in ("int", "float", "bool", "str")
+    if isinstance(e, ir.Path):
+        return not e.borrowed
+    if isinstance(e, ir.Bin):
+        return e.op in "+-*" and _const_evaluable(e.left) and _const_evaluable(e.right)
+    if isinstance(e, (ir.Un, ir.Cast)):
+        return _const_evaluable(e.operand)
+    return False
+
+
+# -- the module ---------------------------------------------------------------------------
+def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
+    stats: Counter[str] = Counter()
+    module = ir.Module()
+    module.doc, body = docstring(tree.body)
+    module.uses = ctx.uses
+    for stmt in tree.body:
+        if isinstance(stmt, ast.ClassDef):
+            register_class(ctx, stmt)
+    slots: list[ir.Item | Deferred] = []
+    prev = body[0].lineno - 1 if body else 0
+    for stmt in body:
+        comments = ctx.take_comments(prev, stmt.lineno)
+        prev = stmt.end_lineno or stmt.lineno
+        if comments:
+            slots.append(ir.CommentItem(comments))
+        start = len(ctx.col.todos)
+        name = getattr(stmt, "name", "<module>")
+        try:
+            with ctx.col.enclosing(name):
+                slots += _top(ctx, mapper, stmt, stats, start)
+        except Exception as exc:  # noqa: BLE001 - one bad item must not lose the file
+            slots.append(todo_item(ctx, "PY2RS002", stmt, f"{type(exc).__name__}: {exc}"[:120]))
+    for slot in slots:
+        if not isinstance(slot, Deferred):
+            module.items.append(slot)
+            continue
+        before = len(ctx.col.todos)
+        with ctx.col.enclosing(slot.node.name):
+            lowered = lower_function(ctx, mapper, slot.node, slot.sig, slot.ana)  # type: ignore[arg-type]
+        module.items += [*mapper.flush(), *lowered]
+        if len(ctx.col.todos) == before and slot.todos_sig == 0:
+            stats["functions_clean"] += 1
+    return Build(module, stats)
+
+
+def _top(ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: int) -> list[ir.Item | Deferred]:
+    if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+        return [*lower_import(ctx, stmt)]
+    if isinstance(stmt, ast.ClassDef):
+        res = lower_class(ctx, mapper, stmt)
+        stats["functions_total"] += res.methods
+        if res.is_model:
+            stats["models_total"] += 1
+            stats["models_clean"] += len(ctx.col.todos) == start
+        return [*res.items]
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        stats["functions_total"] += 1
+        try:
+            ana = analyze(stmt, {a.arg for a in stmt.args.posonlyargs + stmt.args.args + stmt.args.kwonlyargs} | {a.arg for a in (stmt.args.vararg, stmt.args.kwarg) if a})
+            sig = build_sig(ctx, mapper, stmt, ana)
+        except Unsupported as exc:
+            return [todo_item(ctx, exc.code, exc.node or stmt, exc.construct)]
+        ctx.sigs[stmt.name] = sig
+        return [*mapper.flush(), Deferred(stmt, sig, ana, start, len(ctx.col.todos) - start)]
+    if isinstance(stmt, ast.TypeAlias):
+        return _alias(ctx, mapper, stmt.name.id, stmt.value, stmt)
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+        return _assign(ctx, mapper, stmt.targets[0].id, None, stmt.value, stmt, stats, start)
+    if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+        if dotted(stmt.annotation).split(".")[-1] == "TypeAlias":
+            return _alias(ctx, mapper, stmt.target.id, stmt.value, stmt)
+        return _assign(ctx, mapper, stmt.target.id, stmt.annotation, stmt.value, stmt, stats, start)
+    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+        return []
+    what = "if __name__ == '__main__'" if _is_main_guard(stmt) else f"module-level {type(stmt).__name__}"
+    return [todo_item(ctx, "PY2RS003", stmt, what)]
+
+
+def _is_main_guard(stmt: ast.stmt) -> bool:
+    return isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Compare) and "__name__" in ast.unparse(stmt.test)
+
+
+def _assign(ctx: Ctx, mapper: TypeMapper, name: str, ann: ast.expr | None, value: ast.expr, stmt: ast.stmt, stats: Counter[str], start: int) -> list[ir.Item | Deferred]:
+    if name == "__all__":
+        return []
+    if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] == "NewType":
+        items = lower_newtype(ctx, mapper, stmt)  # type: ignore[arg-type]
+        stats["models_total"] += 1
+        stats["models_clean"] += len(ctx.col.todos) == start
+        return [*items]
+    if ann is None and looks_like_type(ctx, value):
+        return _alias(ctx, mapper, name, value, stmt)
+    return [*lower_const(ctx, mapper, name, ann, value, stmt)]
+
+
+def _alias(ctx: Ctx, mapper: TypeMapper, name: str, value: ast.expr, stmt: ast.stmt) -> list[ir.Item | Deferred]:
+    ty: RType = mapper.map(value, name)
+    ctx.aliases[name] = ty
+    return [*mapper.flush(), ir.TypeAlias(camel(name), ty, span=ir.span_of(stmt, ctx.col.file))]

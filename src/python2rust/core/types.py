@@ -8,7 +8,7 @@ from collections.abc import Callable
 from . import ir
 from .context import Ctx
 from .names import camel, variant_name
-from .rtypes import BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, option
+from .rtypes import BOOL, BYTES, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, option
 
 SIMPLE = {"str": STR, "int": INT, "float": FLOAT, "bool": BOOL, "bytes": BYTES, "None": UNIT}
 LISTS = {"list", "List", "Sequence", "MutableSequence", "Iterable", "Collection", "deque", "Iterator"}
@@ -119,11 +119,11 @@ class TypeMapper:
         if head in LISTS:
             return T("Vec", sub(args[0]) if args else self._any(node))
         if head in SETS:
-            return T("HashSet", sub(args[0]) if args else self._any(node))
+            return T(SET, sub(args[0]) if args else self._any(node))
         if head in DICTS:
             if len(args) == 2:
-                return T("HashMap", sub(args[0]), sub(args[1]))
-            return T("HashMap", STR, self._any(node))
+                return T(MAP, sub(args[0]), sub(args[1]))
+            return T(MAP, STR, self._any(node))
         if head in ("tuple", "Tuple"):
             return self._tuple(args, node, hint)
         return self._unknown(node)
@@ -144,7 +144,8 @@ class TypeMapper:
     def _unknown(self, node: ast.AST) -> RType:
         text = ast.unparse(node)
         marker = self.ctx.col.todo("PY2RS005", node, f"type {text}", kind="type")
-        return T(f"serde_json::Value /* {marker} */")
+        ident = "".join(c if c.isalnum() else "_" for c in text)
+        return T(f"Py2rsUnmapped_{ident} /* {marker} */")
 
     # -- Literal and Union -> enums -------------------------------------------------------
     def _literal(self, args: list[ast.expr], node: ast.expr, hint: str) -> RType:
@@ -210,7 +211,7 @@ class TypeMapper:
                 while vname in taken:
                     vname += "2"
                 taken.add(vname)
-                variants.append(ir.Variant(vname, payload=ty.rust()))
+                variants.append(ir.Variant(vname, payload=ty))
             self.ctx.unions[enum_name] = [(v.name, t) for v, t in zip(variants, types)]
             derives = ["Debug", "Clone", "Serialize", "Deserialize"]
             self.generated.append(ir.EnumDef(enum_name, variants, derives, attrs=["#[serde(untagged)]"]))
@@ -229,7 +230,7 @@ def _union_variant(ty: RType) -> str:
         return "Bool"
     if ty.name == "Vec":
         return "List" + (_union_variant(arg(ty)) if ty.args and arg(ty).known else "")
-    if ty.name == "HashMap":
+    if ty.name == MAP:
         return "Dict"
     if ty.name == "Option":
         return "Opt" + _union_variant(arg(ty))

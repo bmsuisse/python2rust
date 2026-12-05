@@ -1,39 +1,348 @@
-"""Typed IR for Rust items. Function bodies hold already-lowered statement text."""
+"""Typed Rust IR with Python spans. Rust text is produced only by `emit`.
+
+Expressions carry their Rust type (`ty`) so passes (ownership, source maps) never parse text.
+"""
 
 from __future__ import annotations
 
+import ast
+import copy
 from dataclasses import dataclass, field
+
+from .rtypes import UNIT, UNKNOWN, RType
+
+
+@dataclass(frozen=True)
+class Span:
+    file: str
+    line: int
+    col: int
+    end_line: int
+    end_col: int
+
+
+def span_of(node: ast.AST | None, file: str) -> Span | None:
+    if node is None or not hasattr(node, "lineno"):
+        return None
+    line = node.lineno  # type: ignore[attr-defined]
+    return Span(file, line, node.col_offset, getattr(node, "end_lineno", line) or line, getattr(node, "end_col_offset", 0) or 0)  # type: ignore[attr-defined]
+
+
+@dataclass(kw_only=True)
+class Node:
+    span: Span | None = None
+
+
+# -- patterns ---------------------------------------------------------------------------
+@dataclass
+class PVar(Node):
+    name: str
+    mut: bool = False
 
 
 @dataclass
-class Field:
+class PTuple(Node):
+    elems: list[Pat]
+
+
+@dataclass
+class PWild(Node):
+    pass
+
+
+@dataclass
+class PExpr(Node):
+    """A literal or path pattern (`3`, `"a"`, `Color::Red`)."""
+
+    expr: RExpr
+
+
+@dataclass
+class POr(Node):
+    alts: list[Pat]
+
+
+@dataclass
+class PBind(Node):
     name: str
-    ty: str
+    pat: Pat
+
+
+Pat = PVar | PTuple | PWild | PExpr | POr | PBind
+
+
+# -- expressions ------------------------------------------------------------------------
+@dataclass(kw_only=True)
+class Expr(Node):
+    ty: RType = UNKNOWN
+
+
+@dataclass
+class Lit(Expr):
+    kind: str = "unit"  # int float bool str none unit bytes
+    value: object = None
+
+
+@dataclass
+class Var(Expr):
+    name: str = ""
+
+
+@dataclass
+class Path(Expr):
+    path: str = ""
+    borrowed: bool = False  # a const/static item: moving it out needs a conversion
+
+
+@dataclass
+class Attr(Expr):
+    base: RExpr = None  # type: ignore[assignment]
+    name: str = ""
+
+
+@dataclass
+class Index(Expr):
+    base: RExpr = None  # type: ignore[assignment]
+    index: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class Call(Expr):
+    func: RExpr = None  # type: ignore[assignment]
+    args: list[RExpr] = field(default_factory=list)
+
+
+@dataclass
+class Method(Expr):
+    recv: RExpr = None  # type: ignore[assignment]
+    name: str = ""
+    args: list[RExpr] = field(default_factory=list)
+    turbofish: RType | None = None
+
+
+@dataclass
+class Macro(Expr):
+    """format/println/vec/vec_repeat/assert/matches/json."""
+
+    name: str = ""
+    args: list[RExpr] = field(default_factory=list)
+    template: str | None = None
+    pat: Pat | None = None
+
+
+@dataclass
+class Un(Expr):
+    op: str = "-"
+    operand: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class Bin(Expr):
+    op: str = "+"
+    left: RExpr = None  # type: ignore[assignment]
+    right: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class Cast(Expr):
+    operand: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class Ref(Expr):
+    operand: RExpr = None  # type: ignore[assignment]
+    mut: bool = False
+
+
+@dataclass
+class Deref(Expr):
+    operand: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class Closure(Expr):
+    params: list[Pat] = field(default_factory=list)
+    body: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class IfX(Expr):
+    cond: RExpr = None  # type: ignore[assignment]
+    then: RExpr = None  # type: ignore[assignment]
+    other: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class BlockX(Expr):
+    stmts: list[RStmt] = field(default_factory=list)
+    tail: RExpr | None = None
+
+
+@dataclass
+class TupleX(Expr):
+    elems: list[RExpr] = field(default_factory=list)
+
+
+@dataclass
+class ArrayX(Expr):
+    elems: list[RExpr] = field(default_factory=list)
+
+
+@dataclass
+class StructLit(Expr):
+    name: str = ""
+    fields: list[tuple[str, RExpr]] = field(default_factory=list)
+
+
+@dataclass
+class RangeX(Expr):
+    lo: RExpr = None  # type: ignore[assignment]
+    hi: RExpr = None  # type: ignore[assignment]
+    inclusive: bool = False
+
+
+@dataclass
+class Template(Expr):
+    """User-supplied Rust (library_map entries); `{0}`, `{1}` are replaced by the lowered args."""
+
+    template: str = ""
+    args: list[RExpr] = field(default_factory=list)
+
+
+@dataclass
+class CloneX(Expr):
+    operand: RExpr = None  # type: ignore[assignment]
+
+
+@dataclass
+class TodoX(Expr):
+    marker: str = ""
+
+
+RExpr = (
+    Lit | Var | Path | Attr | Index | Call | Method | Macro | Un | Bin | Cast | Ref | Deref
+    | Closure | IfX | BlockX | TupleX | ArrayX | StructLit | RangeX | CloneX | Template | TodoX
+)  # fmt: skip
+
+
+# -- statements -------------------------------------------------------------------------
+@dataclass
+class Let(Node):
+    pat: Pat
+    ty: RType | None = None
+    init: RExpr | None = None
+
+
+@dataclass
+class Assign(Node):
+    lhs: RExpr
+    rhs: RExpr
+    op: str = "="
+
+
+@dataclass
+class ExprS(Node):
+    expr: RExpr
+
+
+@dataclass
+class Return(Node):
+    value: RExpr | None = None
+    tail: bool = False
+
+
+@dataclass
+class Break(Node):
+    pass
+
+
+@dataclass
+class Continue(Node):
+    pass
+
+
+@dataclass
+class IfS(Node):
+    cond: RExpr
+    then: list[RStmt]
+    other: list[RStmt] | None = None
+
+
+@dataclass
+class WhileS(Node):
+    cond: RExpr
+    body: list[RStmt]
+
+
+@dataclass
+class LoopS(Node):
+    body: list[RStmt]
+
+
+@dataclass
+class ForS(Node):
+    pat: Pat
+    iter: RExpr
+    body: list[RStmt]
+
+
+@dataclass
+class Arm(Node):
+    pat: Pat
+    body: list[RStmt]
+    guard: RExpr | None = None
+
+
+@dataclass
+class MatchS(Node):
+    subject: RExpr
+    arms: list[Arm]
+
+
+@dataclass
+class TodoS(Node):
+    marker: str
+
+
+@dataclass
+class CommentS(Node):
+    text: str
+
+
+RStmt = Let | Assign | ExprS | Return | Break | Continue | IfS | WhileS | LoopS | ForS | MatchS | TodoS | CommentS
+
+
+# -- items ------------------------------------------------------------------------------
+@dataclass
+class FieldDef(Node):
+    name: str
+    ty: RType
     doc: list[str] = field(default_factory=list)
     attrs: list[str] = field(default_factory=list)
 
 
 @dataclass
-class Struct:
+class Struct(Node):
     name: str
-    fields: list[Field]
+    fields: list[FieldDef]
     derives: list[str]
     doc: list[str] = field(default_factory=list)
     attrs: list[str] = field(default_factory=list)
     vis: str = "pub "
+    tuple_inner: RType | None = None  # NewType: `struct X(pub T);`
 
 
 @dataclass
-class Variant:
+class Variant(Node):
     name: str
     doc: list[str] = field(default_factory=list)
     attrs: list[str] = field(default_factory=list)
-    payload: str | None = None
+    payload: RType | None = None
     discriminant: str | None = None
 
 
 @dataclass
-class EnumDef:
+class EnumDef(Node):
     name: str
     variants: list[Variant]
     derives: list[str]
@@ -45,46 +354,51 @@ class EnumDef:
 @dataclass
 class Param:
     name: str
-    ty: str
-    mutable: bool = False
+    ty: RType
+    mut: bool = False
 
 
 @dataclass
-class Function:
+class Function(Node):
     name: str
     params: list[Param]
-    ret: str | None
-    body: list[str]
+    ret: RType = UNIT
+    body: list[RStmt] = field(default_factory=list)
     doc: list[str] = field(default_factory=list)
     vis: str = "pub "
     is_async: bool = False
 
 
 @dataclass
-class Const:
+class Const(Node):
     name: str
-    ty: str
-    value: str
-    kind: str = "const"  # "const" or "static"
+    ty: RType
+    value: RExpr
+    kind: str = "const"  # "const" or "static" (LazyLock)
     vis: str = "pub "
     doc: list[str] = field(default_factory=list)
 
 
 @dataclass
-class TypeAlias:
+class TypeAlias(Node):
     name: str
-    target: str
+    target: RType
     vis: str = "pub "
 
 
 @dataclass
-class Raw:
-    """Pre-rendered text: comments, TODO stubs, generated helper functions."""
+class TodoItem(Node):
+    """A TODO in item position (Rust has no todo!() there): rendered as a line comment."""
 
+    marker: str
+
+
+@dataclass
+class CommentItem(Node):
     lines: list[str]
 
 
-Item = Struct | EnumDef | Function | Const | TypeAlias | Raw
+Item = Struct | EnumDef | Function | Const | TypeAlias | TodoItem | CommentItem
 
 
 @dataclass
@@ -92,3 +406,27 @@ class Module:
     doc: list[str] = field(default_factory=list)
     uses: list[str] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
+    vendored_runtime: bool = False
+
+
+# -- small builders ---------------------------------------------------------------------
+def lit(kind: str, value: object, ty: RType, span: Span | None = None) -> Lit:
+    return Lit(kind=kind, value=value, ty=ty, span=span)
+
+
+def method(recv: RExpr, name: str, *args: RExpr, ty: RType = UNKNOWN, turbofish: RType | None = None) -> Method:
+    return Method(recv=recv, name=name, args=list(args), turbofish=turbofish, ty=ty, span=recv.span)
+
+
+def rt(name: str, *args: RExpr, ty: RType = UNKNOWN) -> Call:
+    """Call into the python2rust-rt runtime crate (imported as `rt`)."""
+    return Call(func=Path(path=f"rt::{name}"), args=list(args), ty=ty)
+
+
+def is_place(e: RExpr) -> bool:
+    return isinstance(e, (Var, Attr, Index)) or (isinstance(e, Deref) and is_place(e.operand))
+
+
+def dup(e: RExpr) -> RExpr:
+    """An independent copy: passes mutate nodes in place, so a node must never appear twice."""
+    return copy.deepcopy(e)

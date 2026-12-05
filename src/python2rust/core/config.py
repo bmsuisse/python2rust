@@ -32,6 +32,7 @@ class Config:
     review_patterns: tuple[str, ...] = DEFAULT_REVIEW_PATTERNS
     utoipa: bool = False
     format: bool = True
+    vendor_runtime: bool = False
 
 
 def _library_entry(value: object) -> dict[str, str]:
@@ -57,4 +58,5 @@ def load_config(path: str | None) -> Config:
         review_patterns=patterns,
         utoipa=bool(data.get("utoipa", False)),
         format=bool(data.get("format", True)),
+        vendor_runtime=bool(data.get("vendor_runtime", False)),
     )

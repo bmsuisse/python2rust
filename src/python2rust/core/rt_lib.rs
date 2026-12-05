@@ -1,10 +1,4 @@
-"""The `py_runtime.rs` snippet: Python semantics that Rust spells differently.
-
-Generated code reaches it as `py::...`; write this text next to the translated modules and add
-`mod py_runtime;` to the crate root.
-"""
-
-PY_RUNTIME_RS = r'''//! Runtime helpers for python2rust output: Python semantics (floor division, negative indices,
+//! Runtime helpers for python2rust output: Python semantics (floor division, negative indices,
 //! Unicode slicing, repr quoting, float formatting) that std Rust spells differently.
 #![allow(dead_code)]
 
@@ -73,10 +67,6 @@ pub fn str_index(s: &str, i: i64) -> String {
     chars[idx(i, chars.len())].to_string()
 }
 
-pub fn str_len(s: &str) -> i64 {
-    s.chars().count() as i64
-}
-
 /// Index (in characters) of the first occurrence of `sub`, or -1.
 pub fn str_find(s: &str, sub: &str) -> i64 {
     s.find(sub).map_or(-1, |b| s[..b].chars().count() as i64)
@@ -123,20 +113,20 @@ pub fn fmt_float(x: f64) -> String {
     if s.contains('.') { s } else { format!("{}.0", s) }
 }
 
-pub fn fmt_bool(b: bool) -> &'static str {
-    if b { "True" } else { "False" }
+pub fn fmt_bool(b: bool) -> String {
+    if b { "True" } else { "False" }.to_string()
 }
 
 /// Python truthiness of a JSON value.
 pub fn truthy(v: &serde_json::Value) -> bool {
-    use serde_json::Value::*;
+    use serde_json::Value;
     match v {
-        Null => false,
-        Bool(b) => *b,
-        Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        String(s) => !s.is_empty(),
-        Array(a) => !a.is_empty(),
-        Object(o) => !o.is_empty(),
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
     }
 }
 
@@ -183,4 +173,94 @@ pub fn min<T: PartialOrd, I: IntoIterator<Item = T>>(it: I) -> T {
 pub fn max<T: PartialOrd, I: IntoIterator<Item = T>>(it: I) -> T {
     max_opt(it).expect("ValueError: max() iterable argument is empty")
 }
-'''
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn floor_division_and_modulo_follow_python() {
+        assert_eq!((floordiv(-7, 2), floormod(-7, 2)), (-4, 1));
+        assert_eq!((floordiv(7, -2), floormod(7, -2)), (-4, -1));
+        assert_eq!((floordiv(7, 2), floormod(7, 2)), (3, 1));
+        assert_eq!(floordiv_f(-7.0, 2.0), -4.0);
+        assert_eq!(floormod_f(-7.5, 2.0), 0.5);
+    }
+
+    #[test]
+    fn round_is_bankers() {
+        assert_eq!((round(0.5), round(1.5), round(2.5), round(-0.5)), (0, 2, 2, 0));
+    }
+
+    #[test]
+    fn negative_indices_resolve_from_the_end() {
+        assert_eq!(idx(-1, 3), 2);
+        assert_eq!(idx(0, 3), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "IndexError")]
+    fn out_of_range_index_panics() {
+        idx(3, 3);
+    }
+
+    #[test]
+    fn slices_clamp_and_count_characters() {
+        assert_eq!(str_slice("héllo", Some(1), Some(3)), "él");
+        assert_eq!(str_slice("héllo", Some(-3), None), "llo");
+        assert_eq!(str_slice("abc", Some(5), None), "");
+        assert_eq!(str_slice("abc", None, Some(-10)), "");
+        assert_eq!(list_slice(&[1, 2, 3, 4], Some(1), Some(-1)), vec![2, 3]);
+        assert_eq!(str_index("héllo", -4), "é");
+        assert_eq!(str_find("héllo", "l"), 2);
+        assert_eq!(str_find("abc", "z"), -1);
+    }
+
+    #[test]
+    fn repr_picks_python_quotes() {
+        assert_eq!(repr_str("a"), "'a'");
+        assert_eq!(repr_str("it's"), "\"it's\"");
+        assert_eq!(repr_str("a'b\"c"), "'a\\'b\"c'");
+        assert_eq!(repr_str("l1\nl2\t\\"), "'l1\\nl2\\t\\\\'");
+    }
+
+    #[test]
+    fn floats_print_like_python() {
+        assert_eq!(fmt_float(1.0), "1.0");
+        assert_eq!(fmt_float(0.1), "0.1");
+        assert_eq!(fmt_float(-2.5), "-2.5");
+        assert_eq!(fmt_float(1e16), "1e+16");
+        assert_eq!(fmt_float(1.5e-5), "1.5e-05");
+        assert_eq!(fmt_float(f64::INFINITY), "inf");
+        assert_eq!(fmt_float(f64::NAN), "nan");
+        assert_eq!(fmt_float(0.0), "0.0");
+        assert_eq!(fmt_bool(true), "True");
+    }
+
+    #[test]
+    fn truthiness_of_json_values() {
+        use serde_json::json;
+        assert!(!truthy(&json!(null)) && !truthy(&json!([])) && !truthy(&json!("")) && !truthy(&json!(0)));
+        assert!(truthy(&json!({"a": 1})) && truthy(&json!("x")) && truthy(&json!(2.5)));
+    }
+
+    #[test]
+    fn sorting_is_stable_and_supports_keys_and_reverse() {
+        assert_eq!(sorted(vec![3, 1, 2], false), vec![1, 2, 3]);
+        assert_eq!(sorted(vec![3, 1, 2], true), vec![3, 2, 1]);
+        let words = vec!["bb", "a", "cc", "d"];
+        assert_eq!(sorted_by_key(words.clone(), |w| w.len(), false), vec!["a", "d", "bb", "cc"]);
+        assert_eq!(sorted_by_key(words, |w| w.len(), true), vec!["bb", "cc", "a", "d"]);
+        let mut xs = vec![2.5, -1.0, 9.0];
+        sort(&mut xs, false);
+        assert_eq!(xs, vec![-1.0, 2.5, 9.0]);
+    }
+
+    #[test]
+    fn min_and_max_over_iterables() {
+        assert_eq!(min([3, 1, 2]), 1);
+        assert_eq!(max(vec![1.5, 9.5, 2.0]), 9.5);
+        assert_eq!(min_opt(Vec::<i64>::new()), None);
+        assert_eq!(max_opt([1, 2]), Some(2));
+    }
+}
