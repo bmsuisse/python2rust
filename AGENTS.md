@@ -87,7 +87,7 @@ human text is on stderr. Nothing is interactive. `-` reads stdin.
    human or a stronger model before it counts as done. Hand over the todo object unchanged.
 6. **Compiling is not correct.** `check` proves the Rust type-checks, nothing more. For behaviour that
    matters, add tests on both sides and run `verify --level equiv --run-python` (it executes the user's Python in
-   a sandbox, so only with the human's yes): it compares outputs and reports `passed`, `passed-judged`, `failed`
+   a child process with best-effort limits, not an OS sandbox, so only with the human's yes): it compares outputs and reports `passed`, `passed-judged`, `failed`
    (with a shrunk counterexample), `needs-judgement` or `not-applicable` (untested, never a pass). A judged
    pass on a `needs_review` function is never enough: it needs a rules-level pass or `--ack-review TODO_ID`.
    `python2rust contract` (experimental) diffs a FastAPI app's OpenAPI document against the Rust one.

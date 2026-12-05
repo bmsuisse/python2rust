@@ -143,7 +143,7 @@ def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
     g.add_argument(
         "--run-python",
         action="store_true",
-        help="allow EXECUTING the Python module in a sandboxed child process (required for equiv)",
+        help="allow EXECUTING the Python module in a child process with best-effort limits, not an OS sandbox (required for equiv)",
     )
     g.add_argument(
         "--equiv-timeout", type=float, default=5.0, metavar="SECONDS",

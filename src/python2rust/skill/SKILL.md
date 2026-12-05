@@ -75,7 +75,7 @@ Error document (exit 2 and 3, with `--json`): `{"schema_version": 1, "ok": false
    every translated `#[test]` that uses the module passes (tests that reach another open TODO are listed as
    `skipped-todo`; a TODO inside a test is refused; `unverified`, not accepted, when cargo is missing or the tests
    cannot run; exit 4 on compile errors or a failing test) and, for a pure function with a JSON-able signature,
-   the output equals the Python's: that needs `--run-python` (it executes the Python in a sandbox; only with the
+   the output equals the Python's: that needs `--run-python` (it executes the Python in a child process with best-effort limits, not an OS sandbox; only with the
    human's yes), otherwise the fix is `unverified`. `--no-equiv` accepts at check+tests and records it
    (`verified_level`: "check+tests, not equivalence"). `cfg!`/`#[cfg]` are rejected. Never edit or delete a test
    to make the Rust pass.

@@ -135,7 +135,8 @@ of *your* code translates) over this README.
   on both sides (`verify --level equiv` compares outputs, see [docs/EQUIVALENCE.md](docs/EQUIVALENCE.md)).
 - **Security.** `translate`, `todos`, `check`, `coverage`, `eval`, `explain`, `contract` and `port` never import,
   execute or `eval` your code: they only parse it with `ast`. Only `verify --level equiv --run-python` and `done UNIT --run-python` run your
-  Python, in a sandboxed subprocess, and only when you pass that flag. `cargo` does execute code (build scripts,
+  Python, in a child process with best-effort limits (network calls stubbed, memory and time capped; not an OS
+  sandbox, so only run it on code you trust), and only when you pass that flag. `cargo` does execute code (build scripts,
   proc-macros), so the MCP server's compiling tools are off unless started with `--allow-compile`.
 
 ## What it is for
@@ -242,7 +243,7 @@ Plan
    re-translating is always safe. Keep behaviour identical to the Python (error cases, defaults, order of checks).
    `apply` accepts a fix only if it compiles, every translated test that uses the module passes (tests are never
    fixed: a TODO inside a test is refused) and, for a pure function with a JSON-able signature, the output equals
-   the Python's: that needs `--run-python` (the Python runs in a sandbox: ask your human first); without it the
+   the Python's: that needs `--run-python` (the Python runs in a best-effort-limited child process, not an OS sandbox: ask your human first); without it the
    fix is stored as `unverified`. `--no-equiv` opts out and is recorded as "check+tests, not equivalence".
    Or let `uvx python2rust port <python src> -o <rust crate>` do the loop (add `--agent` to let it call a model).
 5. Verify: `uvx python2rust check <rust crate>/src/ --deps-from <rust crate>/Cargo.toml --json`, then
