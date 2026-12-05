@@ -24,6 +24,7 @@ from ..ir.rtypes import (
     arg,
     option,
     peel,
+    unify,
 )
 from ..ir.types import dotted
 from ..passes.raises import kind_ref
@@ -518,7 +519,14 @@ class CallLowerer(ExprLowerer):
         self.drift("PY2RS047", node, f"{which}() uses partial_cmp")
         default = kw.get("default")
         if len(args) > 1:
-            return ir.rt(which, ir.ArrayX(elems=args), ty=peel(args[0].ty))
+            common = ir.UNKNOWN
+            for a in args:
+                common = unify(common, peel(a.ty))
+            return ir.rt(
+                which,
+                ir.ArrayX(elems=[self.coerce(a, common) for a in args]),
+                ty=common if common.known else peel(args[0].ty),
+            )
         it = self.as_iter(self._argc(node, args, 1)[0], node)
         if default is not None:
             d = self.coerce(self.expr(default), arg(it.ty))
@@ -545,7 +553,11 @@ class CallLowerer(ExprLowerer):
             self.drift("PY2RS041", node, "sum() over ints")
         if ty == FLOAT:
             self.drift("PY2RS042", node, "sum(floats) uses compensated summation like CPython")
-            start = self.coerce(args[1], FLOAT) if len(args) > 1 else ir.lit("float", 0.0, FLOAT)
+            start = (
+                self.coerce(args[1], FLOAT, promote=True)
+                if len(args) > 1
+                else ir.lit("float", 0.0, FLOAT)
+            )
             return ir.rt("sum_f64", it, start, ty=FLOAT)
         if self.ctx.cfg.int_overflow == "checked":
             total: ir.RExpr = ir.rt("sum", it, ty=INT)
@@ -592,7 +604,7 @@ class CallLowerer(ExprLowerer):
                 )
             self.drift("PY2RS042", node, "round(x, n)")
             return ir.rt("round_digits", args[0], digits, ty=FLOAT)
-        x = self.coerce(args[0], FLOAT)
+        x = self.coerce(args[0], FLOAT, promote=True)
         self.drift("PY2RS045", node, "round() of nan/inf or beyond i64 panics")
         return ir.rt("round", x, ty=INT)
 
@@ -629,7 +641,7 @@ class CallLowerer(ExprLowerer):
             self.drift("PY2RS045", node, "float(str) panics instead of raising ValueError")
             return ir.rt("or_panic", ir.rt("try_float", self.as_str(x)), ty=FLOAT)
         if ty in (INT, FLOAT):
-            return self.coerce(x, FLOAT)
+            return self.coerce(x, FLOAT, promote=True)
         raise Unsupported("PY2RS019", f"float() of {ty.rust()}", node)
 
     def b_str(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:

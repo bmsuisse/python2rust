@@ -82,12 +82,13 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS054": "Python modules import each other in a cycle; the Rust modules reference each other too.",
     "PY2RS055": "A project import could not be resolved (missing module, unknown name or star import).",
     "PY2RS056": "Drift: Pydantic accepts integers beyond i64 and the Rust model rejects them; add ge/le bounds or set i64_models.",
+    "PY2RS057": "Drift: an int stored where a float is annotated stays an int in Python (prints 3, serialises 3) but is a float in Rust (3.0).",
 }
 DRIFT_CODES = frozenset(
-    {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053", "PY2RS056"}
+    {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053", "PY2RS056", "PY2RS057"}
 )
 # Behaviour that is dropped or not enforced: an item with one of these is never counted as clean.
-UNENFORCED = frozenset({"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056"})
+UNENFORCED = frozenset({"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056", "PY2RS057"})
 
 
 @dataclass(frozen=True)
@@ -178,7 +179,7 @@ class Collector:
     def diag(
         self,
         code: str,
-        node: ast.AST | None,
+        node: object,
         message: str | None = None,
         *,
         severity: str = "warning",
@@ -187,7 +188,8 @@ class Collector:
     ) -> None:
         if code not in DIAGNOSTIC_CODES:
             raise KeyError(f"unregistered diagnostic code {code}")
-        line, col = getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
+        line = getattr(node, "lineno", None) or getattr(node, "line", 0)  # an ast node or a Span
+        col = getattr(node, "col_offset", None) or getattr(node, "col", 0)
         self.unenforced += code in UNENFORCED
         self.diagnostics.append(
             Diagnostic(
@@ -202,7 +204,7 @@ class Collector:
             )
         )
 
-    def drift(self, code: str, node: ast.AST | None, what: str) -> None:
+    def drift(self, code: str, node: object, what: str) -> None:
         """Info diagnostic for a place where Rust behaviour can differ; once per code and item."""
         key = (code, ".".join(self._scope))
         if key not in self._seen_drift:

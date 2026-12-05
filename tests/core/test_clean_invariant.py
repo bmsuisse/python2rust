@@ -133,3 +133,17 @@ def test_decimal_literal_default_is_its_string_form_and_not_counted_clean() -> N
     result = translate_source(source, "m.py")
     assert not result.todos and '"0".to_string()' in result.rust
     assert result.stats["models_clean"] == 0  # accepted input formats differ: drift, not clean
+
+
+def test_untranslated_module_statements_are_reached_by_the_entry_point() -> None:
+    """A TODO that nothing calls would let the program run as if the statement was not there."""
+    rust = translate_source('LIMIT = len(str(print("x")))\n\nprint("y")\n', "m.py").rust
+    init = rust[rust.index("pub fn py2rs_module_init") :]
+    assert "py2rs_todo_t" in init.split("}")[0] and 'println!("{}", "y")' in init
+
+
+def test_decorated_function_reaches_its_todo_when_called() -> None:
+    source = "import functools\n\n\n@functools.lru_cache(maxsize=None)\ndef f(n: int) -> int:\n    return n\n"
+    rust = translate_source(source, "m.py").rust
+    body = rust[rust.index("pub fn f(") :]
+    assert body.index("todo!(") < body.index("n\n") and "PY2RS014" in body

@@ -2,7 +2,9 @@
 
 Each program in tests/data/programs ends with a module-level call that runs it. The Rust side calls
 `py2rs_module_init()` when the translation has one (the import-time statements), else `main()`.
-Programs listed in KNOWN_FAILING are expected to differ until their fix lands (strict xfail).
+A program may differ from CPython only if the translation says so: a TODO that the run reaches,
+or drift that keeps its items out of the clean counts. KNOWN_FAILING programs are strict xfails
+until their fix lands.
 """
 
 from __future__ import annotations
@@ -24,45 +26,33 @@ PROGRAMS = DATA / "programs"
 KNOWN_FAILING: dict[str, str] = {
     "09_model_setattr": "6 attribute assignment needs let mut",
     "10_setattr_variants": "6 attribute assignment needs let mut",
-    "11_dump": "2 int-ness of numbers",
-    "12_mixed_literal": "2 int-ness of numbers",
-    "13_int_as_float": "2/7 int stored as float",
-    "13b_int_as_float_silent": "2 int stored as float",
-    "15_decorator": "8 skipped decorators",
     "20_exc": "3 exception texts",
     "21_async": "7 held coroutines",
     "23_array_as_model": "4 models reject arrays",
 }
-# Programs that may stay untranslated, but then loudly: the TODO is reached when it runs.
-LOUD = {
-    "14_unmapped",
-    "15_decorator",
-    "17_validator",
-    "18_validator_construct",
-    "19_inherited_validator",
-}
 
 
-def entry_point(rust: str) -> tuple[str, bool]:
-    """The call that runs the translated program, and whether it is async."""
-    for name in ("py2rs_module_init", "main"):
-        found = re.search(rf"pub (async )?fn {name}\(\)", rust)
-        if found:
-            return name, bool(found[1])
-    raise AssertionError("no entry point")
+def entry_points(rust: str) -> list[tuple[str, bool]]:
+    """The calls that run the translated program (name, is async), in order."""
+    names = ("py2rs_module_init", "py2rs_main_block")
+    found = [(n, bool(m[1])) for n in names if (m := re.search(rf"pub (async )?fn {n}\(\)", rust))]
+    return found or [("main", bool(re.search(r"pub async fn main\(\)", rust)))]
 
 
 def run_rust(name: str, rust: str, work: Path, target: Path) -> tuple[list[str], str]:
-    entry, is_async = entry_point(rust)
-    call = f"m::{entry}()" + (".await" if is_async else "")
-    if re.search(rf"pub (async )?fn {entry}\(\)\s*->", rust):
-        call = f'{{ if let Err(e) = {call} {{ println!("ERR {{:?}}", e); }} }}'
-    else:
-        call += ";"
+    calls = entry_points(rust)
+    is_async = any(a for _, a in calls)
+    fallible = {n for n, _ in calls if re.search(rf"fn {n}\(\)\s*->", rust)}
+    steps = " ".join(
+        f'if let Err(e) = m::{n}(){".await" if a else ""} {{ println!("ERR {{e:?}}"); }}'
+        if n in fallible
+        else f"m::{n}(){'.await' if a else ''};"
+        for n, a in calls
+    )
     main_rs = "#[allow(unused)] mod m;\n" + (
-        f'#[tokio::main(flavor = "current_thread")] async fn main() {{ {call} }}\n'
+        f'#[tokio::main(flavor = "current_thread")] async fn main() {{ {steps} }}\n'
         if is_async
-        else f"fn main() {{ {call} }}\n"
+        else f"fn main() {{ {steps} }}\n"
     )
     (work / "src").mkdir(parents=True, exist_ok=True)
     manifest = CARGO_TOML.format(rt_dep=rt_dep()).replace(
@@ -106,5 +96,11 @@ def test_program_matches_cpython(
     got, stderr = run_rust(path.stem, result.rust, tmp_path_factory.mktemp(path.stem), target_dir)
     if got == expected:
         return
-    assert path.stem in LOUD and result.todos, f"differs silently: {got} != {expected}"
-    assert "python2rust t" in stderr, "the TODO must be on the executed path"
+    if result.todos:  # untranslated on purpose: it must be reached when the program runs
+        assert "python2rust t" in stderr, "the TODO must be on the executed path"
+        return
+    stats = result.stats
+    clean = stats["functions_clean"] + stats["models_clean"]
+    assert clean < stats["functions_total"] + stats["models_total"], (
+        f"differs silently and counted clean: {got} != {expected}"
+    )

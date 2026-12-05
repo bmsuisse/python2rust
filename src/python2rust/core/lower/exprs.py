@@ -156,7 +156,7 @@ class ExprLowerer(Lowerer):
     def numeric(self, a: ir.RExpr, b: ir.RExpr) -> tuple[ir.RExpr, ir.RExpr, RType]:
         ta, tb = peel(a.ty), peel(b.ty)
         if FLOAT in (ta, tb) and {ta, tb} <= {INT, FLOAT}:
-            return self.coerce(a, FLOAT), self.coerce(b, FLOAT), FLOAT
+            return self.coerce(a, FLOAT, promote=True), self.coerce(b, FLOAT, promote=True), FLOAT
         return a, b, ta if ta == tb else UNKNOWN
 
     def expr_BinOp(self, node: ast.BinOp) -> ir.RExpr:
@@ -177,7 +177,7 @@ class ExprLowerer(Lowerer):
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS036", "arithmetic on operands of unknown type", node)
         if op is ast.Div:
-            fa, fb = self.coerce(a, FLOAT), self.coerce(b, FLOAT)
+            fa, fb = self.coerce(a, FLOAT, promote=True), self.coerce(b, FLOAT, promote=True)
             if self.catches("ZeroDivisionError"):
                 return self.question(ir.rt("try_div", fa, fb), FLOAT, node)
             if isinstance(fb, ir.Lit) and fb.value:  # a non-zero literal divisor cannot raise

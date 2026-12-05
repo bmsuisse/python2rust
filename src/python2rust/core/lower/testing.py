@@ -165,17 +165,22 @@ class TestLowerer(StmtLowerer):
         if {a.ty, e.ty} - {FLOAT, INT} or a.ty not in (FLOAT, INT):
             raise Unsupported("PY2RS052", "pytest.approx of a non-scalar value", s)
         rel = (
-            self.coerce(self.expr(kws["rel"]), FLOAT)
+            self.coerce(self.expr(kws["rel"]), FLOAT, promote=True)
             if "rel" in kws
             else ir.lit("float", 1e-6, FLOAT)
         )
         tol = (
-            self.coerce(self.expr(kws["abs"]), FLOAT)
+            self.coerce(self.expr(kws["abs"]), FLOAT, promote=True)
             if "abs" in kws
             else ir.lit("float", 1e-12, FLOAT)
         )
         ok = ir.rt(
-            "approx_eq", self.coerce(a, FLOAT), self.coerce(e, FLOAT), rel, tol, ty=ir.UNKNOWN
+            "approx_eq",
+            self.coerce(a, FLOAT, promote=True),
+            self.coerce(e, FLOAT, promote=True),
+            rel,
+            tol,
+            ty=ir.UNKNOWN,
         )
         test = ir.Un(op="!", operand=ok, ty=ir.UNKNOWN) if negate else ok
         return ir.Macro(name="assert", args=[test], template=msg, ty=UNIT)

@@ -270,11 +270,13 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)
     slots: list[ir.Item | Deferred] = []
-    test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
     for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
         params = {a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
         found = analyze(fn, params)
         ctx.mutated_globals |= (found.method_mut | found.attr_mut) - params
+    test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
+    if not test_module:
+        body = _split_script(tree, body)
     prev = body[0].lineno - 1 if body else 0
     for stmt in body:
         comments = ctx.take_comments(prev, stmt.lineno)
@@ -310,6 +312,8 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         before = ctx.col.mark()
         with ctx.col.enclosing(slot.node.name):
             lowered = lower_function(ctx, mapper, slot.node, slot.sig, slot.ana)
+        if slot.node.name == SCRIPT_FN:
+            _run_stubs(ctx, lowered)
         module.items += [*mapper.flush(), *lowered]
         if ctx.col.clean_since(before) and slot.todos_sig == 0:
             stats["functions_clean"] += 1
@@ -321,6 +325,101 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             cfg_test = ir.Attribute("cfg", [("test", None)])
             module.items.append(ir.ModItem("tests", result.items, [cfg_test], ["use super::*;"]))
     return Build(module, stats)
+
+
+SCRIPT_FN = "py2rs_module_init"  # the statements Python runs at import time
+MAIN_FN = "py2rs_main_block"  # the `if __name__ == "__main__":` block
+
+
+def _is_definition(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.Import | ast.ImportFrom | ast.ClassDef | ast.TypeAlias):
+        return True
+    if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+        return True
+    if isinstance(stmt, ast.Expr):
+        return isinstance(stmt.value, ast.Constant)  # docstrings and bare literals
+    if isinstance(stmt, ast.Assign):
+        return len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+    return (
+        isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and bool(stmt.value)
+    )
+
+
+def _is_main_block(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.If) or stmt.orelse:
+        return False
+    t = stmt.test
+    return (
+        isinstance(t, ast.Compare)
+        and isinstance(t.left, ast.Name)
+        and t.left.id == "__name__"
+        and len(t.ops) == 1
+        and isinstance(t.ops[0], ast.Eq)
+        and isinstance(t.comparators[0], ast.Constant)
+        and t.comparators[0].value == "__main__"
+    )
+
+
+class _AsyncRun(ast.NodeTransformer):
+    """`asyncio.run(coro)` at the top level of a script is an `await` in its async entry point."""
+
+    found = False
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        if dotted(node.func) == "asyncio.run" and len(node.args) == 1 and not node.keywords:
+            self.found = True
+            return ast.copy_location(ast.Await(value=node.args[0]), node)
+        return node
+
+
+def _synthetic(name: str, stmts: list[ast.stmt]) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    rewrite = _AsyncRun()
+    stmts = [rewrite.visit(s) for s in stmts]
+    make = ast.AsyncFunctionDef if rewrite.found else ast.FunctionDef
+    fn = make(
+        name=name,
+        args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]),
+        body=stmts,
+        decorator_list=[],
+        returns=ast.Constant(None),
+        type_params=[],
+    )
+    ast.copy_location(fn, stmts[0])
+    return ast.fix_missing_locations(fn)
+
+
+def _split_script(tree: ast.Module, body: list[ast.stmt]) -> list[ast.stmt]:
+    """Module-level statements that are not definitions run at import time in Python. Rust has no
+    such thing, so they become two entry points the caller runs: `py2rs_module_init` and, for the
+    `if __name__ == "__main__":` block, `py2rs_main_block`."""
+    keep: list[ast.stmt] = []
+    init: list[ast.stmt] = []
+    main: list[ast.stmt] = []
+    for stmt in body:
+        if _is_main_block(stmt):
+            assert isinstance(stmt, ast.If)
+            main += stmt.body
+        elif _is_definition(stmt):
+            keep.append(stmt)
+        else:
+            init.append(stmt)
+    entries = [(SCRIPT_FN, init), (MAIN_FN, main)]
+    keep += [_synthetic(name, stmts) for name, stmts in entries if stmts]
+    tree.body = keep
+    return keep
+
+
+def _run_stubs(ctx: Ctx, lowered: list[ir.Item]) -> None:
+    """Module values that could not be translated are TODO stubs; calling them from the module
+    entry point makes sure the TODO is reached when the module is run."""
+    calls = [
+        ir.ExprS(ir.Call(func=ir.Path(path=f"py2rs_todo_{name}"), args=[], ty=ir.UNIT))
+        for name in ctx.module_stubs
+    ]
+    for item in lowered:
+        if isinstance(item, ir.Function):
+            item.body = [*calls, *item.body]
 
 
 def _is_fixture(stmt: ast.stmt) -> bool:
@@ -350,7 +449,8 @@ def _top(
             sig = build_sig(ctx, mapper, stmt, ana)
         except Unsupported as exc:
             return [todo_item(ctx, exc.code, exc.node or stmt, exc.construct)]
-        ctx.sigs[stmt.name] = sig
+        if stmt.name not in (SCRIPT_FN, MAIN_FN):  # entry points are not importable names
+            ctx.sigs[stmt.name] = sig
         return [
             *mapper.flush(),
             Deferred(stmt, sig, ana, start[0], int(not ctx.col.clean_since(start))),
@@ -414,7 +514,13 @@ def _assign(
         return [*items]
     if ann is None and looks_like_type(ctx, value):
         return _alias(ctx, mapper, name, value, stmt)
-    return [*lower_const(ctx, mapper, name, ann, value, stmt)]
+    items = lower_const(ctx, mapper, name, ann, value, stmt)
+    ctx.module_stubs += [
+        "".join(c if c.isalnum() else "_" for c in i.marker.split()[1])
+        for i in items
+        if isinstance(i, ir.TodoItem)
+    ]
+    return [*items]
 
 
 def _alias(
