@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from . import ir
 from .config import Config
 from .diagnostics import Collector
-from .rtypes import BOOL, FLOAT, INT, STR, UNKNOWN, RType
+from .rtypes import BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, RType, T
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
 CONSUMED_MODULES = frozenset(
@@ -39,6 +39,7 @@ class FuncSig:
     params: list[ParamSig]
     ret: RType
     fallible: bool = False  # an exception can escape: the Rust function returns Result
+    is_async: bool = False
 
 
 @dataclass
@@ -139,7 +140,11 @@ class Ctx:
 
     def library_type(self, entry: dict[str, str]) -> RType:
         kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL}
-        return kinds.get(entry.get("returns", ""), UNKNOWN)
+        returns = entry.get("returns", "")
+        if returns.startswith("future"):  # "future" or "future:int": awaitable library call
+            inner = kinds.get(returns.partition(":")[2], UNIT)
+            return T("Future", inner)
+        return kinds.get(returns, UNKNOWN)
 
     def resolve(self, dotted: str) -> str:
         """Resolve the first component of a dotted name through the import table."""

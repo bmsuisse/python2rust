@@ -132,6 +132,10 @@ class CallLowerer(ExprLowerer):
             args=[self._pass(p, bound[p.name]) for p in sig.params],
             ty=sig.ret,
         )
+        if sig.is_async:  # a coroutine: awaiting it (expr_Await) unwraps the value and the Result
+            err = (T("rt::PyError"),) if sig.fallible else ()
+            call.ty = T("Future", sig.ret, *err)
+            return call
         return self.question(call, sig.ret, node) if sig.fallible else call
 
     def _bind(self, node: ast.Call, sig: FuncSig) -> dict[str, ir.RExpr]:

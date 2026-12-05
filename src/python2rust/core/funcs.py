@@ -104,7 +104,9 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
             severity="info",
             construct=node.name,
         )
-    return FuncSig(node.name, rust_name, params, ret)
+    return FuncSig(
+        node.name, rust_name, params, ret, is_async=isinstance(node, ast.AsyncFunctionDef)
+    )
 
 
 def _returns_value(node: Func) -> bool:
@@ -160,9 +162,7 @@ def lower_function(
     doc, body_nodes = docstring(node.body)
     gen = _is_generator(node)
     body: list[ir.RStmt]
-    if isinstance(node, ast.AsyncFunctionDef):
-        body = [ir.TodoS(ctx.col.todo("PY2RS011", node, f"async def {node.name}", kind="async"))]
-    elif gen is not None:
+    if gen is not None:
         body = [ir.TodoS(ctx.col.todo("PY2RS027", gen, f"generator {node.name}"))]
     else:
         body = _body(ctx, mapper, node, body_nodes, sig, ana)

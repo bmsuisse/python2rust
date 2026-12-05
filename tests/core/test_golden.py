@@ -11,7 +11,6 @@ from python2rust.core.diagnostics import DRIFT_CODES
 CASES = sorted(p.stem for p in DATA.glob("*.py"))
 # Constructs that must produce a TODO, and the codes that must be reported.
 NEGATIVE = {
-    "neg_async": {"PY2RS011"},
     "neg_with": {"PY2RS025"},
     "neg_class": {"PY2RS013"},
     "neg_model_methods": {"PY2RS013", "PY2RS018"},

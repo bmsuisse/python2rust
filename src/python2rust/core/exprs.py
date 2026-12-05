@@ -627,7 +627,15 @@ class ExprLowerer(Lowerer):
         )
 
     def expr_Await(self, node: ast.Await) -> ir.RExpr:
-        raise Unsupported("PY2RS011", "await", node)
+        """`await f(x)` -> `f(x).await`; a fallible async function adds the `?` after it."""
+        operand = self.expr(node.value)
+        fut = peel(operand.ty)
+        if fut.name != "Future":
+            raise Unsupported("PY2RS011", "await of a value that is not a known coroutine", node)
+        awaited = ir.AwaitX(operand=operand, ty=arg(fut), span=operand.span)
+        if len(fut.args) > 1:  # Future<T, PyError>: the coroutine can raise
+            return self.question(awaited, arg(fut), node)
+        return awaited
 
     def expr_Yield(self, node: ast.Yield) -> ir.RExpr:
         raise Unsupported("PY2RS027", "yield", node)
