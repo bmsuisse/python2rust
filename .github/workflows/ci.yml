@@ -97,6 +97,12 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv sync --locked
+      - name: Resolve the hosted Apple SDK and linker before sandboxing
+        run: |
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-Clinker=$(xcrun --find clang)" >> "$GITHUB_ENV"
       - name: Fetch dependencies and check the compile sandbox
         run: |
           command -v sandbox-exec
