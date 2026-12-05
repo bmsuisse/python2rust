@@ -829,9 +829,7 @@ def run_cargo(
     previous = ""
     for source, deps, notes in attempts:
         boxed: dict[str, Any] = (
-            {"sandbox": True, "read_roots": [deps_root] if deps_root else []}
-            if sandbox or sandbox_mod.confined()
-            else {}
+            {"sandbox": True, "deps_root": deps_root} if sandbox or sandbox_mod.confined() else {}
         )
         run = _cargo_once(
             modules, sub, deps, offline, timeout, target_dir, keep, test_args, **boxed
@@ -920,6 +918,20 @@ def _path_dependency_dirs(deps: dict[str, Any], depth: int = 0) -> list[Path]:
     return out
 
 
+def _sandbox_reads(deps: dict[str, Any], deps_root: str | Path | None) -> list[Path]:
+    """What a sandboxed compile may read besides the scratch crate: the vetted path dependencies
+    and the `Cargo.toml` of each directory above them up to `deps_root` (a workspace manifest the
+    dependency inherits from), never `deps_root` itself, which holds the user's other files."""
+    dirs = [d.resolve() for d in _path_dependency_dirs(deps)]
+    reads = list(dirs)
+    if deps_root is not None:
+        top = Path(deps_root).resolve()
+        for d in dirs:
+            if d.is_relative_to(top):
+                reads += [a / "Cargo.toml" for a in d.parents if a.is_relative_to(top)]
+    return reads
+
+
 def _cargo_once(
     modules: list[CheckModule],
     sub: str,
@@ -931,7 +943,7 @@ def _cargo_once(
     test_args: Sequence[str] = (),
     *,
     sandbox: bool = False,
-    read_roots: Sequence[str | Path] = (),
+    deps_root: str | Path | None = None,
 ) -> CargoRun:
     run = CargoRun("skipped")
     cargo = shutil.which("cargo")
@@ -976,7 +988,7 @@ def _cargo_once(
                 if got.returncode:
                     run.status, run.returncode, run.stderr = "ran", got.returncode, got.stderr
                     return run
-            reads = [*read_roots, *_path_dependency_dirs(deps)]
+            reads = _sandbox_reads(deps, deps_root)
             cmd = sandbox_mod.wrap(cmd, tmp, allow_read=reads, allow_write=[tdir])
             cwd = str(tmp)
         _exec(cmd, sub, timeout, run, cwd=cwd)

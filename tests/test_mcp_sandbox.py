@@ -113,6 +113,160 @@ def test_a_vetted_build_script_runs_confined_too(tmp_path):
     assert not (tmp_path / "planted").exists()
 
 
+@pytest.fixture
+def fake_cargo_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A cargo home with a credentials file, a config and an env file next to the real caches."""
+    real = sandbox.cargo_home()
+    home = tmp_path / "cargo-home"
+    home.mkdir()
+    for name in ("registry", "git", "bin"):
+        if (real / name).exists():
+            (home / name).symlink_to(real / name, target_is_directory=True)
+    (home / "credentials.toml").write_text(f'[registry]\ntoken = "{SECRET}"\n', encoding="utf-8")
+    (home / "config.toml").write_text(f"# {SECRET}\n[net]\nretry = 3\n", encoding="utf-8")
+    (home / "env").write_text(f"# {SECRET}\n", encoding="utf-8")
+    monkeypatch.setenv("CARGO_HOME", str(home))
+    return home
+
+
+@needs_cargo
+@needs_sandbox
+@pytest.mark.parametrize("name", ["credentials.toml", "config.toml", "env"])
+def test_the_sandbox_cannot_read_cargo_home_files_other_than_the_caches(
+    name: str, fake_cargo_home: Path
+) -> None:
+    """The scan is bypassed here on purpose (a plain include_str!): the sandbox alone must hold."""
+    rust = _leak(fake_cargo_home / name)
+    assert SECRET in json.dumps(_compile(rust)), "the control must leak"
+    boxed = _compile(rust, sandbox=True)
+    assert boxed["status"] == "errors"
+    assert SECRET not in json.dumps(boxed)
+
+
+@needs_cargo
+@needs_sandbox
+def test_a_cargo_config_in_the_real_home_does_not_stop_the_sandboxed_build(
+    fake_cargo_home: Path,
+) -> None:
+    ok = _compile("pub fn f(x: i64) -> i64 { x + 1 }\n", sandbox=True)
+    assert ok["status"] == "ok", ok
+
+
+@needs_cargo
+@needs_sandbox
+def test_the_sandbox_cannot_read_host_configuration_files(tmp_path: Path) -> None:
+    hosts = Path("/etc/hosts")
+    lines = [ln for ln in hosts.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    if not lines:
+        pytest.skip("no content in /etc/hosts to look for")
+    marker = lines[0].split()[0] + "\t" + lines[0].split()[1]
+    rust = _leak(hosts)
+    assert lines[0].split()[1] in json.dumps(_compile(rust)), "the control must leak"
+    boxed = _compile(rust, sandbox=True)
+    assert boxed["status"] == "errors"
+    assert lines[0].split()[1] not in json.dumps(boxed), marker
+
+
+@needs_cargo
+@needs_sandbox
+def test_the_server_root_is_not_readable_only_the_vetted_path_dependencies(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    (root / "dep" / "src").mkdir(parents=True)
+    (root / "proj").mkdir()
+    (root / ".env").write_text(SECRET, encoding="utf-8")
+    (root / "dep" / "Cargo.toml").write_text(
+        '[package]\nname = "dep"\nversion = "0.1.0"\nedition = "2021"\n'
+    )
+    (root / "dep" / "src" / "lib.rs").write_text("pub fn one() -> i64 { 1 }\n")
+    (root / "proj" / "Cargo.toml").write_text(
+        '[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ndep = { path = "../dep" }\n'
+    )
+    kw: dict[str, Any] = {
+        "deps_from": str(root / "proj" / "Cargo.toml"),
+        "deps_root": root,
+        "offline": True,
+    }
+    uses_dep = "pub fn f() -> i64 { dep::one() }\n"
+    leak = _leak(root / ".env")
+    assert _compile(uses_dep, sandbox=True, **kw)["status"] == "ok"  # the dependency is readable
+    boxed = _compile(leak, sandbox=True, **kw)
+    assert boxed["status"] == "errors" and SECRET not in json.dumps(boxed)
+
+
+def test_sandbox_reads_name_the_dependency_and_its_workspace_manifests_not_the_root(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    (root / "libs" / "dep").mkdir(parents=True)
+    (root / "libs" / "dep" / "Cargo.toml").write_text('[package]\nname = "dep"\n')
+    deps = {"dep": {"path": str(root / "libs" / "dep")}}
+    reads = {p.relative_to(root.resolve()).as_posix() for p in check._sandbox_reads(deps, root)}
+    assert reads == {"libs/dep", "libs/Cargo.toml", "Cargo.toml"}
+    assert check._sandbox_reads({}, root) == []
+
+
+def test_profile_names_no_broad_host_directory(tmp_path):
+    prof = sandbox.darwin_profile(tmp_path / "s", [], [])
+    home = sandbox.cargo_home().resolve()
+    allowed = [
+        ln.split('"')[1]
+        for ln in prof.splitlines()
+        if ln.startswith("(allow file-read-data") and '"' in ln and "subpath" in ln
+    ]
+    for broad in (
+        "/",
+        "/private",
+        "/private/etc",
+        "/private/var/db",
+        "/Library",
+        "/opt/homebrew",
+        "/Users",
+        str(home),
+        str(home.parent),
+    ):
+        assert broad not in allowed, broad
+    for narrow in ("registry", "git"):
+        assert str(home / narrow) in allowed
+    assert not any(a.startswith(str(home / "credentials")) for a in allowed)
+
+
+def test_the_sandboxed_cargo_gets_a_private_cargo_home_and_no_proxy_or_project_variables(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("CARGO_HTTP_PROXY", "http://user:pass@proxy")
+    monkeypatch.setenv("HTTPS_PROXY", "http://user:pass@proxy")
+    monkeypatch.setenv("PYTHON2RUST_SECRET_FILE", "/x/secret")
+    monkeypatch.setenv("PYTHON2RUST_TARGET_DIR", "/x/target")
+    home = sandbox.private_cargo_home(tmp_path)
+    assert home.parent == tmp_path
+    env = dict(p.split("=", 1) for p in sandbox.scrubbed_env(tmp_path / ".tmp", home))
+    assert env["CARGO_HOME"] == str(home) and env["TMPDIR"] == str(tmp_path / ".tmp")
+    assert not [k for k in env if "PROXY" in k or k.startswith("PYTHON2RUST")]
+
+
+def test_bwrap_arguments_confine_session_environment_and_binds(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "s3cret")
+    env = sandbox.scrubbed_env(tmp_path / ".tmp", tmp_path / ".cargo-home")
+    args = sandbox._bwrap_args(tmp_path, [tmp_path / "dep"], [tmp_path / "target"], env)
+    assert {"--new-session", "--unshare-net", "--clearenv", "--die-with-parent"} <= set(args)
+    setenv = [args[i + 1 : i + 3] for i, a in enumerate(args) if a == "--setenv"]
+    assert ["PATH", "/usr/bin"] in setenv and [
+        "CARGO_HOME",
+        str(tmp_path / ".cargo-home"),
+    ] in setenv
+    assert "s3cret" not in " ".join(args)
+    ro = [args[i + 1] for i, a in enumerate(args) if a == "--ro-bind-try"]
+    home = sandbox.cargo_home()
+    assert str(home / "registry") in ro and str(home) not in ro
+    assert "/etc" not in ro and "/home" not in ro and str(Path.home()) not in ro
+    assert str(tmp_path / "dep") in ro
+    binds = [args[i + 1] for i, a in enumerate(args) if a == "--bind"]
+    assert binds == [str(tmp_path), str(tmp_path / "target")]
+
+
 def test_profile_denies_network_and_confines_reads_and_writes(tmp_path):
     prof = sandbox.darwin_profile(tmp_path / "s", [tmp_path / "dep"], [tmp_path / "target"])
     lines = prof.splitlines()
