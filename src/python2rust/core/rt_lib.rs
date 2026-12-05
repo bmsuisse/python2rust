@@ -1026,6 +1026,90 @@ pub fn split_whitespace(s: &str) -> Vec<String> {
     s.split(is_space).filter(|p| !p.is_empty()).map(String::from).collect()
 }
 
+// -- Shared<T>: Python's reference semantics ----------------------------------------------------
+/// A shared, mutable Python object (list, dict, set, instance). `clone()` copies the HANDLE, never
+/// the value (that is what `b = a`, `xs.append(a)`, arguments and attribute stores do in Python);
+/// reads go through `borrow()`, changes through `borrow_mut()`. `Rc<RefCell<T>>` by default,
+/// `Arc<RwLock<T>>` with the `arc` feature (for async code that must be Send).
+#[cfg(not(feature = "arc"))]
+pub struct Shared<T>(std::rc::Rc<std::cell::RefCell<T>>);
+#[cfg(feature = "arc")]
+pub struct Shared<T>(std::sync::Arc<std::sync::RwLock<T>>);
+
+#[cfg(not(feature = "arc"))]
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Shared(std::rc::Rc::new(std::cell::RefCell::new(value)))
+    }
+    pub fn borrow(&self) -> std::cell::Ref<'_, T> {
+        self.0.borrow()
+    }
+    pub fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
+        self.0.borrow_mut()
+    }
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(feature = "arc")]
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Shared(std::sync::Arc::new(std::sync::RwLock::new(value)))
+    }
+    pub fn borrow(&self) -> std::sync::RwLockReadGuard<'_, T> {
+        self.0.read().expect("poisoned Shared")
+    }
+    pub fn borrow_mut(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        self.0.write().expect("poisoned Shared")
+    }
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.borrow(), f)
+    }
+}
+
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr_eq(other) || *self.borrow() == *other.borrow()
+    }
+}
+
+impl<T: Default> Default for Shared<T> {
+    fn default() -> Self {
+        Shared::new(T::default())
+    }
+}
+
+impl<T> From<T> for Shared<T> {
+    fn from(value: T) -> Self {
+        Shared::new(value)
+    }
+}
+
+impl<T: serde::Serialize> serde::Serialize for Shared<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.borrow().serialize(s)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Shared<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(d).map(Shared::new)
+    }
+}
+
 // -- module init: import-time code runs once, in source order ----------------------------------
 thread_local! {
     static IN_MODULE_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1443,6 +1527,16 @@ pub mod pydantic {
         }
     }
 
+    impl<T: Field> Field for super::Shared<T> {
+        fn parse(v: Value) -> Result<Self, String> {
+            T::parse(v).map(super::Shared::new)
+        }
+
+        fn apply(&mut self, rule: &Rule) -> Result<(), String> {
+            self.borrow_mut().apply(rule)
+        }
+    }
+
     /// A required field of any type: a missing key is an error even for `Option`.
     pub fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
         T::deserialize(d)
@@ -1758,6 +1852,18 @@ mod tests {
         assert_eq!(format!("{:08.2}|{:+.1}", Fixed(-3.5), Fixed(2.0)), "-0003.50|+2.0");
         assert_eq!(strip("\u{1c}x\u{1f}"), "x");
         assert_eq!(split_whitespace("a\u{1c}b  c"), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn shared_handles_alias_and_values_compare_by_content() {
+        let a = Shared::new(vec![1]);
+        let b = a.clone();
+        b.borrow_mut().push(2);
+        assert_eq!(a.borrow().len(), 2);
+        assert!(a.ptr_eq(&b) && a == Shared::new(vec![1, 2]));
+        assert_eq!(serde_json::to_string(&a).unwrap(), "[1,2]");
+        let c: Shared<Vec<i64>> = serde_json::from_str("[3]").unwrap();
+        assert_eq!(*c.borrow(), vec![3]);
     }
 
     static INIT_TEST: std::sync::Once = std::sync::Once::new();
