@@ -240,14 +240,14 @@ Plan
 4. Fix every `todo!()` from its snippet and submit the fix with `uvx python2rust apply <TODO_ID> --patch FILE`
    (or `-` for stdin). NEVER edit the generated files: `apply` stores the fix and every re-translate puts it back, so
    re-translating is always safe. Keep behaviour identical to the Python (error cases, defaults, order of checks).
-   Or let `uvx python2rust port <python src> -o <rust crate>` do the loop (add `--agent` to let it call a model).
-5. Verify: `uvx python2rust check <rust crate>/src/ --deps-from <rust crate>/Cargo.toml --json`, then
-   `cargo test`. Fix by category until both pass. `apply` rejects `todo!`, `unwrap`, `expect`, `panic!`,
-   `#[allow]`, `Default::default()` stand-ins and `unsafe`: do not try to get around that, and never edit or delete a
    `apply` accepts a fix only if it compiles, every translated test that uses the module passes (tests are never
    fixed: a TODO inside a test is refused) and, for a pure function with a JSON-able signature, the output equals
    the Python's: that needs `--run-python` (the Python runs in a sandbox: ask your human first); without it the
    fix is stored as `unverified`. `--no-equiv` opts out and is recorded as "check+tests, not equivalence".
+   Or let `uvx python2rust port <python src> -o <rust crate>` do the loop (add `--agent` to let it call a model).
+5. Verify: `uvx python2rust check <rust crate>/src/ --deps-from <rust crate>/Cargo.toml --json`, then
+   `cargo test`. Fix by category until both pass. `apply` rejects `todo!`, `unwrap`, `expect`, `panic!`,
+   `#[allow]`, `Default::default()` stand-ins and `unsafe`: do not try to get around that, and never edit or delete a
    test to make the Rust pass.
 6. Port the Python tests for the module and make them pass against the Rust code.
 7. Commit one module at a time, then repeat from step 1.
