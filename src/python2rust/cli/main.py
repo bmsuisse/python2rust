@@ -353,7 +353,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="PATH",
-        help="python file(s) holding the TODO (default: the translate index)",
+        help="python file(s) holding the TODO. A fix is always judged against the project graph: a "
+        "planned file (or none) means the whole planned project, a file below a directory `translate` "
+        "was given means that directory",
+    )
+    p.add_argument(
+        "--unit",
+        metavar="UNIT",
+        help="a unit of the workflow plan: the TODO is looked up in the whole planned project "
+        "(every module and test), and the tests that import its file run against the fix",
     )
     p.add_argument(
         "--config", metavar="TOML", help="config file; [patch_gate] allow = [...] relaxes the gate"
@@ -885,7 +893,7 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
         args.todo_id, patch, paths=args.source, config_path=args.config, project=args.project,
         author=args.author, equiv=equiv_opts, ack_review=args.ack_review,
         require_equiv=args.require_equiv, no_equiv=args.no_equiv,
-        allow_constant_body=args.allow_constant_body, **_cargo_kwargs(args),
+        allow_constant_body=args.allow_constant_body, unit=args.unit, **_cargo_kwargs(args),
     )  # fmt: skip
     text = (
         f"{doc['status']}: {args.todo_id}" + (f" ({doc['reason']})" if doc["reason"] else "") + "\n"

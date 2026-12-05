@@ -344,7 +344,7 @@ def test_every_command_in_the_brief_survives_a_hostile_project(tmp_path):
         want = {
             "port": ["port", "--unit", u["id"], "-o", "rust/ported", *cfg, *agent, "--json"],
             "todos": ["todos", "--unit", u["id"], *cfg, "--json"],
-            "apply": ["apply", "TODO_ID", "--patch", "FILE", "--source", file, *cfg, "--run-python", "--json"],
+            "apply": ["apply", "TODO_ID", "--patch", "FILE", "--unit", u["id"], *cfg, "--run-python", "--json"],
             "verify": ["verify", "--unit", u["id"], "--level", "equiv", *cfg, "--run-python", "--compare", "functional", "--json"],
             "done": ["done", u["id"], "--project", ".", "--run-python", "--json"],
         }  # fmt: skip
@@ -402,7 +402,7 @@ def test_a_flag_looking_file_name_is_not_read_as_an_option(tmp_path):
     }
     # a unit id that looks like a flag is joined to --unit, never read as an option of its own
     assert shlex_split(cmds["todos"])[2] == "--unit=-rf"
-    assert "--source" in shlex_split(cmds["apply"]) and "./-rf.py" in shlex_split(cmds["apply"])
+    assert "--unit=-rf" in shlex_split(cmds["apply"])
 
 
 # --- (9b) floats are compared exactly unless the user chose a tolerance -------------------------------

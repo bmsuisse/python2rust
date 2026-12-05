@@ -125,11 +125,6 @@ def sh(*argv: str) -> str:
     return shlex.join(argv)
 
 
-def _path(p: str) -> str:
-    """A project path as a command argument; never something an option parser reads as a flag."""
-    return "./" + p if p.startswith("-") else p
-
-
 def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str, str]]:
     # every command works on the whole planned project and narrows to this unit with --unit: the
     # unit's imports of other units resolve, the crate lists every module, the tests that import the
@@ -155,7 +150,6 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         vflags += flags if a["equivalence"] == "functional-judge" else []
     deps = ["--deps-from", f"{crate}/Cargo.toml"] if (root / crate / "Cargo.toml").is_file() else []
     patch_flag = ["--run-python"] if a["run_python"] == "yes" else []
-    sources = [x for f in u["files"] for x in ("--source", _path(f))]
     return [
         {"step": "port", "purpose": "translate the project, compile and repair this unit into the crate"
          + ("" if flags else " (no backend: a dry run that lists the repair tasks for you)"),
@@ -163,7 +157,7 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         {"step": "todos", "purpose": "the work list; needs_review ones are for a human",
          "command": sh("python2rust", "todos", *unit, *cfg, "--json")},
         {"step": "apply", "purpose": "store the fix for one todo (never edit generated Rust)",
-         "command": sh("python2rust", "apply", "TODO_ID", "--patch", "FILE", *sources, *cfg, *deps, *patch_flag, "--json")},
+         "command": sh("python2rust", "apply", "TODO_ID", "--patch", "FILE", *unit, *cfg, *deps, *patch_flag, "--json")},
         {"step": "verify", "purpose": f"run the ladder up to `{level}`",
          "command": sh("python2rust", "verify", *unit, "--level", level, *cfg, *deps, *vflags, "--json")},
         {"step": "done", "purpose": "record the unit as done if the required rungs pass",

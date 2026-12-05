@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +26,7 @@ from python2rust.cli import inputs, ops
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK, UsageError
 from python2rust.verify import ladder, testrun
 from python2rust.verify.check import CheckModule
+from python2rust.workflow import project as scoping
 
 
 def _doc(todo_id: str, status: str, code: int, **fields: Any) -> tuple[dict[str, Any], int]:
@@ -203,6 +206,50 @@ def _equivalence(
     return doc, why if decision != "accepted" else None
 
 
+def _plan_owner(root: Path, plan: dict[str, Any], file: str) -> bool:
+    """Is `file` (a path as given) one of the planned modules or one of their tests?"""
+    try:
+        rel = Path(file).resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return False
+    return rel in {f for u in plan["units"] for f in (*u["files"], *u["tests"])}
+
+
+def _open_sources(
+    stack: ExitStack, root: Path, todo_id: str, paths: list[str], unit: str | None
+) -> tuple[list[Any], bool]:
+    """(sources, scoped): what `apply` translates for the TODO.
+
+    A fix is judged against the project graph, never against one file: with a workflow plan the
+    sources are every planned module and test (`--unit`, or any `--source` that is a planned file, or
+    no `--source` at all); without one, the directory `translate -o DIR` remembered, else the paths
+    as given. `scoped` says the sources came from the plan (the scratch layout lives in `stack`).
+    """
+    from python2rust.workflow import state
+
+    plan = state.load_plan(root)
+    if unit is not None:
+        if plan is None:
+            raise UsageError("--unit needs a plan: run `python2rust plan` first")
+        return stack.enter_context(
+            scoping.open_unit(root, plan, scoping.unit_of(plan, unit))
+        ).sources, True
+    if plan is not None and (not paths or all(_plan_owner(root, plan, p) for p in paths)):
+        scope = stack.enter_context(scoping.open_unit(root, plan, plan["units"][0]))
+        return scope.sources, True
+    if not paths:
+        known = index_lookup(root, todo_id)
+        if known is None or not Path(known).exists():
+            raise UsageError(
+                f"do not know which Python file holds {todo_id}: pass --source PATH, "
+                "or run `python2rust translate -o DIR` first so the TODO is indexed"
+            )
+        paths = [known]
+    # a single file that lives in a project `translate` was given is part of that project
+    widened = [project_root_of(root, p) or p if Path(p).is_file() else p for p in paths]
+    return inputs.collect(list(dict.fromkeys(widened))), False
+
+
 def apply_patch(
     todo_id: str,
     patch: str,
@@ -220,6 +267,7 @@ def apply_patch(
     require_equiv: bool = False,
     no_equiv: bool = False,
     allow_constant_body: bool = False,
+    unit: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Gate, splice and verify one fix, then store it. Exit: 0 accepted, 1 rejected by the gate,
     refused (a TODO inside tests) or unverified, 2 unknown TODO, 4 the Rust does not compile, a
@@ -238,26 +286,20 @@ def apply_patch(
     if no_equiv and (equiv is not None or require_equiv):
         raise UsageError("--no-equiv contradicts --run-python and --require-equiv")
     root = Path(project)
-    if not paths:
-        known = index_lookup(root, todo_id)
-        if known is None or not Path(known).exists():
-            raise UsageError(
-                f"do not know which Python file holds {todo_id}: pass --source PATH, "
-                "or run `python2rust translate -o DIR` first so the TODO is indexed"
-            )
-        paths = [project_root_of(root, known) or known]
-    sources = inputs.collect(paths)
-    entries = ops.run_translate(
-        sources, config_path, project=project, skip=frozenset({todo_id}),
-        builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
-    )  # fmt: skip
+    with ExitStack() as stack:
+        sources, scoped = _open_sources(stack, root, todo_id, paths, unit)
+        entries = ops.run_translate(
+            sources, config_path, project=project, skip=frozenset({todo_id}),
+            builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
+        )  # fmt: skip
     hit = next(
         ((i, t) for i, e in enumerate(entries) for t in e["todos"] if t["id"] == todo_id),
         None,
     )
     if hit is None:
+        where = f"unit {unit}" if unit else ", ".join(paths) or "the planned project"
         raise UsageError(
-            f"no TODO with id {todo_id} in {', '.join(paths)}: ids change when the Python snippet "
+            f"no TODO with id {todo_id} in {where}: ids change when the Python snippet "
             "changes; run `python2rust todos` for the current ids"
         )
     pi, todo = hit
@@ -314,7 +356,12 @@ def apply_patch(
         src.display, rust, todos, src.text, smap, entry.get("required_crates"),
         (entry.get("module") or {}).get("crate_path"), entry.get("tests") or [],
     )  # fmt: skip
-    modules, mi = _scope(sources, entries, pi, module)
+    if scoped:  # the file, what it imports and the tests that import it, in the real crate tree
+        keep = scoping.compile_scope(sources, entries, frozenset({src.display}))
+        modules = [module if i == pi else _module_of(sources[i], entries[i]) for i in keep]
+        mi = keep.index(pi)
+    else:
+        modules, mi = _scope(sources, entries, pi, module)
     verdict = ladder.verify_units(
         modules,
         "check",
@@ -378,8 +425,10 @@ def apply_patch(
             reason=f"the module has tests but they could not run ({tested['detail']}); stored but NOT "
             "accepted and NOT applied by translate",
         )  # fmt: skip
+    # a plan names files from the project root: the Python is loaded from an absolute path
+    named = [replace(m, name=str(root.resolve() / m.name)) for m in modules] if scoped else modules
     eq_doc, why = _equivalence(
-        modules, mi, verdict["files"], function, equiv=equiv, no_equiv=no_equiv,
+        named, mi, verdict["files"], function, equiv=equiv, no_equiv=no_equiv,
         needs_review=bool(todo["needs_review"]) or _function_needs_review(src.text, function),
         acked=ack_review == todo_id,
     )  # fmt: skip
