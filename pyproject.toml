@@ -4,7 +4,7 @@ version = "0.1.0.dev0"
 description = "Typed-Python to Rust transpiler built to be driven by AI agents: machine-readable diagnostics, loud TODOs, a validation loop."
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.14"
 authors = [{ name = "BMS Suisse" }]
 keywords = ["python", "rust", "transpiler", "ai-agents", "mcp", "code-migration"]
@@ -45,6 +45,10 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "python2rust"
+# The wheel carries everything under src/python2rust/: the core (core/rt_lib.rs is the one source
+# of the python2rust-rt crate), data/py2many_builtins.toml and skill/SKILL.md. The sdist also
+# carries the repo-checkout crate, the tests that need it, the miner and the docs.
+source-include = ["rt/Cargo.toml", "rt/Cargo.lock", "rt/src/**", "tests/**", "tools/**", "docs/**", "llms.txt", "AGENTS.md"]
 
 [dependency-groups]
 dev = ["python2rust[dev]"]
@@ -53,11 +57,16 @@ dev = ["python2rust[dev]"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+    "stub: runs against the stand-in core in tests/_stub_core.py, not the real translator",
+]
 
 [tool.ruff]
 line-length = 100
 target-version = "py314"
 src = ["src", "tests"]
+# tests/data holds translator inputs and golden outputs (incl. mined py2many cases): data, not code
+extend-exclude = ["tests/data"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
@@ -65,3 +74,6 @@ ignore = ["E501"]  # the formatter wraps code; long strings and docs are fine
 
 [tool.ty.environment]
 python-version = "3.14"
+
+[tool.ty.src]
+exclude = ["tests/data"]  # translator inputs, intentionally not type-correct
