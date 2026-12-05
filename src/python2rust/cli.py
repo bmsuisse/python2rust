@@ -503,6 +503,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("doctor", cmd_doctor, "check python, core, rustfmt, cargo, clippy, config")
     p.add_argument("--config", metavar="TOML", help="also validate this config file")
+
+    from python2rust import workflow_cli
+
+    workflow_cli.register(add, _cargo_opts)  # init, plan, next, done, status
     return parser
 
 

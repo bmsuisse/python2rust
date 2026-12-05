@@ -754,3 +754,8 @@ _A["properties"]["equiv"] = {
     "required": ["status"],
 }
 _A["required"].append("equiv")
+
+# --- the agent-first workflow: init, plan, next, done, status -------------------------------------
+from python2rust import workflow_schemas  # noqa: E402
+
+SCHEMAS.update(workflow_schemas.build(_head, _obj))
