@@ -250,6 +250,7 @@ tuple_impl!(0 A, 1 B, 2 C, 3 D; 4);
 """
 
 INDEXMAP_IMPLS = r"""
+use indexmap::IndexMap; // the parameter text `IndexMap<String, V>` names it unqualified
 impl<V: FromJ> FromJ for indexmap::IndexMap<String, V> {
     fn from_j(v: &Value) -> Result<Self, String> {
         let o = v.as_object().ok_or_else(|| format!("expected an object, got {}", v))?;
