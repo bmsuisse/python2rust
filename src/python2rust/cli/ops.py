@@ -28,6 +28,10 @@ from python2rust.errors import (
 )
 from python2rust.verify.check import CheckModule
 
+# The workflow (port, apply, done) translates with every built-in error as a Result, so a fix and the
+# Python it replaces can be compared by the kind of error they raise.
+WORKFLOW_BUILTIN_ERRORS = "always"
+
 STAT_KEYS = ("functions_total", "functions_clean", "models_total", "models_clean", "todo_count")
 
 
@@ -43,12 +47,20 @@ def error_doc(kind: str, message: str, **extra: Any) -> dict[str, Any]:
     }
 
 
-def load_config(path: str | None, *, fmt: bool = True, vendor_runtime: bool = False) -> Any:
+def load_config(
+    path: str | None,
+    *,
+    fmt: bool = True,
+    vendor_runtime: bool = False,
+    builtin_errors: str | None = None,
+) -> Any:
     """The core's Config for `path` (None: the core's defaults, represented as None).
 
-    The CLI switches are Config fields: `--no-fmt` sets `format = False` and `--vendor-runtime` sets
-    `vendor_runtime = True` with `dataclasses.replace`, on the loaded config or on `core.Config()`.
-    A core whose Config lacks a requested field is an error, never a silently ignored flag.
+    The CLI switches are Config fields: `--no-fmt` sets `format = False`, `--vendor-runtime` sets
+    `vendor_runtime = True` and `builtin_errors` (the workflow passes `"always"`, so a built-in error
+    is a `Result` a comparison can tell apart by kind) sets `builtin_errors`, with
+    `dataclasses.replace` on the loaded config or on `core.Config()`. A core whose Config lacks a
+    requested field is an error, never a silently ignored flag.
     """
     core = get_core()
     config = None
@@ -59,18 +71,21 @@ def load_config(path: str | None, *, fmt: bool = True, vendor_runtime: bool = Fa
             raise UsageError(f"config file does not exist: {path}") from None
         except Exception as exc:
             raise UsageError(f"invalid config {path}: {exc}") from exc
-    changes: dict[str, bool] = {}
+    changes: dict[str, bool | str] = {}
     if not fmt:
         changes["format"] = False
     if vendor_runtime:
         changes["vendor_runtime"] = True
+    if builtin_errors is not None:
+        changes["builtin_errors"] = builtin_errors
     if not changes:
         return config
     try:
         return dataclasses.replace(config if config is not None else core.Config(), **changes)
     except (AttributeError, TypeError) as exc:
         raise InternalError(
-            f"the core's Config cannot honour --no-fmt/--vendor-runtime ({', '.join(changes)}): {exc}"
+            f"the core's Config cannot honour {', '.join(changes)} (--no-fmt, --vendor-runtime, "
+            f"builtin_errors): {exc}"
         ) from exc
 
 
@@ -601,13 +616,16 @@ def run_translate(
     project: str | None = None,
     skip: frozenset[str] = frozenset(),
     per_file: bool = False,
+    builtin_errors: str | None = None,
 ) -> list[dict[str, Any]]:
     """Translate every source with one shared config; raises UsageError for a bad config.
 
     `project` is the directory whose `.python2rust/patches/` overlay is applied (None: no overlay).
     """
     get_core()  # a missing core is exit 3, not a per-file failure
-    config = load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
+    config = load_config(
+        config_path, fmt=fmt, vendor_runtime=vendor_runtime, builtin_errors=builtin_errors
+    )
     store = PatchStore(project, gate_allowlist(config_path)) if project is not None else None
     try:
         return translate_sources(sources, config, store=store, skip=skip, per_file=per_file)

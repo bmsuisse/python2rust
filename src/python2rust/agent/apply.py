@@ -247,7 +247,10 @@ def apply_patch(
             )
         paths = [project_root_of(root, known) or known]
     sources = inputs.collect(paths)
-    entries = ops.run_translate(sources, config_path, project=project, skip=frozenset({todo_id}))
+    entries = ops.run_translate(
+        sources, config_path, project=project, skip=frozenset({todo_id}),
+        builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
+    )  # fmt: skip
     hit = next(
         ((i, t) for i, e in enumerate(entries) for t in e["todos"] if t["id"] == todo_id),
         None,

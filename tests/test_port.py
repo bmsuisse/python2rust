@@ -270,3 +270,32 @@ def test_item_level_todos_are_never_reported_as_converged(tmp_path):
     )  # fmt: skip
     assert doc["status"] != "converged" and doc["totals"]["todos_left"] == 1
     assert doc["totals"]["compile_errors"] == 0 and code == 1
+
+
+GET_KEY = "def get(d: dict[str, int], k: str) -> int:\n    return d[k]\n"
+
+
+def test_workflow_translation_makes_every_builtin_error_a_result(tmp_path):
+    """`port` translates with builtin_errors = "always", so an error is comparable by its kind."""
+    from python2rust.cli import ops
+
+    assert ops.load_config(None) is None  # the core's defaults
+    assert ops.load_config(None, builtin_errors="always").builtin_errors == "always"
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "m.py").write_text(GET_KEY, encoding="utf-8")
+    r = run_cli(
+        "port", str(src), "-o", str(tmp_path / "crate"), "--project", str(tmp_path),
+        "--offline", "--json",
+    )  # fmt: skip
+    assert r.code in (0, 1, 4), r.err
+    rust = (tmp_path / "crate" / "src" / "m.rs").read_text(encoding="utf-8")
+    assert "-> Result<i64, rt::PyError>" in rust
+    plain = ops.run_translate([_source(src / "m.py")], None)[0]["rust"]
+    assert "-> i64" in plain and "Result<i64" not in plain  # the default is unchanged elsewhere
+
+
+def _source(path: Path):
+    from python2rust.cli import inputs
+
+    return inputs.collect([str(path)])[0]

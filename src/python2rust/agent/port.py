@@ -416,7 +416,10 @@ def port_project(
 ) -> tuple[dict[str, Any], int]:
     get_core()
     sources = inputs.collect(paths, stdin_filename=stdin_filename)
-    config = ops.load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
+    config = ops.load_config(
+        config_path, fmt=fmt, vendor_runtime=vendor_runtime,
+        builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS,
+    )  # fmt: skip
     allow = gate_allowlist(config_path)
     store = PatchStore(project, allow)
     relaxed = (

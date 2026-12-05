@@ -198,7 +198,9 @@ def verify_unit(
             if not file.is_file():
                 raise UsageError(f"{rel} no longer exists; re-run `python2rust plan`")
             sources.append(inputs.Source(rel, Path(rel).name, file.read_text(encoding="utf-8")))
-    entries = ops.run_translate(sources, config_path, project=str(root))
+    entries = ops.run_translate(
+        sources, config_path, project=str(root), builtin_errors=ops.WORKFLOW_BUILTIN_ERRORS
+    )
     modules = ops.modules_for(sources, entries)
     manifest = root / "rust" / a["crate_name"] / "Cargo.toml"
     cargo.setdefault("deps_from", str(manifest) if manifest.is_file() else None)
