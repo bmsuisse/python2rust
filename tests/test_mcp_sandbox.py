@@ -232,18 +232,71 @@ def test_profile_names_no_broad_host_directory(tmp_path):
     assert not any(a.startswith(str(home / "credentials")) for a in allowed)
 
 
-def test_the_sandboxed_cargo_gets_a_private_cargo_home_and_no_proxy_or_project_variables(
+def test_the_sandboxed_cargo_gets_a_stable_private_cargo_home_and_no_proxy_variables(
     monkeypatch, tmp_path
 ):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "real"))
+    (tmp_path / "real" / "registry").mkdir(parents=True)
+    (tmp_path / "real" / "credentials.toml").write_text("token", encoding="utf-8")
     monkeypatch.setenv("CARGO_HTTP_PROXY", "http://user:pass@proxy")
     monkeypatch.setenv("HTTPS_PROXY", "http://user:pass@proxy")
     monkeypatch.setenv("PYTHON2RUST_SECRET_FILE", "/x/secret")
     monkeypatch.setenv("PYTHON2RUST_TARGET_DIR", "/x/target")
-    home = sandbox.private_cargo_home(tmp_path)
-    assert home.parent == tmp_path
+    home = sandbox.private_cargo_home()
+    assert home.is_relative_to(tmp_path / "cache" / "python2rust")
+    assert sandbox.private_cargo_home() == home  # the same path every run: cargo fingerprints it
+    assert (home / "registry").resolve() == (tmp_path / "real" / "registry").resolve()
+    assert not (home / "git").exists()  # no real git dir, no dangling link
+    assert sorted(p.name for p in home.iterdir()) == sorted(
+        [".package-cache", ".package-cache-mutate", ".global-cache", "registry"]
+    )
+    # the link follows CARGO_HOME when it changes
+    (tmp_path / "real2" / "registry").mkdir(parents=True)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "real2"))
+    other = sandbox.private_cargo_home()
+    assert (
+        other != home
+        and (other / "registry").resolve() == (tmp_path / "real2" / "registry").resolve()
+    )
     env = dict(p.split("=", 1) for p in sandbox.scrubbed_env(tmp_path / ".tmp", home))
     assert env["CARGO_HOME"] == str(home) and env["TMPDIR"] == str(tmp_path / ".tmp")
     assert not [k for k in env if "PROXY" in k or k.startswith("PYTHON2RUST")]
+
+
+def test_only_the_lock_files_of_the_private_cargo_home_are_writable(tmp_path):
+    prof = sandbox.darwin_profile(tmp_path / "s", [], [tmp_path / "target"])
+    home = sandbox.private_cargo_home().resolve()
+    writes = [ln for ln in prof.splitlines() if ln.startswith("(allow file-write*")]
+    assert not any(f'(subpath "{home}")' in ln for ln in writes)
+    for name in (".package-cache", ".package-cache-mutate", ".global-cache"):
+        assert f'(allow file-write* (literal "{home}/{name}"))' in writes
+    assert f'(allow file-read-data (subpath "{home}"))' in prof.splitlines()
+
+
+@needs_cargo
+@needs_sandbox
+def test_a_second_sandboxed_build_reuses_the_first_ones_dependencies(tmp_path, monkeypatch):
+    """The private home has the same path every run; a fresh one per run rebuilt every dependency."""
+    import time
+
+    monkeypatch.delenv(check.NO_DEFAULT_DEPS_ENV, raising=False)
+    rust = "use serde::Serialize;\n#[derive(Serialize)] pub struct P { pub a: i64 }\n"
+    kw = {"sandbox": True, "offline": True, "target_dir": str(tmp_path / "t")}
+    assert _compile(rust, **kw)["status"] == "ok"
+    started = time.monotonic()
+    assert _compile(rust, **kw)["status"] == "ok"
+    assert time.monotonic() - started < 5, "dependencies were recompiled"
+
+
+def test_sandboxed_and_plain_runs_use_different_default_target_dirs(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.delenv(check.TARGET_DIR_ENV, raising=False)
+    plain, boxed = check._cache_dir({"a": 1}), check._cache_dir({"a": 1}, sandboxed=True)
+    assert plain != boxed and boxed.name == plain.name + "-sandbox"
+    monkeypatch.setenv(check.TARGET_DIR_ENV, str(tmp_path / "mine"))
+    assert check._cache_dir() == tmp_path / "mine"
+    assert check._cache_dir(sandboxed=True) == tmp_path / "mine-sandbox"
 
 
 def test_bwrap_arguments_confine_session_environment_and_binds(monkeypatch, tmp_path):
@@ -264,7 +317,12 @@ def test_bwrap_arguments_confine_session_environment_and_binds(monkeypatch, tmp_
     assert "/etc" not in ro and "/home" not in ro and str(Path.home()) not in ro
     assert str(tmp_path / "dep") in ro
     binds = [args[i + 1] for i, a in enumerate(args) if a == "--bind"]
-    assert binds == [str(tmp_path), str(tmp_path / "target")]
+    assert binds[:2] == [str(tmp_path), str(tmp_path / "target")]
+    assert sorted(Path(b).name for b in binds[2:]) == [
+        ".global-cache",
+        ".package-cache",
+        ".package-cache-mutate",
+    ]
 
 
 def test_profile_denies_network_and_confines_reads_and_writes(tmp_path):

@@ -48,7 +48,7 @@ def test_deps_from_overrides_the_defaults(tmp_path, monkeypatch):
     manifest.write_text('[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\n')
     seen = {}
 
-    def fake_once(modules, sub, deps, *a):
+    def fake_once(modules, sub, deps, *a, **k):
         seen["deps"] = deps
         return check.CargoRun("ran", returncode=0, available=True)
 

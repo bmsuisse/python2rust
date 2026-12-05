@@ -149,6 +149,14 @@ def _cargo_opts(p: argparse.ArgumentParser) -> None:
         "dependencies, build scripts, [build-dependencies], [patch]. Extend the allow-list with [deps] allow "
         "in python2rust.toml instead where you can",
     )
+    p.add_argument(
+        "--allow-unsandboxed-compile",
+        action="store_true",
+        help="compile even when no OS sandbox (sandbox-exec, bwrap) exists. Rust that is compiled "
+        "is sandboxed (no network, reads confined) by default; without a sandbox tool the run "
+        "refuses unless you pass this, and then cargo, build scripts and proc-macros run with your "
+        "full access",
+    )
 
 
 def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
@@ -1114,6 +1122,10 @@ def main(argv: list[str] | None = None) -> int:
         return _fail("usage", str(exc), EXIT_USAGE, as_json, quiet)
     except RustSideError as exc:
         return _fail("rust_openapi", str(exc), EXIT_COMPILE, as_json, quiet)
+        if args.command != "mcp" and hasattr(args, "allow_unsandboxed_compile"):
+            from python2rust.verify import sandbox
+
+            sandbox.configure_cli(args.allow_unsandboxed_compile)  # every cargo run is confined
     except InternalError as exc:
         return _fail(exc.kind, str(exc), EXIT_INTERNAL, as_json, quiet)
     except BrokenPipeError:

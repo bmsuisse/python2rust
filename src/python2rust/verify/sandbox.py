@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
+import hashlib
 import os
 import re
 import shutil
@@ -31,12 +32,22 @@ import sys
 from collections.abc import Generator, Iterable
 from pathlib import Path
 
+from python2rust.errors import UsageError
+
 MISSING = (
     "no compile sandbox is available on this machine (needs `sandbox-exec` on macOS or `bwrap` on "
     "Linux), so Rust submitted through MCP is NOT compiled: cargo would run it unconfined, and a "
     "compile can read host files. Install bubblewrap, or start the server with "
     "--allow-unsandboxed-compile to accept that risk"
 )
+
+MISSING_CLI = (
+    "no compile sandbox is available on this machine (needs `sandbox-exec` on macOS or `bwrap` on "
+    "Linux), so the Rust this command compiles would run unconfined: cargo, build scripts and "
+    "proc-macros can read host files and use the network. Install bubblewrap, or pass "
+    "--allow-unsandboxed-compile (or set PYTHON2RUST_ALLOW_UNSANDBOXED_COMPILE=1) to accept that risk"
+)
+UNSANDBOXED_ENV = "PYTHON2RUST_ALLOW_UNSANDBOXED_COMPILE"
 
 _ENV_KEEP = re.compile(
     r"(?:PATH|HOME|USER|LOGNAME|LANG|LC_[A-Z]+|TMPDIR|TEMP|TMP|SDKROOT|DEVELOPER_DIR|"
@@ -47,6 +58,10 @@ _ENV_KEEP = re.compile(
 _ENV_DROP = re.compile(r"TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY|REGISTRY|PROXY|_AUTH", re.I)
 
 _active: contextvars.ContextVar[bool] = contextvars.ContextVar("p2r_compile_sandbox", default=False)
+# The CLI's switch: None = not configured (library use), False = every compile is sandboxed,
+# True = sandbox when a tool exists, otherwise compile unconfined after a loud warning.
+_cli_unsandboxed_ok: bool | None = None
+_warned = False
 
 
 def find() -> str | None:
@@ -59,6 +74,48 @@ def find() -> str | None:
 def confined() -> bool:
     """True inside `confine()`: cargo runs started by this thread must be sandboxed."""
     return _active.get()
+
+
+def configure_cli(allow_unsandboxed: bool = False) -> None:
+    """Make every cargo run of this process sandboxed (`check.run_cargo`, `run_in_crate`, and so
+    the ladder, apply, port and done which call them). Without a sandbox tool a run refuses, unless
+    `allow_unsandboxed` (`--allow-unsandboxed-compile`, or PYTHON2RUST_ALLOW_UNSANDBOXED_COMPILE=1),
+    which warns loudly and compiles unconfined. Nothing is checked until cargo is about to start,
+    so commands that do not compile are unaffected."""
+    global _cli_unsandboxed_ok, _warned
+    _cli_unsandboxed_ok = allow_unsandboxed or os.environ.get(UNSANDBOXED_ENV) == "1"
+    _warned = False
+
+
+def reset_cli() -> None:
+    """Forget `configure_cli` (tests)."""
+    global _cli_unsandboxed_ok
+    _cli_unsandboxed_ok = None
+
+
+def resolve(explicit: bool = False) -> bool:
+    """True when the cargo run about to start must run in the sandbox (the caller wraps it).
+
+    `explicit` or `confine()` demand it and refuse without a tool (UsageError); the CLI policy
+    (`configure_cli`) demands it too but may be told to compile unconfined, with a warning."""
+    global _warned
+    demanded = explicit or confined()
+    if not demanded and _cli_unsandboxed_ok is None:
+        return False
+    if find() is not None:
+        return True
+    if demanded:
+        raise UsageError(MISSING)
+    if not _cli_unsandboxed_ok:
+        raise UsageError(MISSING_CLI)
+    if not _warned:
+        _warned = True
+        print(
+            "WARNING: compiling WITHOUT an OS sandbox (--allow-unsandboxed-compile): the Rust, its "
+            "build scripts and proc-macros run with your full file and network access.",
+            file=sys.stderr,
+        )
+    return False
 
 
 @contextlib.contextmanager
@@ -153,16 +210,29 @@ def cargo_reads() -> list[Path]:
     return [home / "registry", home / "git", home / "bin"]
 
 
-def private_cargo_home(scratch: Path) -> Path:
-    """The CARGO_HOME the sandboxed cargo sees: an empty home in the scratch dir (so no host
-    `config.toml` or `credentials.toml` is loaded) whose `registry` and `git` are the real,
-    read-only download caches."""
-    home = scratch / ".cargo-home"
+_LOCK_FILES = (".package-cache", ".package-cache-mutate", ".global-cache")
+
+
+def private_cargo_home() -> Path:
+    """The CARGO_HOME the sandboxed cargo sees: a small per-user directory (so no host
+    `config.toml` or `credentials.toml` is loaded) whose `registry` and `git` are links to the real,
+    read-only download caches, plus cargo's three lock/cache files (the only writable things in it).
+
+    The path is stable on purpose: cargo hashes the path of registry sources into its fingerprints,
+    so a fresh directory per run would recompile every dependency every time. Created and repaired
+    here, outside the sandbox, which cannot change the links."""
+    real = cargo_home()
+    root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "python2rust"
+    home = root / "sandbox-cargo-home" / hashlib.sha256(str(real).encode()).hexdigest()[:12]
     home.mkdir(parents=True, exist_ok=True)
     for name in ("registry", "git"):
-        link, real = home / name, cargo_home() / name
-        if real.is_dir() and not link.is_symlink():
-            link.symlink_to(real, target_is_directory=True)
+        link = home / name
+        if link.is_symlink() and Path(os.readlink(link)) != real / name:
+            link.unlink()
+        if not link.is_symlink() and (real / name).is_dir():
+            link.symlink_to(real / name, target_is_directory=True)
+    for name in _LOCK_FILES:
+        (home / name).touch(exist_ok=True)
     return home
 
 
@@ -172,14 +242,19 @@ def _read_files() -> list[Path]:
     return [rustup_home() / "settings.toml"]
 
 
+def _write_files(home: Path) -> list[Path]:
+    return [home / name for name in _LOCK_FILES]
+
+
 def darwin_profile(scratch: Path, allow_read: Iterable[Path], allow_write: Iterable[Path]) -> str:
     """The sandbox-exec profile: everything allowed, then network, reads and writes taken away.
 
     Later rules win in SBPL, so each `deny` is followed by the few `allow`s that restore access.
     Metadata (stat) stays readable so path lookups work; file contents and directory listings do not.
     """
-    reads = [*_SYSTEM_READ, scratch, *cargo_reads(), *toolchain_dirs(), *allow_read, *allow_write]
-    reads += _darwin_dirs()
+    home = private_cargo_home()
+    reads = [*_SYSTEM_READ, scratch, home, *cargo_reads(), *toolchain_dirs()]
+    reads += [*allow_read, *allow_write, *_darwin_dirs()]
     writes = [scratch, *allow_write, *_darwin_dirs()]
     lines = [
         "(version 1)",
@@ -193,6 +268,7 @@ def darwin_profile(scratch: Path, allow_read: Iterable[Path], allow_write: Itera
         '(deny file-write* (subpath "/"))',
         *(f"(allow file-write* (subpath {_sbpl(p)}))" for p in writes),
         '(allow file-write* (subpath "/dev"))',
+        *(f"(allow file-write* (literal {_sbpl(p)}))" for p in _write_files(home)),
     ]
     return "\n".join(lines) + "\n"
 
@@ -211,9 +287,10 @@ def _bwrap_args(
     for p in ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc/alternatives", "/etc/ld.so.cache"):
         args += ["--ro-bind-try", p, p]
     args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-    for p in (*cargo_reads(), *toolchain_dirs(), *_read_files(), *allow_read):
+    home = private_cargo_home()
+    for p in (home, *cargo_reads(), *toolchain_dirs(), *_read_files(), *allow_read):
         args += ["--ro-bind-try", str(p), str(p)]
-    for p in (scratch, *allow_write):
+    for p in (scratch, *allow_write, *_write_files(home)):
         args += ["--bind", str(p), str(p)]
     return [*args, "--chdir", str(scratch)]
 
@@ -237,7 +314,7 @@ def wrap(
     write = [Path(p) for p in allow_write]
     tmpdir = scratch_p / ".tmp"
     tmpdir.mkdir(parents=True, exist_ok=True)
-    env = scrubbed_env(tmpdir, private_cargo_home(scratch_p))
+    env = scrubbed_env(tmpdir, private_cargo_home())
     if sys.platform == "darwin":
         return [
             "/usr/bin/env",

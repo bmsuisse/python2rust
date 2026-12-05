@@ -622,18 +622,22 @@ def _cache_root() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "python2rust"
 
 
-def _cache_dir(deps: dict[str, Any] | None = None) -> Path:
+def _cache_dir(deps: dict[str, Any] | None = None, sandboxed: bool = False) -> Path:
     """The cargo target dir: PYTHON2RUST_TARGET_DIR, else one per dependency table.
 
     Keeping tables apart avoids rebuilding everything when the dependency set changes and avoids
     two different tables fighting over one build directory lock; the same table reuses its build.
+    Sandboxed runs get their own (`-sandbox` suffix): the compile there is hostile code that can
+    write the dir, so an unsandboxed cargo must never reuse what it left behind, and the sandbox's
+    private cargo home gives registry sources another path, which cargo fingerprints.
     """
+    suffix = "-sandbox" if sandboxed else ""
     if override := os.environ.get(TARGET_DIR_ENV):
-        return Path(override)
+        return Path(override + suffix)
     key = hashlib.sha256(json.dumps(deps or {}, sort_keys=True, default=str).encode()).hexdigest()[
         :12
     ]
-    return _cache_root() / "check-target" / key
+    return _cache_root() / "check-target" / (key + suffix)
 
 
 @dataclass
@@ -839,12 +843,10 @@ def run_cargo(
     run = CargoRun("skipped")
     previous = ""
     for source, deps, notes in attempts:
-        boxed: dict[str, Any] = (
-            {"sandbox": True, "deps_root": deps_root} if sandbox or sandbox_mod.confined() else {}
-        )
         run = _cargo_once(
-            modules, sub, deps, offline, timeout, target_dir, keep, test_args, **boxed
-        )
+            modules, sub, deps, offline, timeout, target_dir, keep, test_args,
+            sandbox=sandbox, deps_root=deps_root,
+        )  # fmt: skip
         run.deps_source, run.notes = source, [*notes, *run.notes]
         if previous:
             run.notes.append(previous)
@@ -885,8 +887,12 @@ def run_in_crate(
     offline: bool = False,
     timeout: float = 300,
     target_dir: str | None = None,
+    sandbox: bool = False,
 ) -> CargoRun:
-    """Run `cargo <sub>` in an existing crate (used by `port`); never raises for a missing cargo."""
+    """Run `cargo <sub>` in an existing crate (used by `port`); never raises for a missing cargo.
+
+    Sandboxed like `run_cargo` (`sandbox`, `sandbox.confine()` or the CLI policy): the crate is
+    readable, only the target dir is writable, and dependencies are fetched first (no network)."""
     run = CargoRun("skipped")
     cargo = shutil.which("cargo")
     if cargo is None:
@@ -895,15 +901,49 @@ def run_in_crate(
         )
         return run
     run.available = True
+    sandbox = sandbox_mod.resolve(sandbox)
     try:
         run.version = tool_version("cargo")
     except ToolError as exc:
         run.status, run.reason = "failed", str(exc)
         return run
-    cmd = [cargo, sub, "--message-format=json", "--color=never"]
-    cmd += ["--manifest-path", str(Path(crate_dir) / "Cargo.toml")]
-    cmd += (["--target-dir", target_dir] if target_dir else []) + (["--offline"] if offline else [])
-    _exec(cmd, sub, timeout, run)
+    crate = Path(crate_dir).resolve()
+    manifest = crate / "Cargo.toml"
+    tdir = Path(target_dir) if target_dir else crate / "target"
+    cmd = [cargo, sub, "--message-format=json", "--color=never", "--manifest-path", str(manifest)]
+    cmd += ["--target-dir", str(tdir)] if target_dir or sandbox else []
+    cmd += ["--offline"] if offline or sandbox else []
+    if not sandbox:
+        _exec(cmd, sub, timeout, run)
+        return run
+    # the sandbox has no network and cannot write the lockfile: resolve and download first (cargo
+    # fetch compiles and runs nothing)
+    fetch = [cargo, "fetch", "--manifest-path", str(manifest), *(["--offline"] if offline else [])]
+    try:
+        got = subprocess.run(fetch, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        run.status, run.reason = "failed", f"cargo fetch timed out after {timeout:g}s"
+        return run
+    if got.returncode:
+        run.status, run.returncode, run.stderr = "ran", got.returncode, got.stderr
+        return run
+    try:
+        deps = tomllib.loads(manifest.read_text(encoding="utf-8")).get("dependencies") or {}
+    except OSError, tomllib.TOMLDecodeError:
+        deps = {}
+    absolute = {
+        n: {**d, "path": str((crate / str(d["path"])).resolve())} if "path" in d else d
+        for n, d in deps.items()
+        if isinstance(d, dict)
+    }
+    tdir.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="python2rust-box-"))
+    try:
+        reads = [crate, *_sandbox_reads(absolute, None)]
+        cmd = sandbox_mod.wrap(cmd, tmp, allow_read=reads, allow_write=[tdir])
+        _exec(cmd, sub, timeout, run, cwd=str(tmp))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return run
 
 
@@ -964,6 +1004,7 @@ def _cargo_once(
         )
         return run
     run.available = True
+    sandbox = sandbox_mod.resolve(sandbox)  # refuses here when a sandbox is required but missing
     try:
         run.version = tool_version("cargo")
         if sub == "clippy" and clippy_version() is None:
@@ -976,7 +1017,7 @@ def _cargo_once(
     try:
         crate = tmp / "crate"
         run.names = write_scratch_crate(crate, modules, deps)
-        tdir = Path(target_dir) if target_dir else _cache_dir(deps)
+        tdir = Path(target_dir) if target_dir else _cache_dir(deps, sandbox)
         tdir.mkdir(parents=True, exist_ok=True)
         cmd = [cargo, sub, "--message-format=json", "--color=never", "--target-dir", str(tdir)]
         cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (
@@ -986,8 +1027,6 @@ def _cargo_once(
             cmd += ["--lib", "--no-fail-fast", *(["--", *test_args] if test_args else [])]
         cwd = None
         if sandbox:
-            if sandbox_mod.find() is None:
-                raise UsageError(sandbox_mod.MISSING)
             # the sandbox has no network: resolve and download first, compile nothing
             if not offline:
                 fetch = [cargo, "fetch", "--manifest-path", str(crate / "Cargo.toml")]
