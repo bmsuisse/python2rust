@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import DATA, config_for
 from rustcheck import check_modules
 
+from conftest import DATA, config_for
 from python2rust.core import ir, render_api_docs, translate_source
 from python2rust.core.emit import render_module
 from python2rust.core.rtypes import INT, STR, T

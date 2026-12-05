@@ -8,8 +8,8 @@ import re
 from pathlib import Path
 
 import pytest
-from conftest import DATA, ROOT
 
+from conftest import DATA, ROOT
 from python2rust.core import (
     DIAGNOSTIC_CODES,
     Config,
@@ -49,7 +49,7 @@ def test_contract_fields() -> None:
         "todo_count",
     } <= set(r.stats)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        r.rust = ""  # type: ignore[misc]
+        r.rust = ""  # ty: ignore[invalid-assignment]
 
 
 def test_every_used_code_is_registered_and_explained() -> None:

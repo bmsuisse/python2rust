@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from conftest import DATA, UPDATE, config_for
 
+from conftest import DATA, UPDATE, config_for
 from python2rust.core import translate_source
 
 CASES = sorted(p.stem for p in DATA.glob("*.py"))

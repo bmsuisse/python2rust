@@ -14,9 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import DATA
 from rustcheck import run_binary
 
+from conftest import DATA
 from python2rust.core import Config, translate_source
 from python2rust.core.diagnostics import rust_escape
 

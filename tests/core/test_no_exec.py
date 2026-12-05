@@ -6,10 +6,11 @@ import builtins
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
-from conftest import ROOT
 
+from conftest import ROOT
 from python2rust.core import Config, translate_source
 
 HOSTILE = """
@@ -70,7 +71,7 @@ def test_translation_has_no_side_effects(tmp_path: Path, monkeypatch: pytest.Mon
 
     real_import = builtins.__import__
 
-    def watching_import(name: str, *a: object, **k: object):
+    def watching_import(name: str, *a: Any, **k: Any):
         if "definitely_missing" in name:
             calls.append(f"import {name}")
         return real_import(name, *a, **k)
