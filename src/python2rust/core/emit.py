@@ -169,7 +169,7 @@ def _expr(e: ir.RExpr) -> str:
         case ir.TodoX():
             return f'todo!("{rust_escape(e.marker)}")'
         case ir.AwaitX():
-            return _unlowered("PY2RS011", "await")
+            return f"{expr(e.operand, POSTFIX)}.await"
         case ir.YieldX():
             return _unlowered("PY2RS027", "yield")
     raise TypeError(f"cannot emit {type(e).__name__}")

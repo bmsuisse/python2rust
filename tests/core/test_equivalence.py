@@ -6,6 +6,7 @@ never by the translator). Rust panics stand for Python exceptions and for detect
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import re
@@ -152,7 +153,9 @@ def rust_value(value: Any, ann: Any) -> str:
 
 def expected(ref: types.ModuleType, name: str, args: list[Any]) -> str:
     try:
-        return json.dumps(getattr(ref, name)(*args), ensure_ascii=False)
+        func = getattr(ref, name)
+        value = asyncio.run(func(*args)) if asyncio.iscoroutinefunction(func) else func(*args)
+        return json.dumps(value, ensure_ascii=False)
     except Exception as exc:
         return f"{ERR}{type(exc).__name__}"
 
@@ -172,14 +175,21 @@ def agrees(got: str, want: str) -> bool:
     return canonical(got) == canonical(want)
 
 
-def _harness(stem: str, cases: list[tuple[str, list[Any], Any]], fallible: set[str]) -> str:
+def _harness(
+    stem: str, cases: list[tuple[str, list[Any], Any]], fallible: set[str], coroutines: set[str]
+) -> str:
     ref = _load_reference(stem)
     lines = ["use indexmap::IndexMap;", f"mod {stem};", "fn main() {"]
+    lines.append(
+        "    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();"
+    )
     for name, args, _ in cases:
         hints = typing.get_type_hints(getattr(ref, name))
         params = [p for p in hints if p != "return"]
         call = ", ".join(rust_value(a, hints[p]) for a, p in zip(args, params, strict=False))
         invoke = f"{stem}::{name}({call})"
+        if name in coroutines:
+            invoke = f"rt.block_on({invoke})"
         if name in fallible:
             body = f'match {invoke} {{ Ok(v) => serde_json::to_string(&v).unwrap(), Err(e) => format!("{ERR}{{}}", e.kind.name) }}'
         else:
@@ -190,7 +200,13 @@ def _harness(stem: str, cases: list[tuple[str, list[Any], Any]], fallible: set[s
     return "\n".join(lines) + "\n}\n"
 
 
-MODULES = {"equiv_semantics": CASES, "exc_flow": EXC_CASES}
+ASYNC_CASES: list[tuple[str, list[Any], Any]] = [
+    ("double", [4], 8), ("total", [[1, 2, 3]], 12), ("total", [[]], 0),
+    ("checked", [5], 5), ("checked", [-1], "ERR:ValueError"),
+    ("safe", [5], 5), ("safe", [-1], -1), ("chain", [3], 6), ("chain", [-3], "ERR:ValueError"),
+    ("plain", [1], 2),
+]  # fmt: skip
+MODULES = {"equiv_semantics": CASES, "exc_flow": EXC_CASES, "equiv_async": ASYNC_CASES}
 
 
 @pytest.mark.parametrize("release", [False, True], ids=["debug", "release"])
@@ -204,10 +220,10 @@ def test_rust_agrees_with_python(
     source = (DATA / f"{stem}.py").read_text(encoding="utf-8")
     result = translate_source(source, f"{stem}.py", Config())
     assert not result.todos, [(t.code, t.line, t.python_snippet) for t in result.todos]
-    fallible = set(re.findall(r"pub fn (\w+)\([^)]*\) -> Result<", result.rust))
-    out = run_binary(
-        {stem: result.rust}, _harness(stem, cases, fallible), tmp_path, target_dir, release
-    )
+    fallible = set(re.findall(r"pub (?:async )?fn (\w+)\([^)]*\) -> Result<", result.rust))
+    coroutines = set(re.findall(r"pub async fn (\w+)", result.rust))
+    harness = _harness(stem, cases, fallible, coroutines)
+    out = run_binary({stem: result.rust}, harness, tmp_path, target_dir, release)
     assert len(out) == len(cases), out
     mismatches = []
     for (name, args, hand), got in zip(cases, out, strict=True):

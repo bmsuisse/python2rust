@@ -124,7 +124,7 @@ class _Escapes:
 
 def analyze_raises(tree: ast.Module, ctx: Ctx) -> dict[str, set[str]]:
     """Exception class names that can escape each top-level (sync) function."""
-    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
     esc: dict[str, set[str]] = {name: set() for name in funcs}
     walker = _Escapes(ctx, esc)
     for _ in range(len(funcs) + 2):

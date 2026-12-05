@@ -35,7 +35,9 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             e.base = expr(e.base, False)
         case ir.Index():
             e.base, e.index = expr(e.base, False), expr(e.index, False)
-        case ir.Deref() | ir.Cast() | ir.Un() | ir.Ref() | ir.CloneX() | ir.Question():
+        case (
+            ir.Deref() | ir.Cast() | ir.Un() | ir.Ref() | ir.CloneX() | ir.Question() | ir.AwaitX()
+        ):
             e.operand = expr(e.operand, False)
         case ir.Template():
             e.args = [expr(a, True) for a in e.args]

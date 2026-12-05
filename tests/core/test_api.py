@@ -299,11 +299,11 @@ def test_ir_zero_point_two_nodes_render_as_todos() -> None:
         ir.TryS([], [ir.Handler(["ValueError"], "e", [])]),
         ir.RaiseS("ValueError"),
         ir.WithS([(ir.Var(name="f"), None)], []),
-        ir.ExprS(ir.AwaitX(operand=ir.Var(name="x"))),
+        ir.ExprS(ir.YieldX(operand=ir.Var(name="x"))),
     ]
     fn = ir.Function("g", [], UNIT, body, decorators=[ir.Decorator("cache")])
     text = render_module(ir.Module(items=[fn, ir.ClassDef("Thing")]), "synthetic")
-    for code in ("PY2RS012", "PY2RS024", "PY2RS025", "PY2RS011", "PY2RS013"):
+    for code in ("PY2RS012", "PY2RS024", "PY2RS025", "PY2RS027", "PY2RS013"):
         assert f"python2rust {code}:" in text
 
 

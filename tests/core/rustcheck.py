@@ -21,6 +21,7 @@ indexmap = {{ version = "2", features = ["serde"] }}
 utoipa = {{ version = "5", features = ["uuid", "chrono", "indexmap"] }}
 chrono = {{ version = "0.4", features = ["serde"] }}
 uuid = {{ version = "1", features = ["serde"] }}
+tokio = {{ version = "1", features = ["rt", "time"] }}
 {rt_dep}"""
 ERROR = re.compile(r"^src/(?P<mod>\w+)\.rs:(?P<line>\d+):\d+: error(?P<rest>.*)$")
 

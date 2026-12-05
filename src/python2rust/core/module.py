@@ -248,7 +248,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
     propagate_mut(ctx, [s for s in slots if isinstance(s, Deferred)])
     escapes = analyze_raises(tree, ctx)  # which functions return Result<_, PyError>
     for slot in slots:
-        if isinstance(slot, Deferred) and isinstance(slot.node, ast.FunctionDef):
+        if isinstance(slot, Deferred):
             slot.sig.fallible = bool(escapes.get(slot.node.name))
     for slot in slots:
         if not isinstance(slot, Deferred):

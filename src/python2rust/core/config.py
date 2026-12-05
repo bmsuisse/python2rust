@@ -14,6 +14,10 @@ DEFAULT_REVIEW_PATTERNS: tuple[str, ...] = (
 
 # Name as written in Python source -> template. `{0}`, `{1}` are lowered positional arguments.
 DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
+    "asyncio.sleep": {
+        "rust": "tokio::time::sleep(std::time::Duration::from_secs_f64({0} as f64))",
+        "returns": "future",
+    },
     "math.sqrt": {"rust": "({0} as f64).sqrt()", "returns": "float"},
     "math.floor": {"rust": "rt::float_to_int(({0} as f64).floor())", "returns": "int"},
     "math.ceil": {"rust": "rt::float_to_int(({0} as f64).ceil())", "returns": "int"},
