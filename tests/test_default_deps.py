@@ -1,0 +1,69 @@
+"""The scratch crate's default dependency table (utoipa and friends) and its offline fallback."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from python2rust import check
+
+needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+
+
+def test_default_table_has_the_expected_crates():
+    deps, _ = check.default_dependencies()
+    assert {"serde", "serde_json", "indexmap", "utoipa"} <= set(deps)
+    assert deps["serde"]["features"] == ["derive"]
+    assert {"uuid", "chrono", "indexmap", "axum_extras"} <= set(deps["utoipa"]["features"])
+
+
+def test_runtime_crate_is_included_only_when_it_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHON2RUST_RT_PATH", str(tmp_path))
+    deps, notes = check.default_dependencies()
+    assert "python2rust-rt" not in deps or check.runtime_crate_path() is not None
+    (tmp_path / "Cargo.toml").write_text('[package]\nname = "python2rust-rt"\nversion = "0.1.0"\n')
+    deps, notes = check.default_dependencies()
+    assert deps["python2rust-rt"] == {"path": str(tmp_path)} and notes == []
+
+
+def test_deps_from_overrides_the_defaults(tmp_path, monkeypatch):
+    monkeypatch.delenv(check.NO_DEFAULT_DEPS_ENV, raising=False)
+    manifest = tmp_path / "Cargo.toml"
+    manifest.write_text('[package]\nname = "x"\nversion = "0.1.0"\n[dependencies]\n')
+    seen = {}
+
+    def fake_once(modules, sub, deps, *a):
+        seen["deps"] = deps
+        return check.CargoRun("ran", returncode=0, available=True)
+
+    monkeypatch.setattr(check, "_cargo_once", fake_once)
+    run = check.run_cargo([], deps_from=str(manifest))
+    assert seen["deps"] == {} and run.deps_source == "custom"
+
+
+@needs_cargo
+def test_unresolvable_default_table_falls_back_to_std_with_a_note(tmp_path, monkeypatch):
+    monkeypatch.delenv(check.NO_DEFAULT_DEPS_ENV, raising=False)
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "empty-cargo-home"))  # no registry cache
+    res = check.run_check(
+        [check.CheckModule("a.rs", "pub fn f() -> i64 { 1 }\n")],
+        offline=True,
+        target_dir=str(tmp_path / "t"),
+    )
+    assert res["status"] == "ok" and res["dependencies"] == "none"
+    assert any("default dependency table could not be resolved" in n for n in res["notes"])
+
+
+@needs_cargo
+def test_utoipa_derive_compiles_with_the_default_table(tmp_path, monkeypatch):
+    monkeypatch.delenv(check.NO_DEFAULT_DEPS_ENV, raising=False)
+    rust = (
+        "use serde::{Deserialize, Serialize};\nuse utoipa::ToSchema;\n\n"
+        "#[derive(Serialize, Deserialize, ToSchema)]\npub struct Item {\n    pub id: uuid::Uuid,\n"
+        "    pub name: String,\n    pub at: chrono::DateTime<chrono::Utc>,\n}\n"
+    )
+    res = check.run_check([check.CheckModule("a.rs", rust)], timeout=600)
+    if res["dependencies"] != "default":
+        pytest.skip(f"default crates could not be resolved here: {res['notes']}")
+    assert res["status"] == "ok", res

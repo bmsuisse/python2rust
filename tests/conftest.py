@@ -16,6 +16,8 @@ import pytest
 
 # Tests run against the bundled stub when python2rust.core is absent; the real core always wins.
 os.environ["PYTHON2RUST_ALLOW_STUB"] = "1"
+# Fast tests: no default crate table (utoipa & co. are only exercised in tests/test_default_deps.py).
+os.environ["PYTHON2RUST_NO_DEFAULT_DEPS"] = "1"
 
 # Every CLI run happens in this scratch directory, so a default --project never pollutes the repo.
 SCRATCH_CWD = tempfile.mkdtemp(prefix="python2rust-tests-")

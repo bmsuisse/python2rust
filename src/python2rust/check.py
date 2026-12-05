@@ -308,6 +308,50 @@ class CargoRun:
     stderr: str = ""
     names: list[str] = field(default_factory=list)
     scratch_dir: str | None = None
+    deps_source: str = "none"  # custom (--deps-from) | default | none (std only)
+    notes: list[str] = field(default_factory=list)
+
+
+NO_DEFAULT_DEPS_ENV = "PYTHON2RUST_NO_DEFAULT_DEPS"
+
+# The crates generated code is expected to use. `--deps-from` replaces this table entirely.
+DEFAULT_DEPS: dict[str, Any] = {
+    "serde": {"version": "1", "features": ["derive"]},
+    "serde_json": "1",
+    "indexmap": {"version": "2", "features": ["serde"]},
+    "chrono": {"version": "0.4", "features": ["serde"]},
+    "uuid": {"version": "1", "features": ["serde", "v4"]},
+    "utoipa": {"version": "5", "features": ["uuid", "chrono", "indexmap", "axum_extras"]},
+}
+
+
+def runtime_crate_path() -> Path | None:
+    """The local `python2rust-rt` crate (env override, bundled in the package, or the repo's rt/)."""
+    here = Path(__file__).resolve().parent
+    candidates = [os.environ.get("PYTHON2RUST_RT_PATH"), here / "rt", here.parent.parent / "rt"]
+    for c in candidates:
+        if c and (Path(c) / "Cargo.toml").is_file():
+            return Path(c)
+    return None
+
+
+def default_dependencies() -> tuple[dict[str, Any], list[str]]:
+    """The default dependency table, plus notes about what could not be included."""
+    deps, notes = dict(DEFAULT_DEPS), []
+    if (rt := runtime_crate_path()) is not None:
+        deps["python2rust-rt"] = {"path": str(rt)}
+    else:
+        notes.append(
+            "python2rust-rt crate not found locally (set PYTHON2RUST_RT_PATH); "
+            "code that uses it shows up as unresolved-import"
+        )
+    return deps, notes
+
+
+def _resolution_failed(run: CargoRun) -> bool:
+    """cargo failed without a single rustc error: dependency resolution, manifest, network."""
+    errors = any(str(m["message"].get("level", "")).startswith("error") for m in run.messages)
+    return run.status == "ran" and bool(run.returncode) and not errors
 
 
 def run_cargo(
@@ -319,9 +363,48 @@ def run_cargo(
     timeout: float = 300,
     target_dir: str | None = None,
     keep: bool = False,
+    default_deps: bool = True,
 ) -> CargoRun:
-    """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo."""
-    deps = read_dependencies(deps_from) if deps_from else {}
+    """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo.
+
+    Dependencies: `--deps-from` if given, else the default table (serde, serde_json, indexmap,
+    chrono, uuid, utoipa with its features, python2rust-rt when found). If the default table cannot
+    be resolved (offline, no cache) the run is retried with std only, and a note says so.
+    """
+    attempts: list[tuple[str, dict[str, Any], list[str]]]
+    if deps_from:
+        attempts = [("custom", read_dependencies(deps_from), [])]
+    elif default_deps and os.environ.get(NO_DEFAULT_DEPS_ENV) != "1":
+        deps, notes = default_dependencies()
+        attempts = [("default", deps, notes), ("none", {}, [])]
+    else:
+        attempts = [("none", {}, [])]
+    run = CargoRun("skipped")
+    previous = ""
+    for source, deps, notes in attempts:
+        run = _cargo_once(modules, sub, deps, offline, timeout, target_dir, keep)
+        run.deps_source, run.notes = source, [*notes, *run.notes]
+        if previous:
+            run.notes.append(previous)
+        if not _resolution_failed(run) or source != "default":
+            break
+        tail = " ".join(run.stderr.strip().splitlines()[-2:])
+        previous = (
+            f"the default dependency table could not be resolved ({tail}); retried with std only, "
+            "so crate imports show up as unresolved-import. Use --deps-from or fix the network"
+        )
+    return run
+
+
+def _cargo_once(
+    modules: list[CheckModule],
+    sub: str,
+    deps: dict[str, Any],
+    offline: bool,
+    timeout: float,
+    target_dir: str | None,
+    keep: bool,
+) -> CargoRun:
     run = CargoRun("skipped")
     cargo = shutil.which("cargo")
     if cargo is None:
@@ -396,6 +479,8 @@ def run_check(
         "errors_by_category": {},
         "diagnostics": [],
         "scratch_dir": None,
+        "dependencies": "none",
+        "notes": [],
     }
     if modules:
         run = run_cargo(
@@ -407,7 +492,12 @@ def run_check(
             "ran", "nothing to compile", tool_version("cargo"), shutil.which("cargo") is not None, 0
         )
     result.update(
-        available=run.available, version=run.version, reason=run.reason, scratch_dir=run.scratch_dir
+        available=run.available,
+        version=run.version,
+        reason=run.reason,
+        scratch_dir=run.scratch_dir,
+        dependencies=run.deps_source,
+        notes=run.notes,
     )
     if run.status != "ran":
         result["status"] = run.status
