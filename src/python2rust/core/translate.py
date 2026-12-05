@@ -9,13 +9,24 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import resources
+from typing import TypedDict
 
 from .config import Config
 from .context import Ctx
-from .diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo, rust_escape
-from .emit import extract_markers, render_module
+from .diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
+from .emit import SourceMapEntry, extract_markers, render_module
 from .module import build_module
 from .types import TypeMapper
+
+
+class DriftEntry(TypedDict):
+    """One drift-ledger row (info diagnostics with a PY2RS041..PY2RS049 drift code)."""
+
+    code: str
+    file: str
+    line: int
+    message: str
+    construct: str | None
 
 
 @dataclass(frozen=True)
@@ -24,8 +35,9 @@ class TranslateResult:
     diagnostics: tuple[Diagnostic, ...]
     todos: tuple[Todo, ...]
     stats: dict[str, int]
-    source_map: list[dict[str, object]] = field(default_factory=list)
+    source_map: list[SourceMapEntry] = field(default_factory=list)
     schemas: tuple[str, ...] = ()  # Rust names deriving ToSchema, for `render_api_docs`
+    drift: tuple[DriftEntry, ...] = ()  # the drift ledger: where Rust may differ from Python
 
 
 def runtime_source() -> str:
@@ -68,11 +80,14 @@ def _syntax_error(exc: Exception, path: str) -> TranslateResult:
     )
 
 
-def _locate(pending_marker: str, lines: list[str], start: int) -> int:
-    """Index of the first line at/after `start` containing the TODO marker (-1 if absent)."""
-    needles = (rust_escape(pending_marker), pending_marker)
-    for i in range(start, len(lines)):
-        if any(n in lines[i] for n in needles):
+def _locate(todo_id: str, lines: list[str]) -> int:
+    """Index of the line holding the TODO's `todo!(` token (its comment for types); -1 if absent."""
+    needle = f"python2rust {todo_id} "
+    for i, line in enumerate(lines):
+        if needle in line:
+            for j in range(i, max(i - 4, -1), -1):  # rustfmt may wrap `todo!(` onto its own line
+                if "todo!(" in lines[j]:
+                    return j
             return i
     return -1
 
@@ -80,22 +95,12 @@ def _locate(pending_marker: str, lines: list[str], start: int) -> int:
 def _finish_todos(col: Collector, text: str) -> tuple[Todo, ...]:
     lines = text.splitlines()
     out: list[Todo] = []
-    seen: dict[str, int] = {}
-    cursor = 0
     for p in col.todos:
-        i = _locate(p.marker, lines, cursor)
-        if i < 0:
-            i = _locate(p.marker, lines, 0)
-        else:
-            cursor = i
-        tid = p.stable_id()
-        seen[tid] = seen.get(tid, 0) + 1
-        if seen[tid] > 1:
-            tid = f"{tid}-{seen[tid]}"
+        i = _locate(p.id, lines)
         context = "\n".join(lines[max(0, i - 5) : i + 6]) if i >= 0 else ""
         out.append(
             Todo(
-                tid,
+                p.id,
                 p.code,
                 col.file,
                 p.line,
@@ -162,12 +167,12 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
     ctx.load_comments()
     build = build_module(tree, ctx, TypeMapper(ctx))
     runtime = runtime_source() if cfg.vendor_runtime else None
-    text = render_module(build.module, path, runtime)
+    text = render_module(build.module, path, runtime, cfg.set_type)
     if cfg.format:
         text, error = format_rust(text)
         if error:
             col.diag("PY2RS031", None, f"rustfmt: {error}")
-    text, source_map = extract_markers(text)
+    text, source_map = extract_markers(text, path)
     todos = _finish_todos(col, text)
     stats = {
         k: build.stats.get(k, 0)
@@ -179,7 +184,19 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
     for d in col.diagnostics:
         if d.severity == "info" and d.code in DRIFT_CODES:
             stats[f"drift.{d.code}"] = stats.get(f"drift.{d.code}", 0) + 1
+    stats["escape_hatch.template"] = ctx.templates  # user-supplied Rust text in the IR
     stats["needs_review"] = sum(1 for d in col.diagnostics if d.code == "PY2RS030")
+    drift = tuple(
+        DriftEntry(code=d.code, file=d.file, line=d.line, message=d.message, construct=d.construct)
+        for d in col.diagnostics
+        if d.severity == "info" and d.code in DRIFT_CODES
+    )
     return TranslateResult(
-        text, tuple(col.diagnostics), todos, stats, source_map, tuple(dict.fromkeys(ctx.schemas))
+        text,
+        tuple(col.diagnostics),
+        todos,
+        stats,
+        source_map,
+        tuple(dict.fromkeys(ctx.schemas)),
+        drift,
     )

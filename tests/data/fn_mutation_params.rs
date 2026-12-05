@@ -10,7 +10,7 @@ pub fn fill(out: &mut Vec<i64>, n: i64) {
     }
 }
 
-pub fn use_() -> Vec<i64> {
+pub fn r#use() -> Vec<i64> {
     let mut xs: Vec<i64> = Vec::new();
     fill(&mut xs, 3);
     fill(&mut xs, 2);

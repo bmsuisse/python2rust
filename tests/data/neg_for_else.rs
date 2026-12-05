@@ -2,6 +2,6 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 pub fn find(xs: Vec<i64>) -> i64 {
-    todo!("python2rust PY2RS003: for/else at neg_for_else.py:2");
-    todo!("python2rust PY2RS004: unresolved name x at neg_for_else.py:7");
+    todo!("python2rust t9a2d7253 PY2RS003: for/else at neg_for_else.py:2");
+    todo!("python2rust t23dfcf6c PY2RS004: unresolved name x at neg_for_else.py:7");
 }

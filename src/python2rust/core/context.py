@@ -85,6 +85,7 @@ class Ctx:
     imports: dict[str, str] = field(default_factory=dict)  # local name -> dotted original
     opaque: set[str] = field(default_factory=set)  # names imported through import_map
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
+    templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
     alias_meta: dict[str, list[ast.expr]] = field(
         default_factory=dict

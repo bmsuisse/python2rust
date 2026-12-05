@@ -60,5 +60,5 @@ pub fn listing(d: IndexMap<String, i64>) -> Vec<String> {
 
 pub fn merge(a: &mut IndexMap<String, i64>, b: IndexMap<String, i64>) {
     a.extend(b.clone());
-    a.shift_remove("x");
+    a.shift_remove("x").expect("KeyError");
 }

@@ -2,6 +2,19 @@
 
 Codes are never ad hoc: `Collector.diag` and `Collector.todo` refuse unregistered codes.
 Codes are frozen at 0.1.0 (append-only afterwards).
+
+TODO marker format (the contract tools such as `find_span` rely on). Every unfinished construct
+is a real Rust `todo!()` whose message is
+
+    python2rust <ID> <CODE>: <construct> at <python file>:<python line>
+
+for example `todo!("python2rust t3f9a1c2e PY2RS024: raise at m.py:12")`. `<ID>` is the stable TODO
+id: `t` + 8 hex digits of sha256(code, construct, normalised snippet, enclosing item), with a
+`-2`, `-3`... suffix for the n-th identical TODO inside the same enclosing item (so ids do not
+depend on file order or line numbers). Statement and expression TODOs sit where the construct was;
+item-level TODOs are a stub `fn py2rs_todo_<id>() { todo!("...") }`; an unmapped type is a
+placeholder type `Py2rsUnmapped_<name> /* <same message> */` (no `todo!` fits in type position).
+`Todo.rust_line` is the line of the `todo!(` token (or of the comment, for types).
 """
 
 from __future__ import annotations
@@ -63,6 +76,7 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS048": "A recursive or generic model needs manual work (Box indirection, schema recursion, type parameters).",
     "PY2RS049": "Drift: a field constraint is documented in the schema but not validated at deserialisation.",
     "PY2RS050": "The input exceeds a resource limit (size, nesting depth or parser memory); the affected part was not translated.",
+    "PY2RS051": "An identifier was renamed (snake_case) or made raw (r#keyword) to be valid Rust.",
 }
 DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)})
 
@@ -97,6 +111,7 @@ class Todo:
 class PendingTodo:
     """A TODO before the final Rust text exists (its Rust line is found after emission)."""
 
+    id: str
     code: str
     line: int
     snippet: str
@@ -105,13 +120,6 @@ class PendingTodo:
     construct: str
     enclosing: str
     review_reason: str | None = None
-
-    def stable_id(self) -> str:
-        """Hash of (construct, normalised snippet, enclosing item): survives re-translation."""
-        text = "\0".join(
-            (self.code, self.construct, " ".join(self.snippet.split()), self.enclosing)
-        )
-        return "t" + hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
 def rust_escape(text: str) -> str:
@@ -139,6 +147,7 @@ class Collector:
     todos: list[PendingTodo] = field(default_factory=list)
     _scope: list[str] = field(default_factory=list)
     _seen_drift: set[tuple[str, str]] = field(default_factory=set)
+    _duplicates: dict[str, int] = field(default_factory=dict)
 
     @contextmanager
     def enclosing(self, name: str) -> Generator[None]:
@@ -198,9 +207,16 @@ class Collector:
         self.diag(
             code, node, f"{DIAGNOSTIC_CODES[code]} ({construct})", construct=construct, hint=hint
         )
-        marker = f"python2rust {code}: {construct} at {self.file}:{line}"
-        snippet = (ast.get_source_segment(self.source, node) or "") if node is not None else ""
+        snippet = ((ast.get_source_segment(self.source, node) or "") if node is not None else "")[
+            :600
+        ]
+        enclosing = ".".join(self._scope)
+        digest = "\0".join((code, construct, " ".join(snippet.split()), enclosing))
+        base = "t" + hashlib.sha256(digest.encode()).hexdigest()[:8]
+        nth = self._duplicates[base] = self._duplicates.get(base, 0) + 1
+        todo_id = base if nth == 1 else f"{base}-{nth}"
+        marker = f"python2rust {todo_id} {code}: {construct} at {self.file}:{line}"
         self.todos.append(
-            PendingTodo(code, line, snippet[:600], marker, kind, construct, ".".join(self._scope))
+            PendingTodo(todo_id, code, line, snippet, marker, kind, construct, enclosing)
         )
         return marker

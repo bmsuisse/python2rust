@@ -32,5 +32,5 @@ pub fn compare_chain(a: i64, b: i64, c: i64) -> bool {
 }
 
 pub fn magnitude(x: f64) -> f64 {
-    x.abs() + (rt::round(x) as f64) + (x as i64 as f64)
+    x.abs() + (rt::round(x) as f64) + (rt::float_to_int(x) as f64)
 }

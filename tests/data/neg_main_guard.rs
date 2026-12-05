@@ -5,6 +5,10 @@ pub fn main() -> i64 {
     1
 }
 
-// todo!("python2rust PY2RS003: if __name__ == '__main__' at neg_main_guard.py:5")
+fn py2rs_todo_t74d128cc() {
+    todo!("python2rust t74d128cc PY2RS003: if __name__ == '__main__' at neg_main_guard.py:5")
+}
 
-// todo!("python2rust PY2RS003: module-level Expr at neg_main_guard.py:8")
+fn py2rs_todo_td7bb6d4b() {
+    todo!("python2rust td7bb6d4b PY2RS003: module-level Expr at neg_main_guard.py:8")
+}

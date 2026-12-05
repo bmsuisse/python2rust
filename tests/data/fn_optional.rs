@@ -4,7 +4,7 @@
 pub fn name_or(name: Option<String>, default: String) -> String {
     name.clone()
         .filter(|v| !v.is_empty())
-        .unwrap_or(default.clone())
+        .unwrap_or_else(|| default.clone())
 }
 
 pub fn present(x: Option<i64>) -> bool {

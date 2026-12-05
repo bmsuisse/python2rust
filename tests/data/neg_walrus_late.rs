@@ -3,7 +3,7 @@
 
 pub fn run(xs: Vec<i64>) -> i64 {
     todo!(
-        "python2rust PY2RS021: walrus (:=) in a position that cannot be hoisted at neg_walrus_late.py:4"
+        "python2rust td85507ae PY2RS021: walrus (:=) in a position that cannot be hoisted at neg_walrus_late.py:4"
     );
     0
 }

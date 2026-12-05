@@ -9,7 +9,7 @@ from . import ir, ownership
 from .analysis import Analysis
 from .context import Ctx, FuncSig, ParamSig
 from .lowerer import Unsupported, Var, local_name
-from .names import snake
+from .names import fn_name
 from .rtypes import MAP, SET, STR, UNIT, RType, T
 from .stmts import StmtLowerer
 from .types import TypeMapper
@@ -62,7 +62,17 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
             )
         )
         if isinstance(default, MUTABLE_DEFAULTS):
-            ctx.col.diag("PY2RS033", p, f"mutable default for {p.arg}", construct=p.arg)
+            if p.arg in ana.method_mut or p.arg in ana.attr_mut:  # Python shares it across calls
+                raise Unsupported(
+                    "PY2RS033", f"mutable default {p.arg} is shared across calls and mutated", p
+                )
+            ctx.col.diag(
+                "PY2RS033",
+                p,
+                f"mutable default for {p.arg} is never mutated",
+                severity="info",
+                construct=p.arg,
+            )
     for var, kind in ((a.vararg, "vararg"), (a.kwarg, "kwarg")):
         if var is None:
             continue
@@ -84,7 +94,16 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
             construct=node.name,
         )
     ret = mapper.map(node.returns, f"{node.name}_result") if node.returns is not None else UNIT
-    return FuncSig(node.name, snake(node.name), params, ret)
+    rust_name = fn_name(node.name)
+    if rust_name != node.name:
+        ctx.col.diag(
+            "PY2RS051",
+            node,
+            f"function {node.name} is named {rust_name} in Rust",
+            severity="info",
+            construct=node.name,
+        )
+    return FuncSig(node.name, rust_name, params, ret)
 
 
 def _returns_value(node: Func) -> bool:

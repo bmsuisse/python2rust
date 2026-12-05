@@ -94,6 +94,7 @@ class CallLowerer(ExprLowerer):
         if node.keywords:
             raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
         args = [self.expr(a) for a in node.args]
+        self.ctx.templates += 1
         return ir.Template(template=entry["rust"], args=args, ty=self.ctx.library_type(entry))
 
     def _call_local(self, node: ast.Call, sig: FuncSig) -> ir.RExpr:
@@ -325,7 +326,11 @@ class CallLowerer(ExprLowerer):
             raise Unsupported("PY2RS019", f"sum() over {ty.rust()}", node)
         if ty == INT:
             self.drift("PY2RS041", node, "sum() over ints")
-        if ty == INT and self.ctx.cfg.int_overflow == "checked":
+        if ty == FLOAT:
+            self.drift("PY2RS042", node, "sum(floats) uses compensated summation like CPython")
+            start = self.coerce(args[1], FLOAT) if len(args) > 1 else ir.lit("float", 0.0, FLOAT)
+            return ir.rt("sum_f64", it, start, ty=FLOAT)
+        if self.ctx.cfg.int_overflow == "checked":
             total: ir.RExpr = ir.rt("sum", it, ty=INT)
         else:
             total = ir.method(it, "sum", ty=ty, turbofish=ty)
@@ -366,7 +371,10 @@ class CallLowerer(ExprLowerer):
             self.drift("PY2RS045", node, "int(str) panics instead of raising ValueError")
             parsed = ir.method(ir.method(x, "trim"), "parse", ty=UNKNOWN, turbofish=INT)
             return expect(parsed, EXPECT_INT, INT)
-        if ty in (FLOAT, BOOL):
+        if ty == FLOAT:
+            self.drift("PY2RS045", node, "int(float) of NaN/inf/huge values panics")
+            return ir.rt("float_to_int", x, ty=INT)
+        if ty == BOOL:
             return ir.Cast(operand=x, ty=INT)
         if ty == INT:
             return x
@@ -697,7 +705,8 @@ class CallLowerer(ExprLowerer):
         self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
         (x,) = self._argc(node, args, 1)
-        return ir.method(s, "shift_remove", self.ref_of(x), ty=UNIT)
+        remove = "shift_remove" if self.ctx.cfg.set_type == "indexset" else "remove"
+        return ir.method(s, remove, self.ref_of(x), ty=UNIT)
 
     def m_set_update(
         self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag

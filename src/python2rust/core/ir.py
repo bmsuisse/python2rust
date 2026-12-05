@@ -235,12 +235,6 @@ class TodoX(Expr):
     marker: str
 
 
-RExpr = (
-    Lit | Var | Path | Attr | Index | Call | Method | Macro | Un | Bin | Cast | Ref | Deref
-    | Closure | IfX | BlockX | TupleX | ArrayX | StructLit | RangeX | CloneX | Template | TodoX
-)  # fmt: skip
-
-
 # -- statements -------------------------------------------------------------------------
 @dataclass
 class Let(Node):
@@ -325,30 +319,32 @@ class CommentS(Node):
     text: str
 
 
-RStmt = (
-    Let
-    | Assign
-    | ExprS
-    | Return
-    | Break
-    | Continue
-    | IfS
-    | WhileS
-    | LoopS
-    | ForS
-    | MatchS
-    | TodoS
-    | CommentS
-)
-
-
 # -- items ------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Ident:
+    """A path/identifier value inside an attribute (`Query`, `Binary`, `Object`)."""
+
+    name: str
+
+
+AttrValue = str | int | float | bool | RType | Ident  # str is a quoted string literal
+Arg = tuple[str, AttrValue | None]  # (key, value) or (flag, None)
+
+
+@dataclass
+class Attribute:
+    """`#[name(key = value, flag, ...)]`: structured, rendered only by the emitter."""
+
+    name: str
+    args: list[Arg] = field(default_factory=list)
+
+
 @dataclass
 class FieldDef(Node):
     name: str
     ty: RType
     doc: list[str] = field(default_factory=list)
-    attrs: list[str] = field(default_factory=list)
+    attrs: list[Attribute] = field(default_factory=list)
 
 
 @dataclass
@@ -357,7 +353,7 @@ class Struct(Node):
     fields: list[FieldDef]
     derives: list[str]
     doc: list[str] = field(default_factory=list)
-    attrs: list[str] = field(default_factory=list)
+    attrs: list[Attribute] = field(default_factory=list)
     vis: str = "pub "
     tuple_inner: RType | None = None  # NewType: `struct X(pub T);`
 
@@ -366,7 +362,7 @@ class Struct(Node):
 class Variant(Node):
     name: str
     doc: list[str] = field(default_factory=list)
-    attrs: list[str] = field(default_factory=list)
+    attrs: list[Attribute] = field(default_factory=list)
     payload: RType | None = None
     discriminant: str | None = None
 
@@ -377,7 +373,7 @@ class EnumDef(Node):
     variants: list[Variant]
     derives: list[str]
     doc: list[str] = field(default_factory=list)
-    attrs: list[str] = field(default_factory=list)
+    attrs: list[Attribute] = field(default_factory=list)
     vis: str = "pub "
 
 
@@ -428,6 +424,7 @@ class Function(Node):
     vis: str = "pub "
     is_async: bool = False
     operation: Operation | None = None
+    decorators: list[Decorator] = field(default_factory=list)
 
 
 @dataclass
@@ -447,6 +444,76 @@ class TypeAlias(Node):
     vis: str = "pub "
 
 
+# -- 0.2 nodes: part of the IR now, lowered later ---------------------------------------
+# ADR: exceptions. One crate-level error type, `PyError { kind: ExcKind, message, source }`, where
+# `ExcKind` is GENERATED from the exception classes of the translated code: one variant per class
+# (builtin ValueError/KeyError/... plus user subclasses) and `fn parent(self) -> Option<ExcKind>` /
+# `fn is_a(self, ancestor: ExcKind) -> bool` generated from the class graph. Functions that can
+# raise return `Result<T, PyError>`; `raise X(m)` is `return Err(PyError::new(ExcKind::X, m))`,
+# calls to fallible functions use `?`, and `except A, B as e:` is a guard on `e.kind.is_a(A)`, so
+# catching a base class catches subclasses exactly like Python. No per-module error enums. Raise
+# sets are inferred by a pass over the IR (callee fixpoint), never by lowering. Until then the
+# nodes below render as explicit `todo!()` with the stable codes PY2RS011/012/013/014/024/025/027.
+
+
+@dataclass(kw_only=True)
+class AwaitX(Expr):
+    operand: RExpr
+
+
+@dataclass(kw_only=True)
+class YieldX(Expr):
+    """`yield` / generator expression body (0.2: eager Vec or a stream, by use)."""
+
+    operand: RExpr | None = None
+
+
+@dataclass
+class Handler(Node):
+    kinds: list[str]  # exception class names; empty = bare `except`
+    name: str | None
+    body: list[RStmt]
+
+
+@dataclass
+class TryS(Node):
+    body: list[RStmt]
+    handlers: list[Handler]
+    orelse: list[RStmt] = field(default_factory=list)
+    finalbody: list[RStmt] = field(default_factory=list)
+
+
+@dataclass
+class RaiseS(Node):
+    kind: str | None  # None = bare `raise` (re-raise)
+    args: list[RExpr] = field(default_factory=list)
+    cause: RExpr | None = None
+
+
+@dataclass
+class WithS(Node):
+    items: list[tuple[RExpr, Pat | None]]
+    body: list[RStmt]
+    is_async: bool = False
+
+
+@dataclass
+class Decorator:
+    name: str
+    args: list[RExpr] = field(default_factory=list)
+
+
+@dataclass
+class ClassDef(Node):
+    """A plain class: fields, methods and bases (0.2: struct + impl, traits for protocols)."""
+
+    name: str
+    bases: list[str] = field(default_factory=list)
+    fields: list[FieldDef] = field(default_factory=list)
+    methods: list[Function] = field(default_factory=list)
+    decorators: list[Decorator] = field(default_factory=list)
+
+
 @dataclass
 class TodoItem(Node):
     """A TODO in item position (Rust has no todo!() there): rendered as a line comment."""
@@ -459,7 +526,7 @@ class CommentItem(Node):
     lines: list[str]
 
 
-Item = Struct | EnumDef | Function | Const | TypeAlias | TodoItem | CommentItem
+Item = Struct | EnumDef | Function | Const | TypeAlias | TodoItem | CommentItem | ClassDef
 
 
 @dataclass
@@ -468,6 +535,33 @@ class Module:
     uses: list[str] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
     vendored_runtime: bool = False
+
+
+# -- unions over every node (defined last: they name the 0.2 nodes too) --------------
+RExpr = (
+    Lit | Var | Path | Attr | Index | Call | Method | Macro | Un | Bin | Cast | Ref | Deref
+    | Closure | IfX | BlockX | TupleX | ArrayX | StructLit | RangeX | CloneX | Template | TodoX
+    | AwaitX | YieldX
+)  # fmt: skip
+
+RStmt = (
+    Let
+    | Assign
+    | ExprS
+    | Return
+    | Break
+    | Continue
+    | IfS
+    | WhileS
+    | LoopS
+    | ForS
+    | MatchS
+    | TodoS
+    | CommentS
+    | TryS
+    | RaiseS
+    | WithS
+)
 
 
 # -- small builders ---------------------------------------------------------------------

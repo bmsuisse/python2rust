@@ -93,5 +93,5 @@ pub fn biggest(xs: Vec<i64>) -> i64 {
 }
 
 pub fn totals(xs: Vec<f64>) -> f64 {
-    xs.iter().cloned().sum::<f64>() + 0.5
+    rt::sum_f64(xs.iter().cloned(), 0.5)
 }

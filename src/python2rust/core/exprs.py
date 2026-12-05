@@ -100,6 +100,7 @@ class ExprLowerer(Lowerer):
         name = dotted(node)
         entry = self.ctx.library_entry(name)
         if entry and not self.lookup(name.split(".")[0]):
+            self.ctx.templates += 1
             return ir.Template(template=entry["rust"], ty=self.ctx.library_type(entry))
         base = self.expr(node.value)
         model = self.ctx.model_by_rust(peel(base.ty).name)
@@ -233,28 +234,39 @@ class ExprLowerer(Lowerer):
         vals = [self.expr(v) for v in node.values]
         if all(peel(v.ty) == BOOL for v in vals):
             return self.cond(node)
-        if isinstance(node.op, ast.Or) and len(vals) == 2:
-            return self._or_value(node, vals[0], vals[1])
-        raise Unsupported("PY2RS036", "and/or on non-bool operands", node)
+        out = vals[0]
+        for v in vals[1:]:  # `a or b or c` is `(a or b) or c`: each step yields an operand
+            out = self._logic(node, out, v, isinstance(node.op, ast.Or))
+        return out
 
-    def _or_value(self, node: ast.BoolOp, a: ir.RExpr, b: ir.RExpr) -> ir.RExpr:
+    def _logic(self, node: ast.BoolOp, a: ir.RExpr, b: ir.RExpr, is_or: bool) -> ir.RExpr:
+        """`a or b` / `a and b` return one of the operands (never a bool), `b` only when needed."""
         ta, tb = peel(a.ty), peel(b.ty)
-        if ta.name == "Option":
+        if is_or and ta.name == "Option":
             inner = arg(ta)
             probe = ir.Var(name="v", ty=T("&", inner))
             keep = ir.Closure(params=[ir.PVar("v")], body=self.truthy(probe, node))
-            owned = (
-                ir.CloneX(operand=a, ty=ta) if ir.is_place(a) else a
-            )  # filter() consumes the Option
+            owned = ir.CloneX(operand=a, ty=ta) if ir.is_place(a) else a  # filter() consumes
             filtered = ir.method(owned, "filter", keep, ty=ta)
             if tb.name == "Option":
-                return ir.method(filtered, "or", b, ty=unify(ta, tb))
-            return ir.method(filtered, "unwrap_or", self.coerce(b, inner), ty=inner)
-        if ta == STR and tb == STR and ir.is_place(a):
-            return ir.IfX(
-                cond=not_(ir.method(a, "is_empty", ty=BOOL)), then=ir.dup(a), other=b, ty=STR
-            )
-        raise Unsupported("PY2RS036", "`or` on these operand types", node)
+                return ir.method(
+                    filtered, "or_else", ir.Closure(params=[], body=b), ty=unify(ta, tb)
+                )
+            lazy = ir.Closure(params=[], body=self.coerce(b, inner))
+            return ir.method(filtered, "unwrap_or_else", lazy, ty=inner)
+        ty = unify(ta, tb)
+        if not ty.known:
+            raise Unsupported("PY2RS036", "and/or on operands of unknown or mixed type", node)
+        a, b = self.coerce(a, ty), self.coerce(b, ty)
+        if ir.is_place(a):
+            test = self.truthy(ir.dup(a), node)
+            then, other = (a, b) if is_or else (b, ir.dup(a))
+            return ir.IfX(cond=test, then=then, other=other, ty=ty)
+        name = f"tmp_{node.lineno}_{node.col_offset}"  # evaluate a non-trivial left operand once
+        held = ir.Var(name=name, ty=ty)
+        then, other = (held, b) if is_or else (b, ir.dup(held))
+        out = ir.IfX(cond=self.truthy(ir.dup(held), node), then=then, other=other, ty=ty)
+        return ir.BlockX(stmts=[ir.Let(ir.PVar(name), ty, a)], tail=out, ty=ty)
 
     def expr_Compare(self, node: ast.Compare) -> ir.RExpr:
         operands = [node.left, *node.comparators]

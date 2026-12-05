@@ -255,7 +255,7 @@ pub fn minmax(xs: Vec<i64>) -> Vec<i64> {
 }
 
 pub fn sums(xs: Vec<f64>) -> f64 {
-    xs.iter().cloned().sum::<f64>() + xs.iter().cloned().map(|x| x * x).sum::<f64>()
+    rt::sum_f64(xs.iter().cloned(), 0.0) + rt::sum_f64(xs.iter().cloned().map(|x| x * x), 0.0)
 }
 
 pub fn collatz(mut n: i64) -> i64 {
@@ -339,7 +339,7 @@ pub fn walrus_len(xs: Vec<i64>) -> i64 {
 pub fn name_or(name: Option<String>, default: String) -> String {
     name.clone()
         .filter(|v| !v.is_empty())
-        .unwrap_or(default.clone())
+        .unwrap_or_else(|| default.clone())
 }
 
 pub fn pick(a: Option<i64>, b: Option<i64>) -> Option<i64> {
@@ -396,8 +396,8 @@ pub fn int_from(s: String, x: f64) -> Vec<i64> {
         s.trim()
             .parse::<i64>()
             .expect("ValueError: invalid literal for int()"),
-        x as i64,
-        rt::abs(x as i64),
+        rt::float_to_int(x),
+        rt::abs(rt::float_to_int(x)),
     ]
 }
 
@@ -435,4 +435,73 @@ pub fn loop_else_free(xs: Vec<i64>) -> i64 {
         }
     }
     found
+}
+
+pub fn true_div(a: i64, b: i64) -> (f64, i64) {
+    ((a as f64) / (b as f64), rt::floordiv(a, b))
+}
+
+pub fn operands(
+    a: String,
+    b: String,
+    xs: Vec<i64>,
+    ys: Vec<i64>,
+    n: i64,
+    m: i64,
+) -> (String, String, Vec<i64>, Vec<i64>, i64, i64) {
+    (
+        if !a.is_empty() { a.clone() } else { b.clone() },
+        if !a.is_empty() { b.clone() } else { a.clone() },
+        if !xs.is_empty() {
+            xs.clone()
+        } else {
+            ys.clone()
+        },
+        if !xs.is_empty() {
+            ys.clone()
+        } else {
+            xs.clone()
+        },
+        if n != 0 { n } else { m },
+        if n != 0 { m } else { n },
+    )
+}
+
+pub fn or_chain(a: i64, b: i64, c: i64) -> i64 {
+    {
+        let tmp_288_11: i64 = if a != 0 { a } else { b };
+        if tmp_288_11 != 0 { tmp_288_11 } else { c }
+    }
+}
+
+pub fn helper_len(k: String) -> i64 {
+    k.chars().count() as i64
+}
+
+pub fn eager_default(d: IndexMap<String, i64>, k: String) -> i64 {
+    d.get(&k).cloned().unwrap_or(helper_len(k.clone()))
+}
+
+pub fn truncations(x: f64) -> (i64, i64, i64, i64, i64) {
+    (
+        rt::float_to_int(x),
+        rt::round(x),
+        rt::float_to_int((x as f64).floor()),
+        rt::float_to_int((x as f64).ceil()),
+        rt::float_to_int((x as f64).trunc()),
+    )
+}
+
+pub fn float_sum(xs: Vec<f64>) -> f64 {
+    rt::sum_f64(xs.iter().cloned(), 0.0)
+}
+
+pub fn int_big(x: f64) -> i64 {
+    rt::float_to_int(x)
+}
+
+pub fn del_key(d: IndexMap<String, i64>, k: String) -> IndexMap<String, i64> {
+    let mut e: IndexMap<String, i64> = d.clone();
+    e.shift_remove(&k).expect("KeyError");
+    e
 }

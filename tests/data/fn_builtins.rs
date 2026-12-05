@@ -12,7 +12,7 @@ pub fn conv(s: String, n: i64, x: f64) -> f64 {
             .parse::<i64>()
             .expect("ValueError: invalid literal for int()") as f64)
         + (n as f64)
-        + (x as i64 as f64)
+        + (rt::float_to_int(x) as f64)
 }
 
 pub fn lists(s: String) -> i64 {

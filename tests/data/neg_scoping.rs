@@ -6,11 +6,11 @@ use python2rust_rt as rt;
 pub const TOTAL: i64 = 0;
 
 pub fn bump() {
-    todo!("python2rust PY2RS028: global at neg_scoping.py:5");
+    todo!("python2rust te6999e9f PY2RS028: global at neg_scoping.py:5");
     TOTAL = rt::add(TOTAL, 1);
 }
 
 pub fn outer(n: i64) -> i64 {
-    todo!("python2rust PY2RS026: nested function at neg_scoping.py:10");
-    todo!("python2rust PY2RS019: call to unknown function inner() at neg_scoping.py:13");
+    todo!("python2rust t61c1eb5c PY2RS026: nested function at neg_scoping.py:10");
+    todo!("python2rust t04026023 PY2RS019: call to unknown function inner() at neg_scoping.py:13");
 }

@@ -14,7 +14,7 @@ from .context import Ctx, EnumInfo, FieldInfo, ModelInfo
 from .exprs import ExprLowerer
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
-from .names import camel, snake
+from .names import camel, snake, wire_name
 from .rtypes import MAP, SET, RType, option
 from .schema import ANNOTATED_TYPES, field_items
 from .types import ENUM_DERIVES, TypeMapper, dotted
@@ -122,7 +122,7 @@ def lower_newtype(ctx: Ctx, mapper: TypeMapper, node: ast.Assign) -> list[ir.Ite
         [],
         derives,
         [],
-        ["#[serde(transparent)]"],
+        [ir.Attribute("serde", [("transparent", None)])],
         "pub ",
         inner,
         span=ir.span_of(node, ctx.col.file),
@@ -173,7 +173,7 @@ def _enum(ctx: Ctx, node: ast.ClassDef) -> list[ir.Item]:
                 severity="info",
             )
         else:
-            attrs = [f'#[serde(rename = "{_esc(value)}")]'] if value != vname else []
+            attrs = [ir.Attribute("serde", [("rename", value)])] if value != vname else []
             variants.append(ir.Variant(vname, attrs=attrs))
     doc = docstring(node.body)[0]
     _register(ctx, info.rust)
@@ -272,11 +272,11 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
     info.ir_fields = list(fields)
     if kind == "model":
         ctx.col.drift("PY2RS043", node, "strict deserialisation of models")
-    attrs = ["#[serde(deny_unknown_fields)]"] if flags.forbid else []
+    attrs = [ir.Attribute("serde", [("deny_unknown_fields", None)])] if flags.forbid else []
     derives = ["Debug", "Clone", "Serialize", "Deserialize"]
     if ctx.cfg.schema_enabled and node.name in ctx.cfg.query_models:
         derives.append("IntoParams")
-        attrs.append("#[into_params(parameter_in = Query)]")
+        attrs.append(ir.Attribute("into_params", [("parameter_in", ir.Ident("Query"))]))
     else:
         derives = ctx.derives(*derives)
         _register(ctx, info.rust)
@@ -370,7 +370,7 @@ def _field(
         default = stmt.value
     factory = kw.get("default_factory")
     optional_by_absence = head == "NotRequired" or (kind == "typeddict" and not flags.total)
-    attrs: list[str] = []
+    attrs: list[ir.Arg] = []
     extra: list[ir.Item] = []
     default_expr: ir.RExpr | None = None
     is_none = isinstance(default, ast.Constant) and default.value is None
@@ -383,20 +383,20 @@ def _field(
                 severity="info",
             )
         ty = option(ty)
-        attrs += ["default", 'skip_serializing_if = "Option::is_none"']
+        attrs += [("default", None), ("skip_serializing_if", "Option::is_none")]
         default_expr = ir.Lit(kind="none", ty=ty)
     elif default is not None or factory is not None:
         serde_default, default_expr, extra = _default(ctx, mapper, struct, py, default, factory, ty)
         attrs.append(serde_default)
     docs: list[str] = []
-    schema_attr: list[str] = []
+    schema_attr: list[ir.Attribute] = []
     if isinstance(kw.get("description"), ast.Constant):
         docs.append(str(_const(kw["description"])))
     constraints = [f"{k}={ast.unparse(kw[k])}" for k in CONSTRAINTS if k in kw] + notes
     if ctx.cfg.schema_enabled:
         items, _ = field_items(ty, kw, default)
         if items:
-            schema_attr.append(f"#[{attr}({', '.join(items)})]")
+            schema_attr.append(ir.Attribute(attr, items))
         if constraints:
             ctx.col.diag(
                 "PY2RS049",
@@ -409,16 +409,16 @@ def _field(
         docs.append("constraints (not enforced): " + ", ".join(constraints))
         ctx.col.diag("PY2RS017", stmt, f"{struct}.{py}: {', '.join(constraints)}", construct=py)
     if _const(kw.get("exclude")):
-        attrs.append("skip_serializing")
+        attrs.append(("skip_serializing", None))
     rust = snake(py)
     alias = kw.get("alias")
     wire = alias.value if isinstance(alias, ast.Constant) and isinstance(alias.value, str) else py
-    if wire != rust:
-        attrs.insert(0, f'rename = "{_esc(wire)}"')
+    if wire != wire_name(rust):
+        attrs.insert(0, ("rename", wire))
         if wire != py and flags.populate_by_name:
-            attrs.insert(1, f'alias = "{_esc(py)}"')
+            attrs.insert(1, ("alias", py))
     info.fields[py] = FieldInfo(py, rust, ty, default_expr)
-    serde = [f"#[serde({', '.join(attrs)})]"] if attrs else []
+    serde = [ir.Attribute("serde", attrs)] if attrs else []
     return ir.FieldDef(
         rust, ty, docs, serde + schema_attr, span=ir.span_of(stmt, ctx.col.file)
     ), extra
@@ -443,8 +443,8 @@ def _default(
     default: ast.expr | None,
     factory: ast.expr | None,
     ty: RType,
-) -> tuple[str, ir.RExpr, list[ir.Item]]:
-    """(serde attribute, Rust default expression, helper items) for a field default."""
+) -> tuple[ir.Arg, ir.RExpr, list[ir.Item]]:
+    """(serde attribute arg, Rust default expression, helper items) for a field default."""
     std = ir.Call(func=ir.Path(path="Default::default"), ty=ty)
     if (
         factory is not None
@@ -452,9 +452,9 @@ def _default(
         and factory.id in FACTORIES
         and ty.name in DEFAULT_TYPES
     ):
-        return "default", std, []
+        return ("default", None), std, []
     if _emptyish(default, ty):
-        return "default", std, []
+        return ("default", None), std, []
     source: ast.expr | None = default
     if factory is not None:
         source = (
@@ -464,7 +464,7 @@ def _default(
         )
         ast.copy_location(source, factory)
         ast.fix_missing_locations(source)
-    fn = f"default_{snake(struct)}_{snake(py)}"
+    fn = f"default_{wire_name(snake(struct))}_{wire_name(snake(py))}"
     lw = ExprLowerer(ctx, mapper)
     try:
         assert source is not None
@@ -482,4 +482,4 @@ def _default(
         fn, [], ty, [ir.Return(value, True)], vis="", span=ir.span_of(source, ctx.col.file)
     )
     ownership.apply(helper)
-    return f'default = "{fn}"', ir.Call(func=ir.Path(path=fn), ty=ty), [helper]
+    return ("default", fn), ir.Call(func=ir.Path(path=fn), ty=ty), [helper]

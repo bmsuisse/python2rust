@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-// todo!("python2rust PY2RS032: Call expression at schema_recursive.py:5")
+fn py2rs_todo_t11cc39ac() {
+    todo!("python2rust t11cc39ac PY2RS032: Call expression at schema_recursive.py:5")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Node {
@@ -13,12 +15,21 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
-// todo!("python2rust PY2RS048: recursive or generic model Node at schema_recursive.py:8")
+fn py2rs_todo_t41f6080e() {
+    todo!(
+        "python2rust t41f6080e PY2RS048: recursive or generic model Node at schema_recursive.py:8"
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Page {
-    pub items:
-        Vec<Py2rsUnmapped_T /* python2rust PY2RS005: type T at schema_recursive.py:14 */>,
+    pub items: Vec<
+        Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
+    >,
 }
 
-// todo!("python2rust PY2RS048: recursive or generic model Page at schema_recursive.py:13")
+fn py2rs_todo_t5bee23b9() {
+    todo!(
+        "python2rust t5bee23b9 PY2RS048: recursive or generic model Page at schema_recursive.py:13"
+    )
+}
