@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub type Name = String;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<RowWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__RowWire>")]
 pub struct Row {
     #[serde(deserialize_with = "check_row_name")]
     pub name: String,
@@ -20,7 +20,7 @@ pub struct Row {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RowWire {
+struct __RowWire {
     #[serde(deserialize_with = "check_row_name")]
     pub name: String,
     #[serde(default, deserialize_with = "check_row_title")]
@@ -29,9 +29,9 @@ struct RowWire {
     pub code: String,
 }
 
-impl From<rt::pydantic::Object<RowWire>> for Row {
-    fn from(w: rt::pydantic::Object<RowWire>) -> Self {
-        let RowWire { name, title, code } = w.0;
+impl From<rt::pydantic::Object<__RowWire>> for Row {
+    fn from(w: rt::pydantic::Object<__RowWire>) -> Self {
+        let __RowWire { name, title, code } = w.0;
         Row { name, title, code }
     }
 }
@@ -59,8 +59,8 @@ pub fn check_row_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, 
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<ReqWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__ReqWire>")]
 pub struct Req {
     #[serde(deserialize_with = "check_req_content")]
     pub content: String,
@@ -84,7 +84,7 @@ pub struct Req {
 }
 
 #[derive(Deserialize)]
-struct ReqWire {
+struct __ReqWire {
     #[serde(deserialize_with = "check_req_content")]
     pub content: String,
     #[serde(
@@ -106,9 +106,9 @@ struct ReqWire {
     pub label: String,
 }
 
-impl From<rt::pydantic::Object<ReqWire>> for Req {
-    fn from(w: rt::pydantic::Object<ReqWire>) -> Self {
-        let ReqWire {
+impl From<rt::pydantic::Object<__ReqWire>> for Req {
+    fn from(w: rt::pydantic::Object<__ReqWire>) -> Self {
+        let __ReqWire {
             content,
             timeout,
             ratio,
@@ -204,8 +204,8 @@ pub fn check_req_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String,
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<ShownWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__ShownWire>")]
 pub struct Shown {
     #[serde(
         rename(deserialize = "Shown"),
@@ -223,7 +223,7 @@ pub struct Shown {
 }
 
 #[derive(Deserialize)]
-struct ShownWire {
+struct __ShownWire {
     #[serde(
         rename(deserialize = "Shown"),
         alias = "shown",
@@ -239,9 +239,9 @@ struct ShownWire {
     pub camel_out: i64,
 }
 
-impl From<rt::pydantic::Object<ShownWire>> for Shown {
-    fn from(w: rt::pydantic::Object<ShownWire>) -> Self {
-        let ShownWire { shown, camel_out } = w.0;
+impl From<rt::pydantic::Object<__ShownWire>> for Shown {
+    fn from(w: rt::pydantic::Object<__ShownWire>) -> Self {
+        let __ShownWire { shown, camel_out } = w.0;
         Shown { shown, camel_out }
     }
 }

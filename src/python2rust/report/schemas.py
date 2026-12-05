@@ -122,6 +122,11 @@ _DEFS: dict[str, Any] = {
                 ),
             },
             "required_features": {"type": "array", "items": {"type": "string"}},
+            "not_clean": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Rust items the core counts not clean: a TODO, drift or unenforced behaviour, also transitively.",
+            },
             "tests": {
                 "type": "array",
                 "description": "Python tests found and translated (or dropped, with the reason).",
@@ -173,6 +178,10 @@ _DEFS: dict[str, Any] = {
             "error_count": _INT,
             "warning_count": _INT,
             "drift_count": {**_INT, "description": "Entries in the drift ledger (PY2RS041..049)."},
+            "not_clean_count": {
+                **_INT,
+                "description": "Items the core counts not clean (see file_result.not_clean).",
+            },
             "drift_by_code": {"type": "object", "additionalProperties": _INT},
         }
     ),

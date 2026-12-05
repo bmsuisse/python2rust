@@ -10,6 +10,7 @@ from ..ir import nodes as ir
 from ..ir.rtypes import MAP, SET, STR, UNIT, RType, T
 from ..ir.types import TypeMapper
 from ..passes import ownership
+from ..passes.aliasing import find_hazards
 from ..passes.analysis import Analysis
 from .context import Ctx, FuncSig, ParamSig
 from .lowerer import Unsupported, Var, local_name
@@ -200,7 +201,11 @@ def _body(
     lw.container_mut = ana.method_mut | ana.attr_mut
     lw.reassigned = ana.reassigned
     lw.late_bound = ana.late_bound
+    lw.loop_inplace = ana.loop_inplace
+    lw.alias_hazards = find_hazards(node)
     lw.fallible = sig.fallible
+    if sig.propagates:  # a caller catches these: they are Results here even outside a try
+        lw.catch_stack.append(set(sig.propagates))
     for p in sig.params:
         lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)
     stmts = lw.block(body, tail=True, after=body[0].lineno - 1 if body else node.lineno)

@@ -62,6 +62,8 @@ class FuncSig:
     params: list[ParamSig]
     ret: RType
     fallible: bool = False  # an exception can escape: the Rust function returns Result
+    raises: frozenset[str] = frozenset()  # exception classes that can escape (callers use it)
+    propagates: frozenset[str] = frozenset()  # built-in errors reported as Result (lowering)
     is_async: bool = False
 
 
@@ -101,6 +103,7 @@ class ConstInfo:
     rust: str  # the path expression, e.g. `LIMIT` or `&*TABLE`
     ty: RType
     borrowed: bool = False  # const/static item: already `&T`, converted when moved
+    accessor: str | None = None  # a module value read through `accessor()` (import that name)
 
 
 @dataclass
@@ -131,7 +134,12 @@ class Ctx:
     )  # root module -> unmapped imports
     features: set[str] = field(default_factory=set)  # python2rust-rt features the output needs
     loggers: set[str] = field(default_factory=set)  # module-level names bound to a logger
-    module_stubs: list[str] = field(default_factory=list)  # ids of TODO stubs of module values
+    volatile: set[str] = field(default_factory=set)  # module names assigned more than once
+    async_entry: bool = False  # the module script calls asyncio.run
+    value_steps: dict[str, tuple[str, object, int]] = field(default_factory=dict)  # name -> step
+    status: dict[str, bool] = field(default_factory=dict)  # module item -> own clean
+    status_mod: dict[str, bool] = field(default_factory=dict)  # ... ignoring the i64 model limit
+    model_names: set[str] = field(default_factory=set)
     mutated_globals: set[str] = field(default_factory=set)  # module names that functions mutate
     templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
@@ -189,6 +197,11 @@ class Ctx:
             return True
         full = f"{module}.{name}" if name else module
         return any(k == full or k.startswith(full + ".") for k in self.cfg.library_map)
+
+    def set_status(self, name: str, start: tuple[int, int, int], extra: bool = True) -> None:
+        """Record whether the module item `name` (lowered since `start`) is clean on its own."""
+        self.status[name] = extra and self.col.clean_since(start)
+        self.status_mod[name] = extra and self.col.clean_since(start, modulo_int_range=True)
 
     def library_entry(self, dotted_name: str) -> dict[str, str] | None:
         lib = self.cfg.library_map

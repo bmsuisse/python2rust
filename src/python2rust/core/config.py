@@ -190,6 +190,8 @@ class Config:
         default_factory=dict
     )  # exception class -> Rust ExcKind path
     omit_none: bool = False  # skip None fields when serialising (Pydantic itself writes null)
+    assume_module_init: bool = False  # import-time code is run by py2rs_main(): items stay clean
+    builtin_errors: str = "reachable"  # reachable | always: which built-in errors are Results
     i64_models: bool = False  # accept that model ints are limited to i64 (otherwise: not clean)
     # external model base classes: dotted name -> its model_config keys (e.g. {"extra": "forbid"})
     model_bases: dict[str, dict] = field(default_factory=dict)
@@ -214,10 +216,17 @@ def _library_entry(value: object) -> dict[str, str]:
 
 
 def load_config(path: str | None) -> Config:
-    """Load a TOML config; `None` gives the defaults. Maps extend the built-in ones."""
+    """Load a TOML config; `None` gives the defaults. Maps extend the built-in ones.
+
+    The file is shared with the CLI. The core reads the top-level keys listed in `Config` (profile,
+    schema, import_map, library_map, type_map, exception_map, model_bases, review_patterns, ...)
+    and the same keys inside an optional `[core]` table. Every other table (`[agent]`, `[judge]`,
+    the equivalence profile, `[patch_gate]`, ...) belongs to the CLI and is ignored here.
+    """
     if path is None:
         return Config()
     data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    data = {**data, **data.get("core", {})}  # keys of an explicit [core] table win
     library = dict(DEFAULT_LIBRARY_MAP)
     library.update({k: _library_entry(v) for k, v in data.get("library_map", {}).items()})
     patterns = tuple(data.get("review_patterns", DEFAULT_REVIEW_PATTERNS))
@@ -237,6 +246,8 @@ def load_config(path: str | None) -> Config:
         tests=bool(data.get("tests", True)),
         exception_map={str(k): str(v) for k, v in data.get("exception_map", {}).items()},
         omit_none=bool(data.get("omit_none", False)),
+        assume_module_init=bool(data.get("assume_module_init", False)),
+        builtin_errors=str(data.get("builtin_errors", "reachable")),
         i64_models=bool(data.get("i64_models", False)),
         model_bases={str(k): dict(v) for k, v in data.get("model_bases", {}).items()},
         set_type=str(data.get("set_type", "indexset")),

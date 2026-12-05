@@ -313,10 +313,10 @@ class HarnessPlan:
     fns: list[PlanFn] = field(default_factory=list)
     models: list[PlanModel] = field(default_factory=list)
     modules: list[str] = field(default_factory=list)
-    # `<module>::py2rs_module_init` of every module that has one: the translation of the module's
-    # top-level statements, which Python runs once when the module is imported. The harness runs
-    # them at startup, in module order. `py2rs_main_block` (`if __name__ == "__main__":`) is never
-    # called: importing a module does not run it.
+    # `<module>::py2rs_module_init` of every module that has one: the import-time statements and
+    # module values, which Python runs once when the module is imported (idempotent, behind a Once).
+    # The harness runs them at startup, in module order. `py2rs_main` (the same plus the
+    # `if __name__ == "__main__":` body) is never called: importing a module does not run that body.
     init_calls: list[str] = field(default_factory=list)
 
     def uses_indexmap(self) -> bool:

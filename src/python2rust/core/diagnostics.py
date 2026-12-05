@@ -83,9 +83,11 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS055": "A project import could not be resolved (missing module, unknown name or star import).",
     "PY2RS056": "Drift: Pydantic accepts integers beyond i64 and the Rust model rejects them; add ge/le bounds or set i64_models.",
     "PY2RS057": "Drift: an int stored where a float is annotated stays an int in Python (prints 3, serialises 3) but is a float in Rust (3.0).",
+    "PY2RS058": "Drift: statements and values computed at import time run in py2rs_module_init() (once), not when the module is loaded.",
 }
 DRIFT_CODES = frozenset(
-    {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053", "PY2RS056", "PY2RS057"}
+    {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)}
+    | {"PY2RS053", "PY2RS056", "PY2RS057", "PY2RS058"}
 )
 # Behaviour that is dropped or not enforced: an item with one of these is never counted as clean.
 UNENFORCED = frozenset({"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056", "PY2RS057"})
@@ -158,7 +160,8 @@ class Collector:
     _scope: list[str] = field(default_factory=list)
     _seen_drift: set[tuple[str, str]] = field(default_factory=set)
     _duplicates: dict[str, int] = field(default_factory=dict)
-    unenforced: int = 0  # diagnostics from UNENFORCED so far
+    unenforced: int = 0  # diagnostics from UNENFORCED so far (not counting PY2RS056)
+    int_range: int = 0  # PY2RS056: the model reads Python's unbounded ints into i64
 
     @contextmanager
     def enclosing(self, name: str) -> Generator[None]:
@@ -169,12 +172,14 @@ class Collector:
         finally:
             self._scope.pop()
 
-    def mark(self) -> tuple[int, int]:
-        return len(self.todos), self.unenforced
+    def mark(self) -> tuple[int, int, int]:
+        return len(self.todos), self.unenforced, self.int_range
 
-    def clean_since(self, mark: tuple[int, int]) -> bool:
-        """No TODO and nothing dropped or unenforced since `mark`: only then is an item clean."""
-        return self.mark() == mark
+    def clean_since(self, mark: tuple[int, int, int], modulo_int_range: bool = False) -> bool:
+        """No TODO and nothing dropped or unenforced since `mark`: only then is an item clean.
+        `modulo_int_range` ignores PY2RS056 (the i64 limit of model ints)."""
+        now = self.mark()
+        return now[:2] == mark[:2] and (modulo_int_range or now[2] == mark[2])
 
     def diag(
         self,
@@ -190,7 +195,10 @@ class Collector:
             raise KeyError(f"unregistered diagnostic code {code}")
         line = getattr(node, "lineno", None) or getattr(node, "line", 0)  # an ast node or a Span
         col = getattr(node, "col_offset", None) or getattr(node, "col", 0)
-        self.unenforced += code in UNENFORCED
+        if code == "PY2RS056":
+            self.int_range += 1
+        else:
+            self.unenforced += code in UNENFORCED
         self.diagnostics.append(
             Diagnostic(
                 code,

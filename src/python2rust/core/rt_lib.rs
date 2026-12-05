@@ -1026,6 +1026,51 @@ pub fn split_whitespace(s: &str) -> Vec<String> {
     s.split(is_space).filter(|p| !p.is_empty()).map(String::from).collect()
 }
 
+// -- module init: import-time code runs once, in source order ----------------------------------
+thread_local! {
+    static IN_MODULE_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` (the module's import-time statements) exactly once, however often and from however
+/// many threads this is called.
+pub fn module_init(once: &'static std::sync::Once, f: impl FnOnce()) {
+    once.call_once(|| {
+        IN_MODULE_INIT.with(|c| c.set(true));
+        f();
+        IN_MODULE_INIT.with(|c| c.set(false));
+    });
+}
+
+/// `module_init` for `python module.py` (`if __name__ == "__main__"` blocks run): panics when the
+/// import-time code already ran without them, instead of silently skipping the main block.
+pub fn module_main(once: &'static std::sync::Once, f: impl FnOnce()) {
+    let mut ran = false;
+    module_init(once, || {
+        ran = true;
+        f();
+    });
+    assert!(ran, "py2rs_main() called after py2rs_module_init(): the main block did not run");
+}
+
+/// Read a module value; if the module init has not run yet it runs now (so a crate that only
+/// calls one function still sees the values). During the init, reading a value that is not
+/// assigned yet is Python's NameError.
+pub fn module_value<T>(cell: &'static std::sync::OnceLock<T>, name: &str, init: fn()) -> &'static T {
+    if let Some(v) = cell.get() {
+        return v;
+    }
+    if IN_MODULE_INIT.with(|c| c.get()) {
+        panic!("NameError: name '{name}' is not defined");
+    }
+    init();
+    cell.get().unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
+}
+
+/// Assign a module value (once: the init runs once).
+pub fn module_set<T>(cell: &std::sync::OnceLock<T>, value: T) {
+    let _ = cell.set(value);
+}
+
 /// `s.title()`: a cased character after an uncased one is upper-cased, the rest lower-cased.
 pub fn title(s: &str) -> String {
     let mut out = String::new();
@@ -1713,6 +1758,27 @@ mod tests {
         assert_eq!(format!("{:08.2}|{:+.1}", Fixed(-3.5), Fixed(2.0)), "-0003.50|+2.0");
         assert_eq!(strip("\u{1c}x\u{1f}"), "x");
         assert_eq!(split_whitespace("a\u{1c}b  c"), vec!["a", "b", "c"]);
+    }
+
+    static INIT_TEST: std::sync::Once = std::sync::Once::new();
+    static CELL_TEST: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    static LOG_TEST: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+    fn init_test() {
+        module_init(&INIT_TEST, || {
+            LOG_TEST.lock().unwrap().push("run");
+            module_set(&CELL_TEST, 7);
+        });
+    }
+
+    #[test]
+    fn module_init_runs_once_and_values_trigger_it() {
+        assert_eq!(*module_value(&CELL_TEST, "CELL", init_test), 7);
+        init_test();
+        init_test();
+        assert_eq!(LOG_TEST.lock().unwrap().len(), 1);
+        assert_eq!(*module_value(&CELL_TEST, "CELL", init_test), 7);
+        assert!(std::panic::catch_unwind(|| module_main(&INIT_TEST, || {})).is_err());
     }
 
     #[test]

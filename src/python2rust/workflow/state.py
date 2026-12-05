@@ -226,7 +226,13 @@ def next_unit(project: str) -> tuple[dict[str, Any], int]:
 
 
 def done_unit(
-    project: str, unit_id: str, *, reviewed: bool = False, run_python: bool = False, **cargo: Any
+    project: str,
+    unit_id: str,
+    *,
+    reviewed: bool = False,
+    run_python: bool = False,
+    accept_not_clean: bool = False,
+    **cargo: Any,
 ) -> tuple[dict[str, Any], int]:
     """Judge and maybe record a unit. Python is executed only when `run_python` is true, which only
     the CLI's `--run-python` sets, and only if the user's answers also allow it."""
@@ -237,7 +243,9 @@ def done_unit(
         known = ", ".join(plan["order"][:8]) + (" ..." if len(plan["order"]) > 8 else "")
         raise UsageError(f"unknown unit {unit_id!r}; units in the plan: {known or 'none'}")
     a = state["answers"]
-    r = finish.verify_unit(root, plan, unit, a, run_python=run_python, **cargo)
+    r = finish.verify_unit(
+        root, plan, unit, a, run_python=run_python, accept_not_clean=accept_not_clean, **cargo
+    )
     ok = not r["missing"]
     tier = achieved_tier(r["rungs"]) if ok else None
     if ok:

@@ -4,22 +4,22 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<FrozenWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__FrozenWire>")]
 pub struct Frozen {
     #[serde(default = "default_frozen_name")]
     pub name: String,
 }
 
 #[derive(Deserialize)]
-struct FrozenWire {
+struct __FrozenWire {
     #[serde(default = "default_frozen_name")]
     pub name: String,
 }
 
-impl From<rt::pydantic::Object<FrozenWire>> for Frozen {
-    fn from(w: rt::pydantic::Object<FrozenWire>) -> Self {
-        let FrozenWire { name } = w.0;
+impl From<rt::pydantic::Object<__FrozenWire>> for Frozen {
+    fn from(w: rt::pydantic::Object<__FrozenWire>) -> Self {
+        let __FrozenWire { name } = w.0;
         Frozen { name }
     }
 }
@@ -28,7 +28,7 @@ pub fn default_frozen_name() -> String {
     "a".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     pub x: i64,
 }

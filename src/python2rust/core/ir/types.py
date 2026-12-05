@@ -267,7 +267,7 @@ class TypeMapper:
             self.ctx.unions[enum_name] = [
                 (v.name, t) for v, t in zip(variants, types, strict=False)
             ]
-            derives = self.ctx.derives("Debug", "Clone", "Serialize", "Deserialize")
+            derives = self.ctx.derives("Debug", "Clone", "PartialEq", "Serialize", "Deserialize")
             self.generated.append(
                 ir.EnumDef(
                     enum_name,

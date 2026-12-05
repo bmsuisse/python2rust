@@ -5,28 +5,28 @@ use indexmap::{IndexMap, IndexSet};
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<AddressWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__AddressWire>")]
 pub struct Address {
     pub street: String,
     pub zip_code: String,
 }
 
 #[derive(Deserialize)]
-struct AddressWire {
+struct __AddressWire {
     pub street: String,
     pub zip_code: String,
 }
 
-impl From<rt::pydantic::Object<AddressWire>> for Address {
-    fn from(w: rt::pydantic::Object<AddressWire>) -> Self {
-        let AddressWire { street, zip_code } = w.0;
+impl From<rt::pydantic::Object<__AddressWire>> for Address {
+    fn from(w: rt::pydantic::Object<__AddressWire>) -> Self {
+        let __AddressWire { street, zip_code } = w.0;
         Address { street, zip_code }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<PersonWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__PersonWire>")]
 pub struct Person {
     pub name: String,
     pub home: Address,
@@ -41,7 +41,7 @@ pub struct Person {
 }
 
 #[derive(Deserialize)]
-struct PersonWire {
+struct __PersonWire {
     pub name: String,
     pub home: Address,
     #[serde(default)]
@@ -54,9 +54,9 @@ struct PersonWire {
     pub seen: IndexSet<i64>,
 }
 
-impl From<rt::pydantic::Object<PersonWire>> for Person {
-    fn from(w: rt::pydantic::Object<PersonWire>) -> Self {
-        let PersonWire {
+impl From<rt::pydantic::Object<__PersonWire>> for Person {
+    fn from(w: rt::pydantic::Object<__PersonWire>) -> Self {
+        let __PersonWire {
             name,
             home,
             others,

@@ -150,6 +150,32 @@ def _function_notes(fl: dict[str, Any], rung: str) -> list[str]:
     return out[:5]
 
 
+def texts_of(sources: list[Any]) -> dict[str, str]:
+    return {s.display: s.text or "" for s in sources}
+
+
+def unhealed_not_clean(entry: dict[str, Any], python: str) -> list[str]:
+    """The items the core counts not clean, minus those an accepted patch has since replaced.
+
+    The core cannot see patches: after a stored fix replaces a TODO, its item is still listed.
+    An item is healed when a patched TODO sits in it (found through the source map) or a
+    function-body patch was applied to the Python function of that name.
+    """
+    from python2rust.agent.patches import py_function_ids
+    from python2rust.verify.check import map_line
+
+    healed: set[str] = set()
+    smap = sorted(entry.get("source_map") or [], key=lambda e: e["rust_line"])
+    for t in entry["todos"]:
+        if t.get("state") == "patched" and smap and (hit := map_line(smap, t["rust_line"])):
+            healed.add(str(hit.get("item") or ""))
+    names = py_function_ids(python)
+    for p in entry.get("patches", ()):
+        if p["status"] == "applied" and p["todo_id"] in names:
+            healed.add(names[p["todo_id"]]["name"].split(".")[-1])
+    return [i for i in entry.get("not_clean", ()) if i not in healed]
+
+
 def verify_unit(
     root: Path,
     plan: dict[str, Any],
@@ -157,6 +183,7 @@ def verify_unit(
     a: dict[str, Any],
     *,
     run_python: bool = False,
+    accept_not_clean: bool = False,
     **cargo: Any,
 ) -> dict[str, Any]:
     level, required, not_verified = rungs_for(a, run_python=run_python, unit_id=unit["id"])
@@ -217,6 +244,22 @@ def verify_unit(
     for mod in modules:
         if mod.name in own:
             missing += todo_findings(mod)
+    for e in entries:
+        if e["file"] not in own:
+            continue
+        for item in unhealed_not_clean(e, texts_of(sources).get(e["file"], "")):
+            finding = {
+                "rung": "not-clean",
+                "file": e["file"],
+                "id": None,
+                "line": None,
+                "reason": f"{item} is not clean: the translator reports a TODO, drift or behaviour it "
+                "does not enforce there (see `translate --json`: not_clean, drift, todos)",
+            }
+            if accept_not_clean:
+                caveats.append(f"{finding['file']}: {item} accepted although it is not clean")
+            else:
+                missing.append(finding)
     judged_files = {f["file"] for f in result["files"]}
     texts = {s.display: s.text or "" for s in sources}
     for f in sorted(own - judged_files - {m["file"] for m in missing}):

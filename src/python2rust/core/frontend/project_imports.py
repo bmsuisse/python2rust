@@ -90,7 +90,7 @@ def bring_in(ctx: Ctx, sym: Symbol, local: str) -> None:
         ctx.enums[local] = obj
     elif sym.kind == "const":
         ctx.consts[local] = obj
-        _use(ctx, sym.module, const_name(sym.name))
+        _use(ctx, sym.module, obj.accessor or const_name(sym.name))
     elif sym.kind == "exception":
         ctx.exceptions[local] = obj
         _use(ctx, sym.module, const_name(sym.name))

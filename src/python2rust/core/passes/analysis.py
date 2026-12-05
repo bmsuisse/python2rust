@@ -35,6 +35,7 @@ class Analysis:
     hoist: set[str] = field(default_factory=set)  # first bound in a nested block, used outside
     leaky_for: set[str] = field(default_factory=set)  # for-loop target read after the loop
     late_bound: set[str] = field(default_factory=set)  # loop targets and reassigned names
+    loop_inplace: set[str] = field(default_factory=set)  # loop targets changed in place
     hoist_default: set[str] = field(
         default_factory=set
     )  # hoisted out of a try: needs an initial value
@@ -57,6 +58,7 @@ class _Walker:
         self._next = 0
         self.try_ids: set[int] = set()
         self.prebound: set[str] = set()  # for targets that were bound before their loop
+        self.loop_roots: list[tuple[set[str], str | None]] = []  # (loop targets, list iterated)
 
     def sub(self, path: Path) -> Path:
         self._next += 1
@@ -121,6 +123,12 @@ class _Walker:
                     self.out.reassigned.add(name)
                     self.prebound.add(name)
                 self.target(s.target, inner)
+                src = (
+                    s.iter.func.value
+                    if isinstance(s.iter, ast.Call) and isinstance(s.iter.func, ast.Attribute)
+                    else s.iter
+                )
+                self.loop_roots.append((bound, _root(src)))
                 self.for_targets |= {n.id for n in ast.walk(s.target) if isinstance(n, ast.Name)}
                 self.block(s.body, inner)
                 self.block(s.orelse, self.sub(path))
@@ -186,6 +194,14 @@ def analyze(fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -> Ana
         (out.leaky_for if leaks else out.hoist).add(name)
         if name not in w.for_targets and any(p in w.try_ids for p in first):
             out.hoist_default.add(name)  # rustc cannot see that a break skips the assignment
+    changed = True
+    while changed:  # `for a in xs: a.n = 1` changes the elements of xs
+        changed = False
+        for targets, root in w.loop_roots:
+            if root and root not in out.method_mut and targets & (out.method_mut | out.attr_mut):
+                out.method_mut.add(root)
+                changed = True
     out.mutated = out.reassigned | out.method_mut | out.attr_mut
     out.late_bound = out.reassigned | w.for_targets
+    out.loop_inplace = w.for_targets & (out.method_mut | out.attr_mut)
     return out

@@ -6,22 +6,22 @@ use serde::{Deserialize, Serialize};
 
 // python2rust PY2RS010: import pathlib.Path is not mapped
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<EventWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__EventWire>")]
 pub struct Event {
     pub r#where: Py2rsUnmapped_Path, /* python2rust t863e62c4 PY2RS005: type Path at neg_unknown_types.py:7 */
     pub name: String,
 }
 
 #[derive(Deserialize)]
-struct EventWire {
+struct __EventWire {
     pub r#where: Py2rsUnmapped_Path, /* python2rust t863e62c4 PY2RS005: type Path at neg_unknown_types.py:7 */
     pub name: String,
 }
 
-impl From<rt::pydantic::Object<EventWire>> for Event {
-    fn from(w: rt::pydantic::Object<EventWire>) -> Self {
-        let EventWire { r#where, name } = w.0;
+impl From<rt::pydantic::Object<__EventWire>> for Event {
+    fn from(w: rt::pydantic::Object<__EventWire>) -> Self {
+        let __EventWire { r#where, name } = w.0;
         Event { r#where, name }
     }
 }

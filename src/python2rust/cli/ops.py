@@ -127,6 +127,7 @@ def _new_entry(src: Source) -> dict[str, Any]:
         required_crates={},
         required_features=[],
         tests=[],
+        not_clean=[],
         error=None,
     )
     entry["source_map"] = None
@@ -198,6 +199,9 @@ def _fill_entry(
     entry["required_crates"] = dict(getattr(result, "required_crates", {}) or {})
     entry["required_features"] = list(getattr(result, "required_features", ()) or ())
     entry["tests"] = [dict(t) for t in getattr(result, "tests", ()) or ()]
+    entry["not_clean"] = list(
+        getattr(result, "not_clean", ()) or ()
+    )  # items the core counts not clean
     open_todos = sum(t["state"] == "open" for t in todos)
     entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats, "todo_count": open_todos}
     has_error = any(d["severity"] == "error" for d in diags)
@@ -407,6 +411,7 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "warning_count": sev["warning"],
         # where the Rust may differ from the Python even when it compiles (PY2RS041..PY2RS049)
         "drift_count": sum(drift.values()),
+        "not_clean_count": sum(len(e.get("not_clean", ())) for e in entries),
         "drift_by_code": dict(sorted(drift.items())),
     }
 

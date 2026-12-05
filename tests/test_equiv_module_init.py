@@ -1,5 +1,6 @@
 """Module-level code: Python runs it once at import, so the Rust harness runs `py2rs_module_init`
-(never `py2rs_main_block`, which is the `if __name__ == "__main__":` body) before any call."""
+(idempotent, import-time statements and values only) before any call, and never `py2rs_main`, which
+also runs the `if __name__ == "__main__":` body that an import does not run."""
 
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ def test_the_harness_calls_every_module_init_and_never_the_main_block():
     assert src.index("m000::py2rs_module_init") < src.index(
         "app::util::py2rs_module_init"
     )  # module order
-    assert "py2rs_main_block" not in src
+    assert "py2rs_main()" not in src and "py2rs_main_block" not in src
     assert "catch_unwind" in src.split("fn module_init")[1].split("fn dispatch")[0]
     assert "use python2rust_check::{app, m000};" in src
 

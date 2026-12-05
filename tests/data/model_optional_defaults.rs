@@ -4,8 +4,8 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<ProfileWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__ProfileWire>")]
 pub struct Profile {
     pub name: String,
     #[serde(default)]
@@ -31,7 +31,7 @@ pub struct Profile {
 }
 
 #[derive(Deserialize)]
-struct ProfileWire {
+struct __ProfileWire {
     pub name: String,
     #[serde(default)]
     pub nickname: Option<String>,
@@ -55,9 +55,9 @@ struct ProfileWire {
     pub greeting: String,
 }
 
-impl From<rt::pydantic::Object<ProfileWire>> for Profile {
-    fn from(w: rt::pydantic::Object<ProfileWire>) -> Self {
-        let ProfileWire {
+impl From<rt::pydantic::Object<__ProfileWire>> for Profile {
+    fn from(w: rt::pydantic::Object<__ProfileWire>) -> Self {
+        let __ProfileWire {
             name,
             nickname,
             age,

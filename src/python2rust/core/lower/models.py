@@ -314,7 +314,7 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
     info.binary = any("Vec<u8>" in f.ty.rust() for f in fields)
     info.aliased = info.aliased or any(p.aliased for p in parents)
     attrs = [ir.Attribute("serde", [("deny_unknown_fields", None)])] if flags.forbid else []
-    derives = ["Debug", "Clone", "Serialize", "Deserialize"]
+    derives = ["Debug", "Clone", "PartialEq", "Serialize", "Deserialize"]  # == compares fields
     if ctx.cfg.schema_enabled and node.name in ctx.cfg.query_models:
         derives.append("IntoParams")
         attrs.append(ir.Attribute("into_params", [("parameter_in", ir.Ident("Query"))]))
@@ -349,13 +349,16 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
     # Pydantic only accepts a JSON object, and the last of duplicate keys wins. serde's derive
     # accepts arrays and rejects duplicates, so the public struct reads through `Object<Wire>`.
     ctx.features.add("pydantic")
-    wire_name = f"{info.rust}Wire"
+    taken = {m.rust for m in ctx.models.values()} | set(ctx.enums) | set(ctx.exceptions)
+    wname = f"__{info.rust}Wire"  # module-private; a user class cannot be called that
+    while wname in taken:
+        wname += "_"
     wire_fields = [
         ir.FieldDef(f.name, f.ty, [], [a for a in f.attrs if a.name == "serde"]) for f in fields
     ]
-    wire_struct = ir.Struct(wire_name, wire_fields, ["Deserialize"], [], attrs, "")
-    struct.attrs = [ir.Attribute("serde", [("from", f"rt::pydantic::Object<{wire_name}>")])]
-    impl = ir.WireImpl(info.rust, wire_name, [f.name for f in fields])
+    wire_struct = ir.Struct(wname, wire_fields, ["Deserialize"], [], attrs, "")
+    struct.attrs = [ir.Attribute("serde", [("from", f"rt::pydantic::Object<{wname}>")])]
+    impl = ir.WireImpl(info.rust, wname, [f.name for f in fields])
     return [struct, wire_struct, impl, *mapper.flush(), *extra]
 
 

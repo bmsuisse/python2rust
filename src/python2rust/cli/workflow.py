@@ -64,6 +64,12 @@ def register(add: Add, cargo_opts: Callable[[argparse.ArgumentParser], None]) ->
         help="a human reviewed the queued items (never set it yourself)",
     )
     p.add_argument(
+        "--accept-not-clean",
+        action="store_true",
+        help="a human accepts items the translator counts not clean (a TODO, drift or behaviour it "
+        "does not enforce); recorded as a caveat (never set it yourself)",
+    )
+    p.add_argument(
         "--run-python",
         action="store_true",
         help="allow EXECUTING the user's Python (sandboxed child process) for the equivalence rung; "
@@ -143,7 +149,12 @@ def cmd_done(args: argparse.Namespace) -> Outcome:
         "target_dir": args.target_dir,
     }
     doc, code = workflow.done_unit(
-        args.project, args.unit, reviewed=args.reviewed, run_python=args.run_python, **cargo
+        args.project,
+        args.unit,
+        reviewed=args.reviewed,
+        run_python=args.run_python,
+        accept_not_clean=args.accept_not_clean,
+        **cargo,
     )
     if doc["recorded"]:
         text = f"done: {args.unit} (tier {doc['tier']}, asked for {doc['requested_tier']})\n"

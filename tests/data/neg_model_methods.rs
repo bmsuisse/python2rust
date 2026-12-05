@@ -4,22 +4,22 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<BoxWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__BoxWire>")]
 pub struct Box {
     #[serde(default = "default_box_size", deserialize_with = "check_box_size")]
     pub size: i64,
 }
 
 #[derive(Deserialize)]
-struct BoxWire {
+struct __BoxWire {
     #[serde(default = "default_box_size", deserialize_with = "check_box_size")]
     pub size: i64,
 }
 
-impl From<rt::pydantic::Object<BoxWire>> for Box {
-    fn from(w: rt::pydantic::Object<BoxWire>) -> Self {
-        let BoxWire { size } = w.0;
+impl From<rt::pydantic::Object<__BoxWire>> for Box {
+    fn from(w: rt::pydantic::Object<__BoxWire>) -> Self {
+        let __BoxWire { size } = w.0;
         Box { size }
     }
 }

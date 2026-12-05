@@ -5,7 +5,7 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-#[derive(Debug, Clone, Serialize, Deserialize, IntoParams)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
     #[serde(default, deserialize_with = "check_list_query_search")]
@@ -44,20 +44,20 @@ pub fn check_list_query_top<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i6
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(from = "rt::pydantic::Object<ListBodyWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<__ListBodyWire>")]
 pub struct ListBody {
     pub items: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct ListBodyWire {
+struct __ListBodyWire {
     pub items: Vec<String>,
 }
 
-impl From<rt::pydantic::Object<ListBodyWire>> for ListBody {
-    fn from(w: rt::pydantic::Object<ListBodyWire>) -> Self {
-        let ListBodyWire { items } = w.0;
+impl From<rt::pydantic::Object<__ListBodyWire>> for ListBody {
+    fn from(w: rt::pydantic::Object<__ListBodyWire>) -> Self {
+        let __ListBodyWire { items } = w.0;
         ListBody { items }
     }
 }
