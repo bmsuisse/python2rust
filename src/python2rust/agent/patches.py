@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from python2rust import __version__
+from python2rust.agent import rustlex
 from python2rust.errors import UsageError
 from python2rust.verify.check import map_line
 
@@ -64,6 +65,8 @@ GATE_RULES: dict[str, str] = {
     "#![": "inner attributes (#![...]) change crate-wide behaviour; only the tool's own header is allowed",
     "cfg": "cfg!(...) and #[cfg(...)] make a patch behave differently under test or in another "
     "configuration: the code that is tested must be the code that ships",
+    "unlexable": "the Rust cannot be tokenised with certainty (unterminated or malformed literal or "
+    "comment, reserved prefix, stray character), so no scan of it can be trusted",
     "structure": "a patch must be exactly one function body or expression: unbalanced braces or brackets, "
     "or items (fn, struct, impl, mod, trait, enum, a late `use`) outside the body, are not part of a fix",
     "constant-body": "the replacement ignores every parameter the Python uses and is only a constant "
@@ -71,10 +74,6 @@ GATE_RULES: dict[str, str] = {
 }
 
 _RAW_BUILD = re.compile(r"\bbuild\.rs\b|\bcargo:(?:rustc|rerun|warning|include)")
-# a raw identifier (`r#unwrap`) is one token and means the plain name
-_TOKEN = re.compile(
-    r"r#[A-Za-z_]\w*|[A-Za-z_]\w*|\d[\w.]*|::|\.\.=?|=>|->|==|!=|<=|>=|&&|\|\||[^\sA-Za-z0-9_]"
-)
 
 # The subset that must hold even for whole modules written by a model (not only for fixes): code
 # that is merely compiled must not read the host's files or run host code. It is a deny-list on
@@ -100,6 +99,7 @@ HOST_ACCESS = (
     "#[link",
     "#[proc_macro",
     "#![",
+    "unlexable",
 )
 
 
@@ -133,13 +133,17 @@ _ATTR_NAMES = {
 }
 
 
-def tokenize(code: str) -> list[tuple[str, int]]:
-    """(token, line) of comment/string-free Rust; `r#name` becomes `name`."""
-    clean = strip_noise(code)
-    return [
-        (m.group().removeprefix("r#"), clean.count("\n", 0, m.start()) + 1)
-        for m in _TOKEN.finditer(clean)
-    ]
+def tokenize(code: str, *, strict: bool = True) -> list[tuple[str, int]]:
+    """(token, line) of the code in `code`: no comments, strings or char literals, and `r#name`
+    is `name`. Strict: raises `rustlex.LexError` when rustc's tokenisation cannot be established."""
+    toks = rustlex.code_tokens(code, strict=strict)
+    lines = [0] * len(toks)
+    line, pos = 1, 0
+    for k, t in enumerate(toks):
+        line += code.count("\n", pos, t.start)
+        pos = t.start
+        lines[k] = line
+    return [(t.text, lines[k]) for k, t in enumerate(toks)]
 
 
 def _host_hits(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -438,49 +442,10 @@ def sha(text: str) -> str:
 
 
 def strip_noise(code: str) -> str:
-    """Blank out comments, string and char literals (keeping newlines) so tokens only match code."""
-    out: list[str] = []
-    i, n = 0, len(code)
+    """Blank out comments, string and char literals (keeping newlines) so tokens only match code.
 
-    def blank(s: str) -> str:
-        return re.sub(r"[^\n]", " ", s)
-
-    while i < n:
-        two = code[i : i + 2]
-        if two == "//":
-            j = code.find("\n", i)
-            j = n if j < 0 else j
-            out.append(blank(code[i:j]))
-            i = j
-        elif two == "/*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if code[j : j + 2] == "/*":
-                    depth, j = depth + 1, j + 2
-                elif code[j : j + 2] == "*/":
-                    depth, j = depth - 1, j + 2
-                else:
-                    j += 1
-            out.append(blank(code[i:j]))
-            i = j
-        elif (m := re.compile(r'b?r(#*)"').match(code, i)) is not None:
-            end = code.find('"' + m.group(1), m.end())
-            j = n if end < 0 else end + 1 + len(m.group(1))
-            out.append(blank(code[i:j]))
-            i = j
-        elif code[i] == '"':
-            j = i + 1
-            while j < n and code[j] != '"':
-                j += 2 if code[j] == "\\" else 1
-            out.append(blank(code[i : j + 1]))
-            i = j + 1
-        elif (m := re.compile(r"'(?:\\.[^']*|[^\\'])'").match(code, i)) is not None:
-            out.append(blank(m.group()))
-            i = m.end()
-        else:
-            out.append(code[i])
-            i += 1
-    return "".join(out)
+    Lenient (never raises) and the same length as `code`; the gate itself lexes strictly."""
+    return rustlex.blank_noise(code)
 
 
 def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
@@ -494,7 +459,16 @@ def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
         raise UsageError(
             f"patch_gate.allow has unknown tokens {unknown}; known: {sorted(GATE_RULES)}"
         )
-    toks = tokenize(patch)
+    try:
+        toks = tokenize(patch)
+    except rustlex.LexError as exc:  # never allowable: the scans below cannot be trusted
+        return [
+            {
+                "token": "unlexable",
+                "line": exc.line,
+                "message": f"{GATE_RULES['unlexable']}: {exc.message}",
+            }
+        ]
     hits = _scan_tokens(toks) + _host_hits(toks) + _shape_hits(toks)
     hits += [("build.rs", patch.count("\n", 0, m.start()) + 1) for m in _RAW_BUILD.finditer(patch)]
     found = {
@@ -520,7 +494,7 @@ def constant_body_warnings(patch: str, signature: str, python_snippet: str) -> l
     used_in_python = [
         p for p in params if len(re.findall(rf"\b{re.escape(p)}\b", python_snippet)) >= 2
     ]
-    idents = {tok for tok, _ in tokenize(patch)}
+    idents = {tok for tok, _ in tokenize(patch, strict=False)}
     if used_in_python and not any(p in idents for p in used_in_python):
         return [
             {
@@ -593,7 +567,7 @@ def constant_body_violations(
     if "constant-body" in allow:
         return []
     ignores = constant_body_warnings(patch, signature, python_snippet)
-    words = [w for w, _ in tokenize(patch) if w[:1].isalpha() or w[:1] == "_"]
+    words = [w for w, _ in tokenize(patch, strict=False) if w[:1].isalpha() or w[:1] == "_"]
     if ignores and all(w in _CONSTANT_WORDS for w in words):
         return [{**ignores[0], "message": GATE_RULES["constant-body"]}]
     return []
