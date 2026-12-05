@@ -28,7 +28,7 @@ from typing import Any
 
 from python2rust.agent.agents import Backend
 from python2rust.verify.check import CheckModule, crate_module_name
-from python2rust.verify.equiv.compare import Profile, compare_case, drift_fails
+from python2rust.verify.equiv.compare import Profile, compare_case, drift_fails, drift_reason
 from python2rust.verify.equiv.harness import (
     HarnessPlan,
     PlanFn,
@@ -483,7 +483,9 @@ def run_function(plan: FnPlan, doc: list[tuple[str, list[list[Any]]]], ctx: Ctx)
                 args, shrunk = small, True
         out = _result(
             "failed",
-            res.reason or (f"{res.diffs[0]['kind']} differs" if res.diffs else "differs"),
+            drift_reason(res, prof)
+            if res.kind == "drift"
+            else res.reason or (f"{res.diffs[0]['kind']} differs" if res.diffs else "differs"),
             equiv_inputs=compared,
             equiv_counterexample=_counter(args, py, rs, res.diffs, shrunk),
             equiv_drift=drift[:5],

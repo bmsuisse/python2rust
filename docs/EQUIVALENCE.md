@@ -86,7 +86,10 @@ as overflow **drift** (`equiv_drift`, counted in `equiv_drift_findings`), not as
 silently equal. `bigint` in the profile chooses how it counts: `"fail"` (the default) fails a function
 whose outputs differ because of an int outside `i64` and only lists inputs Rust cannot represent at all;
 `"report"` only lists both; `"strict"` fails on both. Boundary values (0, -1, the i32 and i64 limits and
-one past them) are always among the generated inputs. `-0.0` and `0.0` differ, and a Rust error kind
+one past them) are always among the generated inputs. `python2rust init` writes `bigint = "fail"` too (the default is never silently relaxed): the
+core's checked arithmetic (`x + 1`) panics beyond `i64` where Python returns a bigger int, so such a
+function fails until a human sets `[equivalence] bigint = "report"` in `python2rust.toml`. The failure
+text says so; `--no-equiv` is not the remedy. `-0.0` and `0.0` differ, and a Rust error kind
 named `Exception` stands only for a Python exception that is `Exception` itself.
 
 ### Profile (`[equivalence]` in the project TOML, passed with `--config`)

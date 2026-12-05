@@ -341,6 +341,13 @@ def test_a_difference_caused_by_an_int_beyond_i64_fails_by_default(suite):
     assert fns["scale"]["equiv"] == "passed"  # floats are not affected
 
 
+def test_the_bigint_failure_tells_the_agent_how_a_human_changes_the_policy(suite):
+    _, _, fns = suite.run(profile=Profile())
+    reason = fns["add"]["equiv_reason"]
+    assert 'bigint = "report"' in reason and "python2rust.toml" in reason
+    assert "human" in reason and "--no-equiv" in reason  # named, so agents do not reach for it
+
+
 def test_unrepresentable_inputs_are_only_listed_under_fail_and_fail_under_strict(suite):
     _, _, fns = suite.run(profile=Profile(bigint="strict"))
     assert fns["add"]["equiv"] == "failed" and fns["scale"]["equiv"] == "passed"

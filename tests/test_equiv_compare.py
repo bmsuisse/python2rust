@@ -295,3 +295,15 @@ def test_accept_judged_must_be_a_boolean(tmp_path):
     cfg.write_text('[equivalence]\naccept_judged = "yes"\n', encoding="utf-8")
     with pytest.raises(UsageError, match="accept_judged"):
         load_profile(str(cfg))
+
+
+def test_init_does_not_write_a_bigint_report_policy_for_any_answer(tmp_path):
+    from python2rust.workflow.interview import render_toml, resolve
+
+    for answers in ({}, {"equivalence": "strict"}):
+        values, _ = resolve(answers, defaults=True)
+        cfg = tmp_path / "python2rust.toml"
+        cfg.write_text(render_toml(values), encoding="utf-8")
+        assert load_profile(str(cfg)).bigint == "fail"
+        active = [ln for ln in cfg.read_text().splitlines() if not ln.startswith("#")]
+        assert 'bigint = "fail"' in active and 'bigint = "report"' not in active

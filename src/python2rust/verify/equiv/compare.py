@@ -204,6 +204,15 @@ def drift_fails(res: CaseResult, profile: Profile) -> bool:
     return any(d["kind"] != "input-unrepresentable" for d in res.diffs)
 
 
+def drift_reason(res: CaseResult, profile: Profile) -> str:
+    """Why an overflow-drift case failed, with the exact way a human changes the policy."""
+    return (
+        f"{res.reason} (bigint = {profile.bigint!r}). Rust ints are 64-bit and Python ints are not; "
+        'to list such inputs instead of failing, a human sets [equivalence] bigint = "report" in '
+        "python2rust.toml. Do not use --no-equiv for this."
+    )
+
+
 def _d(path: str, kind: str, py: Any, rs: Any, soft: bool = False) -> dict[str, Any]:
     return {"path": path, "kind": kind, "python": _safe(py), "rust": _safe(rs), "soft": soft}
 
