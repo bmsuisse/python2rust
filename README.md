@@ -19,6 +19,29 @@ to an agent as a precise, machine-readable task.
 > is **not in this snapshot**, so `translate` currently reports that no core is installed (exit code 3) instead of
 > producing Rust. Nothing is published to PyPI yet.
 
+## Start here: tell your agent
+
+Point any coding agent (Claude Code, Codex, ...) at this page and give it one line:
+
+````text
+Port <path/to/python/src> to Rust with python2rust (https://github.com/bmsuisse/python2rust). Read its README and
+AGENTS.md, run `uvx python2rust init --questions --json`, ask me those questions in a single message, then follow
+`uvx python2rust status --json` until it says done. Report what needs my review.
+````
+
+The tool carries the process, so the agent does not have to guess it:
+
+1. `init --questions` returns a short interview as JSON: what the **goal** of the port is (retire Python,
+   performance, memory safety, ...), how **strict** output equality must be (byte for byte, functionally the same,
+   or functionally the same with an AI judge for the leftovers), where the tests and captured inputs are, whether
+   your code may be run or sent to a model, and a few style choices. The agent asks you; the answers become
+   `python2rust.toml`.
+2. `plan` analyses the code and proposes an order of units, with difficulty, tests found and review flags.
+3. `next` hands the agent one unit as a self-contained brief; `verify` checks it (compiles, tests, equal output);
+   `done` records it only if the checks passed. `status` always says what to do next.
+
+> Planned for 0.1: the interview, `plan`, `next`, `done` and `status` are being built right now.
+
 ## Why
 
 Porting a large Python codebase to Rust is mostly mechanical work with a few hard parts. The usual tools
