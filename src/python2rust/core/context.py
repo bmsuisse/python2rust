@@ -16,7 +16,7 @@ from .rtypes import BOOL, FLOAT, INT, STR, UNKNOWN, RType
 CONSUMED_MODULES = frozenset(
     {
         "__future__", "typing", "typing_extensions", "dataclasses", "enum", "pydantic",
-        "collections.abc", "abc", "types", "annotated_types", "pytest", "unittest", "doctest",
+        "collections.abc", "abc", "types", "annotated_types", "pytest", "unittest", "doctest", "contextlib",
     }
 )  # fmt: skip
 
@@ -38,6 +38,7 @@ class FuncSig:
     rust: str
     params: list[ParamSig]
     ret: RType
+    fallible: bool = False  # an exception can escape: the Rust function returns Result
 
 
 @dataclass
@@ -86,6 +87,7 @@ class Ctx:
     opaque: set[str] = field(default_factory=set)  # names imported through import_map
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
     tests: list = field(default_factory=list)  # tests.TestEntry rows
+    exceptions: dict[str, str | None] = field(default_factory=dict)  # exception class -> parent
     templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
     alias_meta: dict[str, list[ast.expr]] = field(
@@ -121,6 +123,15 @@ class Ctx:
 
     def model_by_rust(self, rust: str) -> ModelInfo | None:
         return next((m for m in self.models.values() if m.rust == rust), None)
+
+    def import_consumed(self, module: str, name: str = "") -> bool:
+        """Does the type system, a mapped type or the library map consume this import?"""
+        if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
+            return True
+        if (name or module.split(".")[-1]) in self.cfg.type_map:
+            return True
+        full = f"{module}.{name}" if name else module
+        return any(k == full or k.startswith(full + ".") for k in self.cfg.library_map)
 
     def library_entry(self, dotted_name: str) -> dict[str, str] | None:
         lib = self.cfg.library_map

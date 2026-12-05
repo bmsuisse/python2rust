@@ -5,4 +5,5 @@ pub fn hexed(n: i64) -> String {
     todo!(
         "python2rust t6b4ee79e PY2RS022: hex/octal/binary of an int that may be negative (Rust prints two's complement) at neg_format_hex.py:2"
     );
+    unreachable!("hexed: the body ended without a return");
 }

@@ -112,14 +112,12 @@ def test_collector_todo_paths() -> None:
 
 
 def test_todo_ids_are_stable_and_unique() -> None:
-    src = "def f(a: int) -> int:\n    raise ValueError('x')\n\n\ndef g(a: int) -> int:\n    raise ValueError('x')\n"
+    src = "def f(a: int) -> int:\n    import foo\n\n\ndef g(a: int) -> int:\n    import foo\n"
     first = translate_source(src, "m.py")
     shifted = translate_source("# a comment\n\n" + src, "m.py")  # line numbers move, ids do not
     assert [t.id for t in first.todos] == [t.id for t in shifted.todos]
     assert len({t.id for t in first.todos}) == 2  # same snippet, different enclosing function
-    twice = translate_source(
-        "def f(a: int) -> int:\n    raise ValueError('x')\n    raise ValueError('x')\n", "m.py"
-    )
+    twice = translate_source("def f(a: int) -> int:\n    import foo\n    import foo\n", "m.py")
     assert len({t.id for t in twice.todos}) == len(twice.todos) == 2  # identical TODOs get a suffix
 
 
@@ -188,7 +186,7 @@ def test_config_maps_drive_translation() -> None:
 
 
 def test_review_flags_todos() -> None:
-    src = "def check_password(p: str) -> int:\n    raise ValueError(p)\n"
+    src = "def check_password(p: str) -> int:\n    import foo\n"
     r = translate_source(src, "m.py")
     assert r.todos[0].needs_review and "password" in (r.todos[0].review_reason or "").lower()
     assert any(d.code == "PY2RS030" for d in r.diagnostics)
@@ -214,7 +212,7 @@ def test_drift_ledger_is_info_and_grouped() -> None:
 
 
 def test_todo_ids_are_in_the_marker_and_item_todos_are_real_stubs() -> None:
-    src = "import something\n\n\ndef f(a: int) -> int:\n    raise ValueError('x')\n"
+    src = "import something\n\n\ndef f(a: int) -> int:\n    import foo\n"
     r = translate_source(src, "m.py")
     for t in r.todos:
         assert f'todo!("python2rust {t.id} {t.code}: ' in r.rust
@@ -269,7 +267,10 @@ def test_constructs_come_from_the_lowering_tables() -> None:
         by_id["expr.ListComp"]["status"] == "supported"
         and by_id["builtin.sorted"]["status"] == "supported"
     )
-    assert by_id["stmt.Try"]["status"] == "todo" and by_id["stmt.Try"]["codes"] == ["PY2RS012"]
+    assert by_id["stmt.Try"]["status"] == "supported" and by_id["stmt.TryStar"]["status"] == "todo"
+    assert by_id["stmt.Raise"]["status"] == "supported" and by_id["stmt.AsyncWith"]["codes"] == [
+        "PY2RS025"
+    ]
     assert by_id["stmt.Match"]["status"] == "partial" and by_id["func.async"]["phase"] == "0.2"
     assert all(set(c) == {"id", "name", "status", "phase", "codes"} for c in CONSTRUCTS)
     assert len(by_id) == len(CONSTRUCTS)  # ids are unique

@@ -261,6 +261,142 @@ pub fn max<T: PartialOrd, I: IntoIterator<Item = T>>(it: I) -> T {
     max_opt(it).expect("ValueError: max() iterable argument is empty")
 }
 
+/// A node of the exception-kind tree: one `static` per Python exception class, linked to its parent.
+/// `is_a` walks the chain, so catching a base class catches subclasses exactly like Python.
+pub struct ExcKind {
+    pub name: &'static str,
+    pub parent: Option<&'static ExcKind>,
+}
+
+impl ExcKind {
+    pub fn is_a(&'static self, ancestor: &'static ExcKind) -> bool {
+        let mut cur = Some(self);
+        while let Some(kind) = cur {
+            if std::ptr::eq(kind, ancestor) {
+                return true;
+            }
+            cur = kind.parent;
+        }
+        false
+    }
+}
+
+/// Python's built-in exception classes.
+pub mod kinds {
+    use super::ExcKind;
+
+    macro_rules! kind {
+        ($ident:ident, $name:expr, $parent:expr) => {
+            pub static $ident: ExcKind = ExcKind { name: $name, parent: $parent };
+        };
+    }
+    kind!(BASE_EXCEPTION, "BaseException", None);
+    kind!(EXCEPTION, "Exception", Some(&BASE_EXCEPTION));
+    kind!(ARITHMETIC_ERROR, "ArithmeticError", Some(&EXCEPTION));
+    kind!(ZERO_DIVISION_ERROR, "ZeroDivisionError", Some(&ARITHMETIC_ERROR));
+    kind!(OVERFLOW_ERROR, "OverflowError", Some(&ARITHMETIC_ERROR));
+    kind!(LOOKUP_ERROR, "LookupError", Some(&EXCEPTION));
+    kind!(INDEX_ERROR, "IndexError", Some(&LOOKUP_ERROR));
+    kind!(KEY_ERROR, "KeyError", Some(&LOOKUP_ERROR));
+    kind!(VALUE_ERROR, "ValueError", Some(&EXCEPTION));
+    kind!(TYPE_ERROR, "TypeError", Some(&EXCEPTION));
+    kind!(ATTRIBUTE_ERROR, "AttributeError", Some(&EXCEPTION));
+    kind!(ASSERTION_ERROR, "AssertionError", Some(&EXCEPTION));
+    kind!(RUNTIME_ERROR, "RuntimeError", Some(&EXCEPTION));
+    kind!(NOT_IMPLEMENTED_ERROR, "NotImplementedError", Some(&RUNTIME_ERROR));
+    kind!(OS_ERROR, "OSError", Some(&EXCEPTION));
+    kind!(FILE_NOT_FOUND_ERROR, "FileNotFoundError", Some(&OS_ERROR));
+    kind!(TIMEOUT_ERROR, "TimeoutError", Some(&OS_ERROR));
+    kind!(STOP_ITERATION, "StopIteration", Some(&EXCEPTION));
+}
+
+/// The one crate-level error type: a kind in the tree, a message, and an optional cause
+/// (`raise X from e`).
+#[derive(Debug, Clone)]
+pub struct PyError {
+    pub kind: &'static ExcKind,
+    pub message: String,
+    pub cause: Option<Box<PyError>>,
+}
+
+impl std::fmt::Debug for ExcKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl PyError {
+    pub fn new(kind: &'static ExcKind, message: impl Into<String>) -> Self {
+        PyError { kind, message: message.into(), cause: None }
+    }
+
+    pub fn with_cause(mut self, cause: PyError) -> Self {
+        self.cause = Some(Box::new(cause));
+        self
+    }
+
+    pub fn is_a(&self, ancestor: &'static ExcKind) -> bool {
+        self.kind.is_a(ancestor)
+    }
+}
+
+impl std::fmt::Display for PyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PyError {}
+
+/// `int(s)` that reports ValueError as an error value (used inside `try` blocks).
+pub fn try_int(s: &str) -> Result<i64, PyError> {
+    s.trim().parse::<i64>().map_err(|_| {
+        PyError::new(&kinds::VALUE_ERROR, format!("invalid literal for int() with base 10: {}", repr_str(s)))
+    })
+}
+
+/// `float(s)` that reports ValueError as an error value.
+pub fn try_float(s: &str) -> Result<f64, PyError> {
+    s.trim().parse::<f64>().map_err(|_| {
+        PyError::new(&kinds::VALUE_ERROR, format!("could not convert string to float: {}", repr_str(s)))
+    })
+}
+
+/// `xs[i]` with IndexError as an error value.
+pub fn try_idx(i: i64, len: usize) -> Result<usize, PyError> {
+    let j = if i < 0 { i + len as i64 } else { i };
+    if j < 0 || j >= len as i64 {
+        return Err(PyError::new(&kinds::INDEX_ERROR, "index out of range"));
+    }
+    Ok(j as usize)
+}
+
+pub fn try_floordiv(a: i64, b: i64) -> Result<i64, PyError> {
+    if b == 0 {
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer division or modulo by zero"));
+    }
+    Ok(floordiv(a, b))
+}
+
+pub fn try_floormod(a: i64, b: i64) -> Result<i64, PyError> {
+    if b == 0 {
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer modulo by zero"));
+    }
+    Ok(floormod(a, b))
+}
+
+pub fn try_div(a: f64, b: f64) -> Result<f64, PyError> {
+    if b == 0.0 {
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "division by zero"));
+    }
+    Ok(a / b)
+}
+
+/// The KeyError for a missing `key` (`d.get(&key).cloned().ok_or_else(|| rt::key_error(&key))?`).
+pub fn key_error(key: &dyn std::fmt::Debug) -> PyError {
+    PyError::new(&kinds::KEY_ERROR, format!("{key:?}"))
+}
+
 /// `pytest.approx(expected, rel, abs)`: |actual - expected| <= max(rel * |expected|, abs).
 pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
     if actual == expected {
@@ -272,9 +408,9 @@ pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
     (actual - expected).abs() <= (rel * expected.abs()).max(abs)
 }
 
-/// The Python exception class a panic message stands for: our helpers prefix the class name;
-/// native Rust panics (direct `xs[0]`, `/ 0`) are classified by their well-known texts.
-fn exception_kind(message: &str) -> &str {
+/// The exception class name a panic message stands for: our helpers prefix the class name; native
+/// Rust panics (direct `xs[0]`, `/ 0`) are classified by their well-known texts.
+fn panic_kind(message: &str) -> &str {
     if message.contains("index out of bounds") {
         "IndexError"
     } else if message.contains("divide by zero") || message.contains("divisor of zero") {
@@ -286,29 +422,33 @@ fn exception_kind(message: &str) -> &str {
     }
 }
 
-fn kind_matches(expected: &str, actual: &str) -> bool {
-    match expected {
-        "Exception" | "BaseException" => true,
-        "LookupError" => matches!(actual, "IndexError" | "KeyError"),
-        "ArithmeticError" => matches!(actual, "ZeroDivisionError" | "OverflowError"),
-        _ => expected == actual,
-    }
+fn kind_named(name: &str) -> Option<&'static ExcKind> {
+    use kinds::*;
+    [
+        &BASE_EXCEPTION, &EXCEPTION, &ARITHMETIC_ERROR, &ZERO_DIVISION_ERROR, &OVERFLOW_ERROR,
+        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
+        &ASSERTION_ERROR, &RUNTIME_ERROR, &NOT_IMPLEMENTED_ERROR, &OS_ERROR, &FILE_NOT_FOUND_ERROR,
+        &TIMEOUT_ERROR, &STOP_ITERATION,
+    ]
+    .into_iter()
+    .find(|k| k.name == name)
 }
 
-/// `with pytest.raises(kind): body`: the body must panic with a message that starts with the
-/// Python exception class name (every runtime helper panics that way).
-pub fn assert_raises(kind: &str, body: impl FnOnce()) {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
-    match outcome {
-        Ok(()) => panic!("DID NOT RAISE {kind}"),
+/// `with pytest.raises(kind): body`. The body returns `Err(e)` when an exception is raised inside
+/// it (a lowered `raise`, or a fallible operation); a panic from a callee that panics instead of
+/// returning a Result (index, division, ...) counts as the exception its message names.
+pub fn assert_raises(kind: &'static ExcKind, body: impl FnOnce() -> Result<(), PyError>) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(Ok(())) => panic!("DID NOT RAISE {}", kind.name),
+        Ok(Err(e)) => assert!(e.is_a(kind), "expected {}, raised {}: {}", kind.name, e.kind.name, e.message),
         Err(payload) => {
             let message = payload
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            let actual = exception_kind(&message);
-            assert!(kind_matches(kind, actual), "expected {kind}, panicked with: {message}");
+            let raised = kind_named(panic_kind(&message));
+            assert!(raised.is_some_and(|k| k.is_a(kind)), "expected {}, panicked with: {message}", kind.name);
         }
     }
 }
@@ -354,24 +494,46 @@ mod tests {
     }
 
     #[test]
+    fn exception_tree_and_error_values() {
+        use kinds::*;
+        assert!(INDEX_ERROR.is_a(&LOOKUP_ERROR) && INDEX_ERROR.is_a(&EXCEPTION));
+        assert!(ZERO_DIVISION_ERROR.is_a(&ARITHMETIC_ERROR) && !KEY_ERROR.is_a(&INDEX_ERROR));
+        static MY_ERROR: ExcKind = ExcKind { name: "MyError", parent: Some(&VALUE_ERROR) };
+        let err = PyError::new(&MY_ERROR, "boom").with_cause(PyError::new(&KEY_ERROR, "'k'"));
+        assert!(err.is_a(&VALUE_ERROR) && err.is_a(&EXCEPTION) && !err.is_a(&TYPE_ERROR));
+        assert_eq!(err.to_string(), "boom");
+        assert_eq!(err.cause.as_ref().map(|c| c.kind.name), Some("KeyError"));
+        assert_eq!(try_int(" 42 ").unwrap(), 42);
+        assert!(try_int("x").unwrap_err().is_a(&VALUE_ERROR));
+        assert!(try_float("1.5").is_ok() && try_float("z").is_err());
+        assert!(try_idx(-1, 3).is_ok() && try_idx(3, 3).unwrap_err().is_a(&LOOKUP_ERROR));
+        assert!(try_floordiv(1, 0).unwrap_err().is_a(&ARITHMETIC_ERROR));
+        assert_eq!((try_floordiv(-7, 2).unwrap(), try_floormod(-7, 2).unwrap()), (-4, 1));
+        assert!(try_div(1.0, 0.0).is_err() && try_div(3.0, 2.0).unwrap() == 1.5);
+        assert!(key_error(&"a").is_a(&KEY_ERROR));
+    }
+
+    #[test]
     fn approx_and_raises_helpers() {
         assert!(approx_eq(0.30000000000000004, 0.3, 1e-6, 1e-12));
         assert!(!approx_eq(0.31, 0.3, 1e-6, 1e-12) && !approx_eq(f64::NAN, f64::NAN, 1e-6, 1e-12));
         assert!(approx_eq(f64::INFINITY, f64::INFINITY, 1e-6, 1e-12));
-        assert_raises("IndexError", || {
+        assert_raises(&kinds::INDEX_ERROR, || {
             idx(5, 2);
+            Ok(())
         });
-        assert_raises("LookupError", || {
-            idx(5, 2);
-        });
-        assert_raises("Exception", || {
+        assert_raises(&kinds::LOOKUP_ERROR, || Err(PyError::new(&kinds::KEY_ERROR, "k")));
+        assert_raises(&kinds::EXCEPTION, || {
             floordiv(1, 0);
+            Ok(())
         });
-        assert!(std::panic::catch_unwind(|| assert_raises("KeyError", || {})).is_err());
-        assert!(std::panic::catch_unwind(|| assert_raises("KeyError", || {
-            idx(5, 2);
-        }))
-        .is_err());
+        assert!(std::panic::catch_unwind(|| assert_raises(&kinds::KEY_ERROR, || Ok(()))).is_err());
+        assert!(
+            std::panic::catch_unwind(|| {
+                assert_raises(&kinds::KEY_ERROR, || Err(PyError::new(&kinds::INDEX_ERROR, "")))
+            })
+            .is_err()
+        );
     }
 
     #[test]

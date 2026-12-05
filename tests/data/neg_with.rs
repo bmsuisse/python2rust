@@ -2,5 +2,8 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 pub fn read(path: String) -> String {
-    todo!("python2rust t86919e5b PY2RS025: with at neg_with.py:2");
+    todo!(
+        "python2rust t06ab4697 PY2RS025: with (only contextlib.suppress is lowered) at neg_with.py:2"
+    );
+    unreachable!("read: the body ended without a return");
 }

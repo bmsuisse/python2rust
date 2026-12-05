@@ -55,6 +55,9 @@ class Config:
     format: bool = True
     vendor_runtime: bool = False
     tests: bool = True  # lower pytest/unittest tests and doctests to #[test] functions
+    exception_map: dict[str, str] = field(
+        default_factory=dict
+    )  # exception class -> Rust ExcKind path
     set_type: str = "indexset"  # "indexset" | "btreeset" | "hashset" (Python sets are unordered)
     int_overflow: str = (
         "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
@@ -97,6 +100,7 @@ def load_config(path: str | None) -> Config:
         format=bool(data.get("format", True)),
         vendor_runtime=bool(data.get("vendor_runtime", False)),
         tests=bool(data.get("tests", True)),
+        exception_map={str(k): str(v) for k, v in data.get("exception_map", {}).items()},
         set_type=str(data.get("set_type", "indexset")),
         int_overflow=str(data.get("int_overflow", "checked")),
         max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),

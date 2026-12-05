@@ -13,4 +13,5 @@ pub fn bump() {
 pub fn outer(n: i64) -> i64 {
     todo!("python2rust t61c1eb5c PY2RS026: nested function at neg_scoping.py:10");
     todo!("python2rust t04026023 PY2RS019: call to unknown function inner() at neg_scoping.py:13");
+    unreachable!("outer: the body ended without a return");
 }

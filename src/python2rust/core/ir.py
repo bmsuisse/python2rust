@@ -192,6 +192,7 @@ class IfX(Expr):
 class BlockX(Expr):
     stmts: list[RStmt] = field(default_factory=list)
     tail: RExpr | None = None
+    label: str | None = None  # `'try1: { .. }`: `break 'try1 value` leaves the block (try lowering)
 
 
 @dataclass(kw_only=True)
@@ -223,6 +224,14 @@ class Template(Expr):
 
     template: str
     args: list[RExpr] = field(default_factory=list)
+
+
+@dataclass(kw_only=True)
+class Question(Expr):
+    """Propagate an error: `operand?`, or, with a label, `match operand { Ok(v) => v, Err(e) => break 'label Err(e) }`."""
+
+    operand: RExpr
+    label: str | None = None
 
 
 @dataclass(kw_only=True)
@@ -263,7 +272,8 @@ class Return(Node):
 
 @dataclass
 class Break(Node):
-    pass
+    label: str | None = None
+    value: RExpr | None = None
 
 
 @dataclass
@@ -552,7 +562,7 @@ class Module:
 RExpr = (
     Lit | Var | Path | Attr | Index | Call | Method | Macro | Un | Bin | Cast | Ref | Deref
     | Closure | IfX | BlockX | TupleX | ArrayX | StructLit | RangeX | CloneX | Template | TodoX
-    | AwaitX | YieldX
+    | AwaitX | YieldX | Question
 )  # fmt: skip
 
 RStmt = (

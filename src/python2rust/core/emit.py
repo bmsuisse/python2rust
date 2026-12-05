@@ -53,7 +53,9 @@ def _prec(e: ir.RExpr) -> int:
             return CAST
         case ir.RangeX():
             return 10
-        case ir.Closure() | ir.IfX() | ir.BlockX():
+        case ir.Question() if e.label is None:
+            return POSTFIX
+        case ir.Closure() | ir.IfX() | ir.BlockX() | ir.Question():
             return LOOSE
         case _:
             return POSTFIX
@@ -141,7 +143,12 @@ def _expr(e: ir.RExpr) -> str:
             return f"if {head(e.cond)} {{ {expr(e.then)} }} else {{ {expr(e.other)} }}"
         case ir.BlockX():
             lines = block_lines(e.stmts, "") + ([expr(e.tail)] if e.tail else [])
-            return "{\n" + "\n".join(indent(lines)) + "\n}"
+            lbl = f"'{e.label}: " if e.label else ""
+            return lbl + "{\n" + "\n".join(indent(lines)) + "\n}"
+        case ir.Question():
+            if e.label is None:
+                return f"{expr(e.operand, POSTFIX)}?"
+            return f"match {head(e.operand)} {{ Ok(v) => v, Err(e) => break '{e.label} Err(e) }}"
         case ir.TupleX():
             inner = ", ".join(expr(x) for x in e.elems)
             return f"({inner},)" if len(e.elems) == 1 else f"({inner})"
@@ -176,7 +183,7 @@ def _unlowered(code: str, what: str) -> str:
 def _macro(e: ir.Macro) -> str:
     args = [expr(a) for a in e.args]
     match e.name:
-        case "format" | "println":
+        case "format" | "println" | "panic" | "unreachable":
             tail = "".join(", " + a for a in args)
             return f'{e.name}!("{rust_escape(e.template or "")}"{tail})'
         case "vec":
@@ -265,7 +272,9 @@ def stmt_lines(s: ir.RStmt, item: str) -> list[str]:
                 return [expr(s.value)] if s.value is not None else []
             return [f"return {expr(s.value)};" if s.value is not None else "return;"]
         case ir.Break():
-            return ["break;"]
+            label = f" '{s.label}" if s.label else ""
+            value = f" {expr(s.value)}" if s.value is not None else ""
+            return [f"break{label}{value};"]
         case ir.Continue():
             return ["continue;"]
         case ir.IfS():
@@ -382,6 +391,8 @@ def _function(f: ir.Function) -> list[str]:
 
 def _const(c: ir.Const) -> list[str]:
     out = _docs(c.doc)
+    if c.kind == "static_plain":
+        return [*out, f"{c.vis}static {c.name}: {c.ty.rust()} = {expr(c.value)};"]
     if c.kind == "static":
         return [
             *out,

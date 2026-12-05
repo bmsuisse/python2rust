@@ -34,6 +34,9 @@ class Analysis:
     attr_mut: set[str] = field(default_factory=set)  # attribute assigned
     hoist: set[str] = field(default_factory=set)  # first bound in a nested block, used outside
     leaky_for: set[str] = field(default_factory=set)  # for-loop target read after the loop
+    hoist_default: set[str] = field(
+        default_factory=set
+    )  # hoisted out of a try: needs an initial value
 
 
 def _root(node: ast.expr) -> str | None:
@@ -51,10 +54,16 @@ class _Walker:
         self.out = Analysis()
         self.for_targets: set[str] = set()
         self._next = 0
+        self.try_ids: set[int] = set()
 
     def sub(self, path: Path) -> Path:
         self._next += 1
         return (*path, self._next)
+
+    def try_block(self, path: Path) -> Path:
+        inner = self.sub(path)
+        self.try_ids.add(inner[-1])
+        return inner
 
     def store(self, name: str, path: Path) -> None:
         self.stores[name] += 1
@@ -133,6 +142,20 @@ class _Walker:
                                 self.store(name, inner)
                     self.expr(case.guard, inner)
                     self.block(case.body, inner)
+            case ast.Try() | ast.TryStar():
+                self.block(s.body, self.try_block(path))
+                for h in s.handlers:
+                    inner = self.try_block(path)
+                    if h.name:
+                        self.store(h.name, inner)
+                    self.expr(h.type, inner)
+                    self.block(h.body, inner)
+                self.block(s.orelse, self.try_block(path))
+                self.block(s.finalbody, self.try_block(path))
+            case ast.With() | ast.AsyncWith():
+                for item in s.items:
+                    self.expr(item.context_expr, path)
+                self.block(s.body, self.sub(path))
             case ast.Delete():
                 for t in s.targets:
                     self.target(t, path)
@@ -154,5 +177,7 @@ def analyze(fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -> Ana
         if name in params or not outside:
             continue
         (out.leaky_for if name in w.for_targets else out.hoist).add(name)
+        if name not in w.for_targets and any(p in w.try_ids for p in first):
+            out.hoist_default.add(name)  # rustc cannot see that a break skips the assignment
     out.mutated = out.reassigned | out.method_mut
     return out

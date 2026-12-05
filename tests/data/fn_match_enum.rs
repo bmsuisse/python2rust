@@ -25,6 +25,7 @@ pub fn sides(s: Shape) -> i64 {
             return 0;
         }
     }
+    unreachable!("sides: the body ended without a return");
 }
 
 pub fn is_round(s: Shape) -> bool {

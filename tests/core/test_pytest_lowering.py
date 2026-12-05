@@ -87,8 +87,12 @@ def test_dropped_tests_are_visible() -> None:
     status = {e["py_id"].split("::")[-1]: e["status"] for e in r.tests}
     assert status["test_tmp"] == status["test_monkey"] == status["test_async"] == "dropped"
     assert status["test_skipped"] == status["test_unknown_param"] == "dropped"
-    assert status["test_partial"] == status["test_user_exception"] == "partial"
-    assert r.stats["test.dropped"] == 5 and r.stats["test.partial"] >= 3
+    assert status["test_partial"] == "partial" and status["test_user_exception"] == "translated"
+    assert (
+        r.stats["test.dropped"] == 5
+        and r.stats["test.partial"] >= 3
+        and r.stats["test.translated"] >= 2
+    )
     dropped = [d for d in r.drift if d["code"] == "PY2RS053"]
     assert any("test.dropped" in (d["construct"] or "") for d in dropped)
     assert any("match=" in (d["construct"] or "") for d in dropped)  # weakened, not dropped

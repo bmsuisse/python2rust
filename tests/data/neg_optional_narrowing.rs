@@ -6,4 +6,5 @@ pub fn length(name: Option<String>) -> i64 {
         return 0;
     }
     todo!("python2rust t74306b4c PY2RS019: len() of Option<String> at neg_optional_narrowing.py:4");
+    unreachable!("length: the body ended without a return");
 }
