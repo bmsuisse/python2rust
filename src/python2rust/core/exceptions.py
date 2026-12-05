@@ -15,8 +15,8 @@ from __future__ import annotations
 import ast
 
 from . import ir
-from .calls import CallLowerer
-from .lowerer import Unsupported, local_name
+from .lowerer import Unsupported, Var, local_name
+from .modelcalls import ModelCalls
 from .raises import class_name, handler_kinds, kind_ref, parents
 from .rtypes import BOOL, UNIT, RType, T
 from .types import dotted
@@ -52,7 +52,7 @@ def _has_exit(stmts: list[ast.stmt], in_loop: bool = False) -> bool:
     return False
 
 
-class ExceptionLowerer(CallLowerer):
+class ExceptionLowerer(ModelCalls):
     def scoped(self, stmts: list[ast.stmt], after: int) -> list[ir.RStmt]:
         raise NotImplementedError
 
@@ -158,13 +158,21 @@ class ExceptionLowerer(CallLowerer):
                 "PY2RS012", "try/finally containing return, break or continue", s,
                 hint="the finally block would be skipped on that exit; restructure or port by hand",
             )  # fmt: skip
+        out_names = self._bound_by(s)
+        self.hoist -= set(out_names)  # they leave the block as the Ok value instead
         self.try_labels.append(label)
         self.catch_stack.append(guarded)
+        self.push()
         try:
-            body = self.scoped(s.body, s.lineno)
+            body = self.block(s.body, after=s.lineno)
+            values = [self.lookup(n) for n in out_names]
         finally:
+            self.pop()
             self.try_labels.pop()
             self.catch_stack.pop()
+        found = [(n, v) for n, v in zip(out_names, values, strict=True) if v is not None]
+        if found:
+            return self._try_value(s, n, label, rname, body, pairs, found)
         block = ir.BlockX(stmts=body, tail=_ok(ir.Lit(kind="unit")), label=label, ty=RESULT_UNIT)
         stmts: list[ir.RStmt] = [ir.Let(ir.PVar(rname), RESULT_UNIT, block)]
         hlabel = f"hdl{n}"
@@ -217,6 +225,57 @@ class ExceptionLowerer(CallLowerer):
         tail = self.unhandled(ir.Var(name=last, ty=PYERR), s)
         arms.append(ir.Arm(ir.PExpr(_err(ir.Var(name=last))), [tail]))
         return arms
+
+    def _bound_by(self, s: ast.Try) -> list[str]:
+        """Names the try body introduces and later code reads, when every handler leaves the flow."""
+        exits = (ast.Return, ast.Raise, ast.Continue, ast.Break)
+        if s.finalbody or not all(isinstance(h.body[-1], exits) for h in s.handlers):
+            return []
+        names: list[str] = []
+        for st in s.body:
+            targets = st.targets if isinstance(st, ast.Assign) else []
+            if isinstance(st, ast.AnnAssign) and st.value is not None:
+                targets = [st.target]
+            for t in targets:
+                if isinstance(t, ast.Name) and t.id in self.hoist and self.lookup(t.id) is None:
+                    names.append(t.id)
+        return list(dict.fromkeys(names))
+
+    def _try_value(
+        self,
+        s: ast.Try,
+        n: int,
+        label: str,
+        rname: str,
+        body: list[ir.RStmt],
+        pairs: list[tuple[ast.ExceptHandler, list[str] | None]],
+        found: list[tuple[str, Var]],
+    ) -> list[ir.RStmt]:
+        """`let (x,) = match 'try: {...; Ok((x,))} { Ok(v) => v, Err(..) => return .. };`"""
+
+        def values() -> ir.RExpr:
+            items: list[ir.RExpr] = [ir.Var(name=v.rust, ty=v.ty) for _, v in found]
+            return ir.TupleX(elems=items, ty=T("tuple", *(v.ty for _, v in found)))
+
+        ty = T("Result", T("tuple", *(v.ty for _, v in found)), PYERR)
+        block = ir.BlockX(stmts=body, tail=_ok(values()), label=label, ty=ty)
+        self.push()
+        try:
+            for name, v in found:
+                self.frames[-1][name] = v
+            arms = self._arms(s, n, pairs)
+        finally:
+            self.pop()
+        arms[0] = ir.Arm(ir.PExpr(_ok(values())), [*arms[0].body, ir.Return(values(), tail=True)])
+        match = ir.MatchS(ir.Var(name=rname, ty=ty), arms)
+        pats: list[ir.Pat] = []
+        for name, v in found:
+            self.frames[-1][name] = v
+            pats.append(ir.PVar(v.rust, name in self.mutated))
+        return [
+            ir.Let(ir.PVar(rname), None, block),
+            ir.Let(ir.PTuple(pats), None, ir.BlockX(stmts=[match])),
+        ]
 
     # -- with --------------------------------------------------------------------------------
     def st_With(self, s: ast.With) -> list[ir.RStmt]:

@@ -31,10 +31,34 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
         "rust": "std::thread::sleep(std::time::Duration::from_secs_f64({0} as f64))",
         "returns": "unit",
     },
+    "html.escape": {"rust": "rt::html_escape({0}.as_str())", "returns": "str", "params": "s"},
+    "urllib.parse.quote": {
+        "rust": "rt::url_quote({0}.as_str(), {1}.as_str())",
+        "returns": "str",
+        "params": "string, safe='/'",
+    },
+    "urllib.parse.quote_plus": {
+        "rust": "rt::url_quote_plus({0}.as_str(), {1}.as_str())",
+        "returns": "str",
+        "params": "string, safe=''",
+    },
+    "urllib.parse.unquote": {
+        "rust": "rt::url_unquote({0}.as_str())",
+        "returns": "str",
+        "params": "string",
+    },
+    "urllib.parse.urlencode": {
+        "rust": "rt::urlencode({0}.iter())",
+        "returns": "str",
+        "params": "query",
+    },
+    "math.isfinite": {"rust": "({0} as f64).is_finite()", "returns": "bool"},
+    "math.isnan": {"rust": "({0} as f64).is_nan()", "returns": "bool"},
+    "math.isinf": {"rust": "({0} as f64).is_infinite()", "returns": "bool"},
     "re.compile": {
         "rust": "rt::re::Pattern::new({0}.as_str(), {1})",
         "returns": "type:rt::re::Pattern",
-        "default_args": "0",
+        "params": "pattern, flags=0",
         "feature": "regex",
     },
     "re.IGNORECASE": {"rust": "2", "returns": "int"},
@@ -165,6 +189,7 @@ class Config:
     exception_map: dict[str, str] = field(
         default_factory=dict
     )  # exception class -> Rust ExcKind path
+    omit_none: bool = False  # skip None fields when serialising (Pydantic itself writes null)
     set_type: str = "indexset"  # "indexset" | "btreeset" | "hashset" (Python sets are unordered)
     int_overflow: str = (
         "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
@@ -208,6 +233,7 @@ def load_config(path: str | None) -> Config:
         vendor_runtime=bool(data.get("vendor_runtime", False)),
         tests=bool(data.get("tests", True)),
         exception_map={str(k): str(v) for k, v in data.get("exception_map", {}).items()},
+        omit_none=bool(data.get("omit_none", False)),
         set_type=str(data.get("set_type", "indexset")),
         int_overflow=str(data.get("int_overflow", "checked")),
         max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),

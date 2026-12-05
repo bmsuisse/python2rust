@@ -14,7 +14,7 @@ class CrateSpec(TypedDict):
 # Needle in the generated text -> (crate, version, features). python2rust-rt is added separately.
 NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (r"\bSerialize\b|\bDeserialize\b|#\[serde", "serde", "1", ("derive",)),
-    (r"serde_json::", "serde_json", "1", ()),
+    (r"serde_json::", "serde_json", "1", ("preserve_order",)),  # dict order as in Python
     (r"\bIndex(?:Map|Set)\b", "indexmap", "2", ("serde",)),
     (r"\bToSchema\b|\bIntoParams\b|utoipa::", "utoipa", "5", ("uuid", "chrono", "indexmap")),
     (r"\bchrono::", "chrono", "0.4", ("serde",)),

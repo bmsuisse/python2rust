@@ -209,6 +209,7 @@ class ArrayX(Expr):
 class StructLit(Expr):
     name: str
     fields: list[tuple[str, RExpr]] = field(default_factory=list)
+    base: RExpr | None = None  # `..base` struct update
 
 
 @dataclass(kw_only=True)

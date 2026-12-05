@@ -27,6 +27,7 @@ BUILTIN_PARENTS: dict[str, str | None] = {
     "KeyError": "LookupError",
     "ValueError": "Exception",
     "JSONDecodeError": "ValueError",
+    "ValidationError": "ValueError",
     "error": "Exception",
     "TypeError": "Exception",
     "AttributeError": "Exception",

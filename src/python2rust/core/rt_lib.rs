@@ -300,6 +300,7 @@ pub mod kinds {
     kind!(KEY_ERROR, "KeyError", Some(&LOOKUP_ERROR));
     kind!(VALUE_ERROR, "ValueError", Some(&EXCEPTION));
     kind!(JSON_DECODE_ERROR, "JSONDecodeError", Some(&VALUE_ERROR));
+    kind!(VALIDATION_ERROR, "ValidationError", Some(&VALUE_ERROR));
     kind!(RE_ERROR, "error", Some(&EXCEPTION));
     kind!(TYPE_ERROR, "TypeError", Some(&EXCEPTION));
     kind!(ATTRIBUTE_ERROR, "AttributeError", Some(&EXCEPTION));
@@ -759,6 +760,165 @@ pub mod b64 {
     }
 }
 
+/// `pydantic.ValidationError` for a value serde refuses (message texts differ from Pydantic's).
+pub fn validation_error(e: &serde_json::Error) -> PyError {
+    PyError::new(&kinds::VALIDATION_ERROR, e.to_string())
+}
+
+/// `model_dump(exclude_none=True)`: drop null members of objects, recursively.
+pub fn strip_none(v: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::Object(map) => Value::Object(
+            map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, strip_none(v))).collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_none).collect()),
+        other => other,
+    }
+}
+
+/// `value["key"]` on JSON data: KeyError / TypeError as error values.
+pub fn value_item(v: &serde_json::Value, key: &str) -> Result<serde_json::Value, PyError> {
+    match v {
+        serde_json::Value::Object(map) => {
+            map.get(key).cloned().ok_or_else(|| key_error(&key))
+        }
+        other => Err(PyError::new(
+            &kinds::TYPE_ERROR,
+            format!("'{}' object is not subscriptable by a string", json_type(other)),
+        )),
+    }
+}
+
+/// `value[i]` on a JSON array (negative indices count from the end).
+pub fn value_at(v: &serde_json::Value, i: i64) -> Result<serde_json::Value, PyError> {
+    match v {
+        serde_json::Value::Array(items) => Ok(items[try_idx(i, items.len())?].clone()),
+        other => Err(PyError::new(
+            &kinds::TYPE_ERROR,
+            format!("'{}' object is not subscriptable by an integer", json_type(other)),
+        )),
+    }
+}
+
+/// `str.casefold()`: upper- then lower-casing folds ß -> ss and ligatures like Python does.
+pub fn casefold(s: &str) -> String {
+    s.to_uppercase().to_lowercase()
+}
+
+pub fn partition(s: &str, sep: &str) -> (String, String, String) {
+    if sep.is_empty() {
+        panic!("ValueError: empty separator");
+    }
+    match s.split_once(sep) {
+        Some((a, b)) => (a.to_string(), sep.to_string(), b.to_string()),
+        None => (s.to_string(), String::new(), String::new()),
+    }
+}
+
+pub fn rpartition(s: &str, sep: &str) -> (String, String, String) {
+    if sep.is_empty() {
+        panic!("ValueError: empty separator");
+    }
+    match s.rsplit_once(sep) {
+        Some((a, b)) => (a.to_string(), sep.to_string(), b.to_string()),
+        None => (String::new(), String::new(), s.to_string()),
+    }
+}
+
+/// `s.index(sub)`: like `find` but a missing substring is a ValueError.
+pub fn try_str_index(s: &str, sub: &str) -> Result<i64, PyError> {
+    match str_find(s, sub) {
+        -1 => Err(PyError::new(&kinds::VALUE_ERROR, "substring not found")),
+        i => Ok(i),
+    }
+}
+
+/// `s.zfill(width)`: pad with zeros after a leading sign.
+pub fn zfill(s: &str, width: i64) -> String {
+    let len = s.chars().count() as i64;
+    if len >= width {
+        return s.to_string();
+    }
+    let (sign, rest) = match s.chars().next() {
+        Some(c @ ('+' | '-')) => (c.to_string(), &s[1..]),
+        _ => (String::new(), s),
+    };
+    format!("{sign}{}{rest}", "0".repeat((width - len) as usize))
+}
+
+pub fn ljust(s: &str, width: i64, fill: &str) -> String {
+    let pad = (width - s.chars().count() as i64).max(0) as usize;
+    format!("{s}{}", fill.repeat(pad))
+}
+
+pub fn rjust(s: &str, width: i64, fill: &str) -> String {
+    let pad = (width - s.chars().count() as i64).max(0) as usize;
+    format!("{}{s}", fill.repeat(pad))
+}
+
+/// `html.escape(s)` (quote=True, the default).
+pub fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+fn percent_encode(s: &str, safe: &str, out: &mut String) {
+    for b in s.bytes() {
+        let c = b as char;
+        if b.is_ascii() && (c.is_ascii_alphanumeric() || "_.-~".contains(c) || safe.contains(c)) {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+}
+
+/// `urllib.parse.quote(s, safe="/")`.
+pub fn url_quote(s: &str, safe: &str) -> String {
+    let mut out = String::new();
+    percent_encode(s, safe, &mut out);
+    out
+}
+
+/// `urllib.parse.quote_plus(s, safe="")`: spaces become `+`.
+pub fn url_quote_plus(s: &str, safe: &str) -> String {
+    url_quote(s, &format!("{safe} ")).replace(' ', "+")
+}
+
+/// `urllib.parse.unquote(s)`: invalid escapes stay as written; invalid UTF-8 becomes U+FFFD.
+pub fn url_unquote(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        match hex.and_then(|h| u8::from_str_radix(h, 16).ok().filter(|_| !h.starts_with('+'))) {
+            Some(b) if bytes[i] == b'%' => {
+                out.push(b);
+                i += 3;
+            }
+            _ => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `urllib.parse.urlencode(pairs)`.
+pub fn urlencode<K: AsRef<str>, V: std::fmt::Display, I: IntoIterator<Item = (K, V)>>(pairs: I) -> String {
+    let encoded: Vec<String> = pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", url_quote_plus(k.as_ref(), ""), url_quote_plus(&v.to_string(), "")))
+        .collect();
+    encoded.join("&")
+}
+
 /// `pytest.approx(expected, rel, abs)`: |actual - expected| <= max(rel * |expected|, abs).
 pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
     if actual == expected {
@@ -788,7 +948,7 @@ fn kind_named(name: &str) -> Option<&'static ExcKind> {
     use kinds::*;
     [
         &BASE_EXCEPTION, &EXCEPTION, &ARITHMETIC_ERROR, &ZERO_DIVISION_ERROR, &OVERFLOW_ERROR,
-        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &JSON_DECODE_ERROR, &RE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
+        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &JSON_DECODE_ERROR, &VALIDATION_ERROR, &RE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
         &ASSERTION_ERROR, &RUNTIME_ERROR, &NOT_IMPLEMENTED_ERROR, &OS_ERROR, &FILE_NOT_FOUND_ERROR,
         &TIMEOUT_ERROR, &STOP_ITERATION,
     ]
@@ -947,6 +1107,36 @@ mod tests {
         assert_eq!(rsplit_n("abc", ".", 3), vec!["abc"]);
         assert_eq!(or_panic(Ok::<i64, PyError>(3)), 3);
         assert!(std::panic::catch_unwind(|| or_panic::<i64>(Err(PyError::new(&kinds::KEY_ERROR, "k")))).is_err());
+    }
+
+    #[test]
+    fn pydantic_and_json_item_helpers() {
+        use serde_json::json;
+        assert_eq!(strip_none(json!({"a": null, "b": {"c": null, "d": [1, null]}})), json!({"b": {"d": [1, null]}}));
+        assert_eq!(value_item(&json!({"a": 1}), "a").unwrap(), json!(1));
+        assert!(value_item(&json!({}), "a").unwrap_err().is_a(&kinds::KEY_ERROR));
+        assert!(value_item(&json!(1), "a").unwrap_err().is_a(&kinds::TYPE_ERROR));
+        assert_eq!(value_at(&json!([1, 2]), -1).unwrap(), json!(2));
+        assert!(value_at(&json!([]), 0).unwrap_err().is_a(&kinds::INDEX_ERROR));
+        let bad = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        assert!(validation_error(&bad).is_a(&kinds::VALUE_ERROR));
+    }
+
+    #[test]
+    fn string_helpers_match_python() {
+        assert_eq!(casefold("Straße ﬁ"), "strasse fi");
+        assert_eq!(partition("a=b=c", "="), ("a".into(), "=".into(), "b=c".into()));
+        assert_eq!(rpartition("a=b=c", "="), ("a=b".into(), "=".into(), "c".into()));
+        assert_eq!(rpartition("abc", "="), ("".into(), "".into(), "abc".into()));
+        assert!(try_str_index("abc", "z").is_err() && try_str_index("héllo", "l").unwrap() == 2);
+        assert_eq!((zfill("42", 5), zfill("-42", 5), zfill("abc", 2)), ("00042".into(), "-0042".into(), "abc".into()));
+        assert_eq!((ljust("ab", 4, "."), rjust("ab", 4, " ")), ("ab..".into(), "  ab".into()));
+        assert_eq!(html_escape("<a href=\"x\">'&'</a>"), "&lt;a href=&quot;x&quot;&gt;&#x27;&amp;&#x27;&lt;/a&gt;");
+        assert_eq!(url_quote("a b/c?é", "/"), "a%20b/c%3F%C3%A9");
+        assert_eq!(url_quote("a/b", ""), "a%2Fb");
+        assert_eq!(url_quote_plus("a b+c", ""), "a+b%2Bc");
+        assert_eq!(url_unquote("a%20b%C3%A9%zz%+1"), "a bé%zz%+1");
+        assert_eq!(urlencode([("q", "a b"), ("n", "1&2")]), "q=a+b&n=1%262");
     }
 
     #[test]

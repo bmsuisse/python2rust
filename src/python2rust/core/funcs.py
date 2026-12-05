@@ -203,6 +203,9 @@ def _body(
         init = None
         if py_name in ana.hoist_default and var.ty.name in DEFAULTABLE:
             init = ir.Call(func=ir.Path(path="Default::default"), ty=var.ty)
+        elif py_name in ana.hoist_default:  # rustc cannot prove it is assigned on every path
+            what = f"{py_name} is assigned in a try block and read after a handler falls through"
+            init = ir.TodoX(marker=ctx.col.todo("PY2RS012", node, what))
         decls.append(ir.Let(ir.PVar(var.rust, True), ty, init))
     done: list[ir.RStmt] = []
     if sig.ret == UNIT:
