@@ -88,6 +88,6 @@ pub fn concat(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<i64>>) -> rt::Shared<Ve
 }
 
 pub fn clone(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
-    let ys: rt::Shared<Vec<i64>> = xs.clone();
+    let ys: rt::Shared<Vec<i64>> = rt::Shared::new(xs.borrow().clone());
     ys
 }

@@ -19,7 +19,7 @@ from python2rust.core import Config, translate_source
 
 pytestmark = pytest.mark.rustc
 
-PRELUDE = '''from dataclasses import dataclass
+PRELUDE = """from dataclasses import dataclass
 
 
 @dataclass
@@ -57,7 +57,7 @@ def first(rows: list[list[int]]) -> list[int]:
     return rows[0]
 
 
-'''
+"""
 
 
 class Gen:
@@ -82,9 +82,25 @@ class Gen:
         r = self.rng
         options = ["new_list", "new_rows", "new_dict", "new_box"]
         if self.lists:
-            options += ["alias", "chain", "mutate_list", "copy", "closure", "grow", "ident", "read"] * 2
+            options += [
+                "alias",
+                "chain",
+                "mutate_list",
+                "copy",
+                "closure",
+                "grow",
+                "ident",
+                "read",
+            ] * 2
         if self.lists and self.rows:
-            options += ["append_row", "insert_row", "add_to", "mutate_row", "first_row", "extend_rows"] * 2
+            options += [
+                "append_row",
+                "insert_row",
+                "add_to",
+                "mutate_row",
+                "first_row",
+                "extend_rows",
+            ] * 2
         if self.lists and self.dicts:
             options += ["dict_store", "put", "mutate_dict_value", "setdefault"] * 2
         if self.boxes:
@@ -132,7 +148,9 @@ class Gen:
     def s_copy(self) -> None:
         name = self.name("a")
         source = self.pick(self.lists)
-        self.emit(f"{name} = {self.rng.choice([f'{source}[:]', f'list({source})', f'{source}.copy()'])}")
+        self.emit(
+            f"{name} = {self.rng.choice([f'{source}[:]', f'list({source})', f'{source}.copy()'])}"
+        )
         self.lists.append(name)
 
     def s_append_row(self) -> None:
@@ -242,9 +260,7 @@ def programs() -> dict[str, str]:
 TIERS = {"handles": Config(devirtualize=False), "optimised": Config()}
 
 
-def build(
-    translated: dict[str, str], work: Path, target: Path, release: bool
-) -> Path:
+def build(translated: dict[str, str], work: Path, target: Path, release: bool) -> Path:
     (work / "src").mkdir(parents=True, exist_ok=True)
     (work / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=rt_dep()))
     arms = []

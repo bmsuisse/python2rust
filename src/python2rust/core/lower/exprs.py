@@ -621,7 +621,9 @@ class ExprLowerer(Lowerer):
                 self.closure_depth -= 1
         finally:
             self.pop()
-        closure = ir.Closure(params=params, body=body, ty=T("Fn"), move=param_types is None)
+        closure = ir.Closure(
+            params=params, body=body, ty=T("Fn", peel(body.ty)), move=param_types is None
+        )
         if param_types is not None:
             return closure
         # an escaping closure owns what it captures: a clone of each handle or value, so the

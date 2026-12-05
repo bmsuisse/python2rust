@@ -609,7 +609,7 @@ pub fn del_key(
     d: rt::Shared<IndexMap<String, i64>>,
     k: String,
 ) -> rt::Shared<IndexMap<String, i64>> {
-    let mut e: rt::Shared<IndexMap<String, i64>> = d.clone();
+    let mut e: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(d.borrow().clone());
     e.borrow_mut().shift_remove(&k).expect("KeyError");
     e
 }

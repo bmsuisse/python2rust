@@ -1193,6 +1193,12 @@ pub fn module_set<T>(cell: &std::sync::OnceLock<T>, value: T) {
     let _ = cell.set(value);
 }
 
+/// `xs.insert(i, x)`: the position Python uses (negative counts from the end, out of range clamps).
+pub fn insert_at(i: i64, len: usize) -> usize {
+    let len = len as i64;
+    (if i < 0 { (i + len).max(0) } else { i.min(len) }) as usize
+}
+
 /// `s.title()`: a cased character after an uncased one is upper-cased, the rest lower-cased.
 pub fn title(s: &str) -> String {
     let mut out = String::new();
@@ -1925,6 +1931,11 @@ mod tests {
         assert_eq!(LOG_TEST.lock().unwrap().len(), 1);
         assert_eq!(*module_value(&CELL_TEST, "CELL", init_test), 7);
         assert!(std::panic::catch_unwind(|| module_main(&INIT_TEST, || {})).is_err());
+    }
+
+    #[test]
+    fn insert_position_clamps_like_python() {
+        assert_eq!((insert_at(0, 3), insert_at(-1, 3), insert_at(-9, 3), insert_at(9, 3)), (0, 2, 0, 3));
     }
 
     #[test]

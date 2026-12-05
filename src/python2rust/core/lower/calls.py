@@ -105,7 +105,8 @@ class CallLowerer(ExprLowerer):
             for a in args:
                 if isinstance(a, ir.Lit) and a.kind in ("int", "float"):
                     a.suffixed = True
-            return ir.Call(func=self.var(var), args=args)
+            ret = arg(var.ty) if var.ty.name == "Fn" and var.ty.args else UNKNOWN
+            return ir.Call(func=self.var(var), args=args, ty=ret)
         if name == "isinstance" and len(node.args) == 2 and not node.keywords:
             return self._isinstance(node)
         if name in self.ctx.sigs:
@@ -970,6 +971,16 @@ class CallLowerer(ExprLowerer):
         self._refine(self._receiver(node), T("Vec", peel(item.ty)))
         return ir.method(xs, "push", item, ty=UNIT)
 
+    def m_list_insert(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        i, x = self._argc(node, args, 2)
+        item = self.coerce(x, arg(xs.ty))
+        self._refine(self._receiver(node), T("Vec", peel(item.ty)))
+        size = ir.method(ir.dup(xs), "len", ty=T("usize"))
+        at = ir.rt("insert_at", self.coerce(i, INT), size, ty=T("usize"))
+        return ir.method(xs, "insert", at, item, ty=UNIT)
+
     def m_list_extend(
         self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
@@ -1013,9 +1024,9 @@ class CallLowerer(ExprLowerer):
     def m_list_copy(
         self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        return self._copy(xs)
+        return self._clone_container(xs)
 
-    def _copy(self, x: ir.RExpr) -> ir.RExpr:
+    def _clone_container(self, x: ir.RExpr) -> ir.RExpr:
         """A new container with the same elements (handles are shared, like Python's copy())."""
         return ir.method(x, "clone", ty=peel(x.ty)) if self.shared else x
 
@@ -1078,7 +1089,7 @@ class CallLowerer(ExprLowerer):
         return ir.method(d, "clear", ty=UNIT)
 
     def m_dict_copy(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return self._copy(d)
+        return self._clone_container(d)
 
     # -- set methods ----------------------------------------------------------------------
     def m_set_add(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1104,4 +1115,4 @@ class CallLowerer(ExprLowerer):
         return ir.method(s, "clear", ty=UNIT)
 
     def m_set_copy(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        return self._copy(s)
+        return self._clone_container(s)
