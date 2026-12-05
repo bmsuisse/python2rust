@@ -101,3 +101,28 @@ def test_aliases_serialise_by_field_name_unless_the_profile_is_fastapi() -> None
         'rename = "Shown"'
         in translate_source(source, "m.py", Config(profile="fastapi", schema="none")).rust
     )
+
+
+BASE_IMPORT = (
+    "from app.base import StrictModel\n\n\nclass Patch(StrictModel):\n    name: str | None = None\n"
+)
+
+
+def test_external_model_base_from_config() -> None:
+    config = Config(
+        model_bases={"app.base.StrictModel": {"extra": "forbid", "str_strip_whitespace": True}}
+    )
+    result = translate_source(BASE_IMPORT, "m.py", config)
+    assert not result.todos and "pub struct Patch" in result.rust
+    assert "deny_unknown_fields" in result.rust and "Rule::Strip" in result.rust
+    without = translate_source(BASE_IMPORT, "m.py")
+    assert without.todos and "pub struct Patch" not in without.rust  # unknown base: not guessed
+
+
+def test_unmapped_import_is_a_diagnostic_not_a_dummy_function() -> None:
+    source = "from itertools import islice\n\n\ndef head(xs: list[int]) -> list[int]:\n    return list(islice(xs, 2))\n"
+    result = translate_source(source, "m.py")
+    assert [t.code for t in result.todos] == ["PY2RS019"]  # the use site, not the import
+    assert any(d.code == "PY2RS010" for d in result.diagnostics)
+    assert "// python2rust PY2RS010: import itertools.islice" in result.rust
+    assert "py2rs_todo" not in result.rust

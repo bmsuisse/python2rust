@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from . import ir, ownership
 from .analysis import Analysis, analyze
 from .calls import CallLowerer
-from .context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig
+from .context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig, ModelInfo
 from .funcs import build_sig, convention, docstring, lower_function, todo_item
 from .lowerer import Unsupported
 from .models import lower_class, lower_newtype, register_class
@@ -19,7 +19,7 @@ from .raises import analyze_raises
 from .rtypes import BOOL, FLOAT, INT, STR, T, peel
 from .tests import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
 from .types import TypeMapper, dotted
-from .validation import enforceable_meta
+from .validation import enforceable_meta, read_config
 
 TYPE_HEADS = {
     "Optional", "Union", "Literal", "Annotated", "List", "Dict", "Set", "Tuple", "FrozenSet", "Sequence",
@@ -84,6 +84,8 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
         pairs = [(a.name, "", a.asname or a.name.split(".")[0]) for a in node.names]
     for alias, (module, name, local) in zip(node.names, pairs, strict=True):
         full = f"{module}.{name}" if name else module
+        if full in ctx.cfg.model_bases:
+            continue  # registered by `register_model_bases` before the classes
         inside = project_import(ctx, node, alias)
         if inside is not None:
             items += inside
@@ -104,9 +106,14 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
         elif library:
             ctx.imports[local] = full if name else module
         else:
+            # Not a TODO: nothing can be patched into an import. Every USE of the name is its
+            # own TODO; the comment and the diagnostic keep the import visible.
             root = module.lstrip(".").split(".")[0] or "."
             ctx.imports_unmapped[root] = ctx.imports_unmapped.get(root, 0) + 1
-            items.append(todo_item(ctx, "PY2RS010", node, f"import {full}", "import"))
+            ctx.col.diag(
+                "PY2RS010", node, f"import {full} is not mapped", construct=f"import {full}"
+            )
+            items.append(ir.CommentItem([f"// python2rust PY2RS010: import {full} is not mapped"]))
     return items
 
 
@@ -229,11 +236,35 @@ def propagate_mut(ctx: Ctx, deferred: list[Deferred]) -> None:
 
 
 # -- the module ---------------------------------------------------------------------------
+def register_model_bases(ctx: Ctx, tree: ast.Module) -> None:
+    """Imports listed in `model_bases` behave like local Pydantic base classes with that config."""
+    for node in tree.body:
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        for a in node.names:
+            options = ctx.cfg.model_bases.get(f"{'.' * node.level}{node.module or ''}.{a.name}")
+            if options is not None:
+                local = a.asname or a.name
+                keywords = [ast.keyword(arg=k, value=ast.Constant(v)) for k, v in options.items()]
+                config = ast.Call(func=ast.Name(id="ConfigDict"), args=[], keywords=keywords)
+                assign = ast.Assign(targets=[ast.Name(id="model_config")], value=config)
+                fake = ast.ClassDef(
+                    name=a.name,
+                    bases=[],
+                    keywords=[],
+                    body=[assign],
+                    decorator_list=[],
+                    type_params=[],
+                )
+                ctx.models[local] = ModelInfo(a.name, config=read_config(fake, None))
+
+
 def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
     stats: Counter[str] = Counter()
     module = ir.Module()
     module.doc, body = docstring(tree.body)
     module.uses = ctx.uses
+    register_model_bases(ctx, tree)
     for stmt in tree.body:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)

@@ -3,13 +3,9 @@
 
 use python2rust_rt as rt;
 
-fn py2rs_todo_tc5d4449a() {
-    todo!("python2rust tc5d4449a PY2RS010: import os.path at neg_imports.py:2")
-}
+// python2rust PY2RS010: import os.path is not mapped
 
-fn py2rs_todo_t0def506c() {
-    todo!("python2rust t0def506c PY2RS010: import collections.Counter at neg_imports.py:3")
-}
+// python2rust PY2RS010: import collections.Counter is not mapped
 
 pub fn root(x: f64) -> f64 {
     (x as f64).sqrt() + (x as f64).sqrt() + std::f64::consts::PI
@@ -17,4 +13,11 @@ pub fn root(x: f64) -> f64 {
 
 pub fn dump(x: i64) -> String {
     rt::json_dumps(&serde_json::json!(x))
+}
+
+pub fn count(words: Vec<String>) -> i64 {
+    todo!(
+        "python2rust tf4686f83 PY2RS019: call to unknown function Counter() at neg_imports.py:18"
+    );
+    unreachable!("count: the body ended without a return");
 }

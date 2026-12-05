@@ -15,7 +15,7 @@ NEGATIVE = {
     "neg_class": {"PY2RS013"},
     "neg_model_methods": {"PY2RS013", "PY2RS018"},
     "neg_decorator": {"PY2RS014"},
-    "neg_imports": {"PY2RS010"},
+    "neg_imports": {"PY2RS019"},  # unmapped imports surface at their use sites
     "neg_generator": {"PY2RS027"},
     "neg_scoping": {"PY2RS026", "PY2RS028"},
     "neg_unannotated": {"PY2RS006"},

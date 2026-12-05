@@ -191,6 +191,8 @@ class Config:
     )  # exception class -> Rust ExcKind path
     omit_none: bool = False  # skip None fields when serialising (Pydantic itself writes null)
     i64_models: bool = False  # accept that model ints are limited to i64 (otherwise: not clean)
+    # external model base classes: dotted name -> its model_config keys (e.g. {"extra": "forbid"})
+    model_bases: dict[str, dict] = field(default_factory=dict)
     set_type: str = "indexset"  # "indexset" | "btreeset" | "hashset" (Python sets are unordered)
     int_overflow: str = (
         "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
@@ -236,6 +238,7 @@ def load_config(path: str | None) -> Config:
         exception_map={str(k): str(v) for k, v in data.get("exception_map", {}).items()},
         omit_none=bool(data.get("omit_none", False)),
         i64_models=bool(data.get("i64_models", False)),
+        model_bases={str(k): dict(v) for k, v in data.get("model_bases", {}).items()},
         set_type=str(data.get("set_type", "indexset")),
         int_overflow=str(data.get("int_overflow", "checked")),
         max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),

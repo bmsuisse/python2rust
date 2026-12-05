@@ -212,11 +212,11 @@ def test_drift_ledger_is_info_and_grouped() -> None:
 
 
 def test_todo_ids_are_in_the_marker_and_item_todos_are_real_stubs() -> None:
-    src = "import something\n\n\ndef f(a: int) -> int:\n    import foo\n"
+    src = "LIMIT = compute()\n\n\ndef f(a: int) -> int:\n    import foo\n"
     r = translate_source(src, "m.py")
     for t in r.todos:
         assert f'todo!("python2rust {t.id} {t.code}: ' in r.rust
-    stub = next(t for t in r.todos if t.code == "PY2RS010")
+    stub = next(t for t in r.todos if t.code == "PY2RS032")
     assert (
         f"fn py2rs_todo_{stub.id}() " in r.rust
         and "todo!(" in r.rust.splitlines()[stub.rust_line - 1]

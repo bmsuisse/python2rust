@@ -3,9 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-fn py2rs_todo_t654e86b7() {
-    todo!("python2rust t654e86b7 PY2RS010: import pathlib.Path at neg_unknown_types.py:1")
-}
+// python2rust PY2RS010: import pathlib.Path is not mapped
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
