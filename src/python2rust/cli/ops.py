@@ -14,7 +14,7 @@ from typing import Any
 
 from python2rust import __version__
 from python2rust._core import get_core
-from python2rust.agent.patches import PatchStore, apply_overlay
+from python2rust.agent.patches import PatchStore, apply_overlay, gate_allowlist
 from python2rust.agent.review import apply_floor
 from python2rust.cli.inputs import Source
 from python2rust.errors import (
@@ -603,7 +603,7 @@ def run_translate(
     """
     get_core()  # a missing core is exit 3, not a per-file failure
     config = load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
-    store = PatchStore(project) if project is not None else None
+    store = PatchStore(project, gate_allowlist(config_path)) if project is not None else None
     try:
         return translate_sources(sources, config, store=store, skip=skip, per_file=per_file)
     except ImportError as exc:  # the core itself is broken

@@ -144,7 +144,15 @@ _DEFS: dict[str, Any] = {
         {
             "todo_id": {"type": "string"},
             "status": {
-                "enum": ["applied", "failed", "stale", "orphaned", "not-applied-unverified"]
+                "enum": [
+                    "applied",
+                    "failed",
+                    "stale",
+                    "orphaned",
+                    "not-applied-unverified",
+                    "rejected-by-gate",
+                    "tampered",
+                ]
             },
             "detail": _STR_OR_NULL,
         }

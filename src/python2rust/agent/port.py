@@ -418,7 +418,7 @@ def port_project(
     sources = inputs.collect(paths, stdin_filename=stdin_filename)
     config = ops.load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
     allow = gate_allowlist(config_path)
-    store = PatchStore(project)
+    store = PatchStore(project, allow)
     relaxed = (
         [
             f"anti-cheat gate rules disabled by [patch_gate] allow in {config_path}: {', '.join(allow)}"

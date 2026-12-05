@@ -62,6 +62,8 @@ GATE_RULES: dict[str, str] = {
     "#[link": "#[link], #[link_name] and #[link_section] pull in native code",
     "#[proc_macro": "#[proc_macro...] defines compile-time code that runs on the host",
     "#![": "inner attributes (#![...]) change crate-wide behaviour; only the tool's own header is allowed",
+    "cfg": "cfg!(...) and #[cfg(...)] make a patch behave differently under test or in another "
+    "configuration: the code that is tested must be the code that ships",
     "structure": "a patch must be exactly one function body or expression: unbalanced braces or brackets, "
     "or items (fn, struct, impl, mod, trait, enum, a late `use`) outside the body, are not part of a fix",
     "constant-body": "the replacement ignores every parameter the Python uses and is only a constant "
@@ -117,8 +119,9 @@ _ALWAYS_DENIED = {
     "naked_asm": "asm!",
 }
 # plain words that are only denied as a macro call, a std path or inside a `use std...` statement
-_MACRO_NAMES = {"include": "include!", "env": "env!", "asm": "asm!"}
+_MACRO_NAMES = {"include": "include!", "env": "env!", "asm": "asm!", "cfg": "cfg"}
 _ATTR_NAMES = {
+    "cfg": "cfg",
     "cfg_attr": "#[cfg_attr",
     "path": "#[path",
     "export_name": "#[export_name",
@@ -624,9 +627,12 @@ def check_id(todo_id: str) -> str:
 class PatchStore:
     """`<root>/.python2rust/patches/<todo_id>.rs` + `<todo_id>.json` metadata."""
 
-    def __init__(self, root: str | Path = "."):
+    def __init__(self, root: str | Path = ".", allow: Sequence[str] = ()):
         self.root = Path(root)
         self.dir = self.root / STATE_DIR / "patches"
+        self.allow = list(
+            allow
+        )  # the project's `[patch_gate] allow`, used when stored patches re-run the gate
 
     def exists(self) -> bool:
         return self.dir.is_dir()
@@ -636,7 +642,13 @@ class PatchStore:
         self.dir.mkdir(parents=True, exist_ok=True)
         path = self.dir / f"{todo_id}.rs"
         path.write_text(patch.strip() + "\n", encoding="utf-8")
-        record = {"todo_id": todo_id, "tool_version": __version__, "created": _now(), **meta}
+        record = {
+            "todo_id": todo_id,
+            "tool_version": __version__,
+            "created": _now(),
+            **meta,
+            "patch_sha256": sha(patch),  # a later edit of the .rs is detected, never spliced
+        }
         (self.dir / f"{todo_id}.json").write_text(
             json.dumps(record, indent=2) + "\n", encoding="utf-8"
         )
@@ -942,6 +954,25 @@ def replace_function_body(
     return replace_range(rust, source_map, todos, b0, b1, f"\n{body.strip()}\n")
 
 
+def _stored_refusal(
+    patch: str, meta: dict[str, Any], allow: Sequence[str]
+) -> dict[str, Any] | None:
+    """Why a stored patch must not be spliced (report fields), or None when it may be."""
+    if meta.get("patch_sha256") != sha(patch):
+        return {
+            "status": "tampered",
+            "detail": "the stored patch no longer matches the hash recorded when it was saved "
+            "(or has none): re-run `apply`",
+        }
+    if violations := gate(patch, allow):
+        v = violations[0]
+        return {
+            "status": "rejected-by-gate",
+            "detail": f"{v['token']} at patch line {v['line']}: {v['message']}",
+        }
+    return None
+
+
 def apply_overlay(
     rust: str,
     source_map: list[dict[str, Any]] | None,
@@ -950,11 +981,18 @@ def apply_overlay(
     file: str,
     skip: frozenset[str] = frozenset(),
     python: str | None = None,
+    allow: Sequence[str] | None = None,
 ) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     """Re-apply stored accepted patches whose TODO still exists; returns (rust, map, todos, report).
 
     `skip` names TODO ids to leave unpatched (`apply` re-fixes one TODO from the raw output).
+
+    The store is not trusted: its files are plain text anyone can edit. Every patch about to be
+    spliced must still match the hash recorded when it was saved (else status `tampered`), match its
+    Python snippet (else `stale`) and pass the anti-cheat gate under `allow` (default: the store's
+    allow-list; else `rejected-by-gate`). Such a patch is reported with the reason, never applied.
     """
+    gate_allow = store.allow if allow is None else list(allow)
     report: list[dict[str, Any]] = []
     present = {t["id"] for t in todos}
     for todo in list(todos):
@@ -973,6 +1011,9 @@ def apply_overlay(
             report.append(
                 {"todo_id": todo["id"], "status": "not-applied-unverified", "detail": None}
             )
+            continue
+        if refused := _stored_refusal(patch, meta, gate_allow):
+            report.append({"todo_id": todo["id"], **refused})
             continue
         try:
             rust, source_map, todos = splice(rust, source_map, todos, todo, patch)
@@ -995,6 +1036,12 @@ def apply_overlay(
                 )
             elif meta.get("status") != "accepted":
                 report.append({"todo_id": pid, "status": "not-applied-unverified", "detail": None})
+            elif meta.get("python_snippet_sha256") not in (None, sha(info["snippet"])):
+                report.append(
+                    {"todo_id": pid, "status": "stale", "detail": "python snippet changed"}
+                )
+            elif refused := _stored_refusal(patch, meta, gate_allow):
+                report.append({"todo_id": pid, **refused})
             else:
                 try:
                     rust, source_map, todos = replace_function_body(
