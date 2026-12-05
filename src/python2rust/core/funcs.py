@@ -18,9 +18,13 @@ MUTABLE_DEFAULTS = (ast.List, ast.Dict, ast.Set)
 Func = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def todo_item(ctx: Ctx, code: str, node: ast.AST, construct: str, kind: str = "item") -> ir.TodoItem:
+def todo_item(
+    ctx: Ctx, code: str, node: ast.AST, construct: str, kind: str = "item"
+) -> ir.TodoItem:
     """A TODO in item position: Rust has no todo!() there, so it is rendered as a line comment."""
-    return ir.TodoItem(marker=ctx.col.todo(code, node, construct, kind=kind), span=ir.span_of(node, ctx.col.file))
+    return ir.TodoItem(
+        marker=ctx.col.todo(code, node, construct, kind=kind), span=ir.span_of(node, ctx.col.file)
+    )
 
 
 def convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
@@ -38,9 +42,11 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
     """The Rust signature; raises Unsupported (the function becomes a TODO) when an annotation is missing."""
     a = node.args
     positional = a.posonlyargs + a.args
-    defaults: list[ast.expr | None] = [None] * (len(positional) - len(a.defaults)) + list(a.defaults)
-    entries = [(p, d, "pos") for p, d in zip(positional, defaults)]
-    entries += [(p, d, "kwonly") for p, d in zip(a.kwonlyargs, a.kw_defaults)]
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(a.defaults)) + list(
+        a.defaults
+    )
+    entries = [(p, d, "pos") for p, d in zip(positional, defaults, strict=False)]
+    entries += [(p, d, "kwonly") for p, d in zip(a.kwonlyargs, a.kw_defaults, strict=False)]
     missing = [p.arg for p, _, _ in entries if p.annotation is None]
     missing += [v.arg for v in (a.vararg, a.kwarg) if v is not None and v.annotation is None]
     if missing or (node.returns is None and _returns_value(node)):
@@ -50,7 +56,11 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
     for p, default, kind in entries:
         ty = mapper.map(p.annotation, f"{node.name}_{p.arg}")
         conv = convention(ctx, p.arg, ty, ana)
-        params.append(ParamSig(p.arg, local_name(p.arg), ty, conv, default, kind, p.arg in ana.mutated and not conv))
+        params.append(
+            ParamSig(
+                p.arg, local_name(p.arg), ty, conv, default, kind, p.arg in ana.mutated and not conv
+            )
+        )
         if isinstance(default, MUTABLE_DEFAULTS):
             ctx.col.diag("PY2RS033", p, f"mutable default for {p.arg}", construct=p.arg)
     for var, kind in ((a.vararg, "vararg"), (a.kwarg, "kwarg")):
@@ -59,16 +69,29 @@ def build_sig(ctx: Ctx, mapper: TypeMapper, node: Func, ana: Analysis) -> FuncSi
         inner = mapper.map(var.annotation, f"{node.name}_{var.arg}")
         ty = T("Vec", inner) if kind == "vararg" else T(MAP, STR, inner)
         params.append(ParamSig(var.arg, local_name(var.arg), ty, "", None, kind))
-        ctx.col.diag("PY2RS015", var, f"{'*' if kind == 'vararg' else '**'}{var.arg} became {ty.rust()}", construct=var.arg)
+        ctx.col.diag(
+            "PY2RS015",
+            var,
+            f"{'*' if kind == 'vararg' else '**'}{var.arg} became {ty.rust()}",
+            construct=var.arg,
+        )
     if any(d is not None for _, d, _ in entries):
-        ctx.col.diag("PY2RS016", node, f"{node.name}() has default arguments", severity="info", construct=node.name)
+        ctx.col.diag(
+            "PY2RS016",
+            node,
+            f"{node.name}() has default arguments",
+            severity="info",
+            construct=node.name,
+        )
     ret = mapper.map(node.returns, f"{node.name}_result") if node.returns is not None else UNIT
     return FuncSig(node.name, snake(node.name), params, ret)
 
 
 def _returns_value(node: Func) -> bool:
     return any(
-        isinstance(n, ast.Return) and n.value is not None and not (isinstance(n.value, ast.Constant) and n.value.value is None)
+        isinstance(n, ast.Return)
+        and n.value is not None
+        and not (isinstance(n.value, ast.Constant) and n.value.value is None)
         for n in ast.walk(node)
     )
 
@@ -97,23 +120,36 @@ def review_reason(ctx: Ctx, node: ast.AST) -> str | None:
 
 def docstring(body: list[ast.stmt]) -> tuple[list[str], list[ast.stmt]]:
     first = body[0] if body else None
-    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+    if (
+        isinstance(first, ast.Expr)
+        and isinstance(first.value, ast.Constant)
+        and isinstance(first.value.value, str)
+    ):
         return [ln.rstrip() for ln in first.value.value.strip().splitlines()], body[1:]
     return [], body
 
 
-def lower_function(ctx: Ctx, mapper: TypeMapper, node: Func, sig: FuncSig, ana: Analysis) -> list[ir.Item]:
+def lower_function(
+    ctx: Ctx, mapper: TypeMapper, node: Func, sig: FuncSig, ana: Analysis
+) -> list[ir.Item]:
     first_todo = len(ctx.col.todos)
-    items: list[ir.Item] = [todo_item(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator") for d in node.decorator_list]
+    items: list[ir.Item] = [
+        todo_item(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator")
+        for d in node.decorator_list
+    ]
     doc, body_nodes = docstring(node.body)
     gen = _is_generator(node)
+    body: list[ir.RStmt]
     if isinstance(node, ast.AsyncFunctionDef):
-        body: list[ir.RStmt] = [ir.TodoS(ctx.col.todo("PY2RS011", node, f"async def {node.name}", kind="async"))]
+        body = [ir.TodoS(ctx.col.todo("PY2RS011", node, f"async def {node.name}", kind="async"))]
     elif gen is not None:
         body = [ir.TodoS(ctx.col.todo("PY2RS027", gen, f"generator {node.name}"))]
     else:
         body = _body(ctx, mapper, node, body_nodes, sig, ana)
-    params = [ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable) for p in sig.params]
+    params = [
+        ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable)
+        for p in sig.params
+    ]
     fn = ir.Function(
         sig.rust, params, sig.ret, body, doc, "pub ",
         isinstance(node, ast.AsyncFunctionDef), span=ir.span_of(node, ctx.col.file),
@@ -122,13 +158,17 @@ def lower_function(ctx: Ctx, mapper: TypeMapper, node: Func, sig: FuncSig, ana: 
     items.append(fn)
     reason = review_reason(ctx, node)
     if reason:
-        ctx.col.diag("PY2RS030", node, f"{node.name}: {reason}", severity="info", construct=node.name)
+        ctx.col.diag(
+            "PY2RS030", node, f"{node.name}: {reason}", severity="info", construct=node.name
+        )
         for t in ctx.col.todos[first_todo:]:
             t.review_reason = reason
     return items
 
 
-def _body(ctx: Ctx, mapper: TypeMapper, node: Func, body: list[ast.stmt], sig: FuncSig, ana: Analysis) -> list[ir.RStmt]:
+def _body(
+    ctx: Ctx, mapper: TypeMapper, node: Func, body: list[ast.stmt], sig: FuncSig, ana: Analysis
+) -> list[ir.RStmt]:
     lw = StmtLowerer(ctx, mapper, sig.ret)
     lw.mutated, lw.hoist, lw.leaky = ana.mutated, ana.hoist, ana.leaky_for
     lw.container_mut = ana.method_mut | ana.attr_mut

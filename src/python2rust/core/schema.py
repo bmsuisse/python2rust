@@ -15,7 +15,15 @@ CONSTRAINT_ATTRS = {
     "multiple_of": "multiple_of", "pattern": "pattern", "min_length": "min_length",
     "max_length": "max_length", "min_items": "min_items", "max_items": "max_items",
 }  # fmt: skip
-ANNOTATED_TYPES = {"Ge": "ge", "Gt": "gt", "Le": "le", "Lt": "lt", "MinLen": "min_length", "MaxLen": "max_length", "MultipleOf": "multiple_of"}
+ANNOTATED_TYPES = {
+    "Ge": "ge",
+    "Gt": "gt",
+    "Le": "le",
+    "Lt": "lt",
+    "MinLen": "min_length",
+    "MaxLen": "max_length",
+    "MultipleOf": "multiple_of",
+}
 NATIVE = ("chrono::", "uuid::")  # utoipa knows these through its `chrono`/`uuid` features
 
 
@@ -43,7 +51,7 @@ def _first_example(kw: Mapping[str, ast.expr]) -> ast.expr | None:
         return examples.elts[0]
     extra = kw.get("json_schema_extra")
     if isinstance(extra, ast.Dict):
-        for k, v in zip(extra.keys, extra.values):
+        for k, v in zip(extra.keys, extra.values, strict=False):
             if isinstance(k, ast.Constant) and k.value == "example":
                 return v
     return None
@@ -56,11 +64,16 @@ def value_type(ty: RType) -> list[str]:
         return [f"value_type = {text.replace('serde_json::Value', 'Object')}"]
     inner = peel(ty.args[0]) if ty.name == "Option" else ty
     if inner.name == "Vec" and inner.args and inner.args[0].name == "u8":
-        return [f"value_type = {'Option<String>' if ty.name == 'Option' else 'String'}", "format = Binary"]
+        return [
+            f"value_type = {'Option<String>' if ty.name == 'Option' else 'String'}",
+            "format = Binary",
+        ]
     return []
 
 
-def field_items(ty: RType, kw: Mapping[str, ast.expr], default: ast.expr | None) -> tuple[list[str], list[str]]:
+def field_items(
+    ty: RType, kw: Mapping[str, ast.expr], default: ast.expr | None
+) -> tuple[list[str], list[str]]:
     """(attribute items, names of constraints that serde will not enforce) for one field."""
     inner = ty.args[0] if ty.name == "Option" else ty
     on_collection = peel(inner).name in ("Vec", SET, MAP)
@@ -111,13 +124,17 @@ def operation_attr(op: object) -> str:
     if rows:
         parts.append(f"responses({', '.join(rows)})")
     if op.security:
-        parts.append(f"security({', '.join(f'(\"{s}\" = [])' for s in op.security)})")
+        parts.append(f"security({', '.join(f'("{s}" = [])' for s in op.security)})")
     return f"#[utoipa::path({', '.join(parts)})]"
 
 
-def render_api_docs(modules: Mapping[str, Sequence[str]], root: str = "crate", name: str = "ApiDoc") -> str:
+def render_api_docs(
+    modules: Mapping[str, Sequence[str]], root: str = "crate", name: str = "ApiDoc"
+) -> str:
     """The `api_docs.rs` registry: an OpenApi derive listing every generated schema."""
-    paths = [f"{root}::{mod}::{schema}" for mod, schemas in sorted(modules.items()) for schema in schemas]
+    paths = [
+        f"{root}::{mod}::{schema}" for mod, schemas in sorted(modules.items()) for schema in schemas
+    ]
     listing = ",\n            ".join(paths)
     return (
         "use utoipa::OpenApi;\n\n"

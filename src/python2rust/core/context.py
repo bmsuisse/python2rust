@@ -76,7 +76,9 @@ class Ctx:
     sigs: dict[str, FuncSig] = field(default_factory=dict)
     models: dict[str, ModelInfo] = field(default_factory=dict)
     enums: dict[str, EnumInfo] = field(default_factory=dict)
-    lit_enums: dict[str, dict[object, str]] = field(default_factory=dict)  # rust enum -> value -> variant
+    lit_enums: dict[str, dict[object, str]] = field(
+        default_factory=dict
+    )  # rust enum -> value -> variant
     unions: dict[str, list[tuple[str, RType]]] = field(default_factory=dict)  # untagged enums
     aliases: dict[str, RType] = field(default_factory=dict)
     consts: dict[str, ConstInfo] = field(default_factory=dict)
@@ -84,14 +86,16 @@ class Ctx:
     opaque: set[str] = field(default_factory=set)  # names imported through import_map
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
-    alias_meta: dict[str, list[ast.expr]] = field(default_factory=dict)  # Annotated[...] metadata of aliases
+    alias_meta: dict[str, list[ast.expr]] = field(
+        default_factory=dict
+    )  # Annotated[...] metadata of aliases
     _comments: list[tuple[int, str]] = field(default_factory=list)
 
     def load_comments(self) -> None:
         """Collect whole-line comments so they can be re-attached before the next statement."""
         try:
             tokens = list(tokenize.generate_tokens(io.StringIO(self.col.source).readline))
-        except (tokenize.TokenError, SyntaxError):
+        except tokenize.TokenError, SyntaxError:
             return
         lines = self.col.source.splitlines()
         for tok in tokens:

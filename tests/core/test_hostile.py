@@ -14,7 +14,9 @@ def test_syntax_error_is_a_diagnostic() -> None:
     assert r.stats["todo_count"] == 0
 
 
-@pytest.mark.parametrize("source", ["", "\n\n", "# only a comment\n", '"""just a docstring"""\n', "\x00"])
+@pytest.mark.parametrize(
+    "source", ["", "\n\n", "# only a comment\n", '"""just a docstring"""\n', "\x00"]
+)
 def test_empty_and_odd_files(source: str) -> None:
     r = translate_source(source, "e.py")
     assert isinstance(r.rust, str) and r.rust.endswith("\n")
@@ -24,7 +26,9 @@ def test_empty_and_odd_files(source: str) -> None:
 def test_pep758_except_without_parentheses_parses() -> None:
     src = "def f(s: str) -> int:\n    try:\n        return int(s)\n    except ValueError, TypeError:\n        return 0\n"
     r = translate_source(src, "p.py")
-    assert not any(d.code == "PY2RS001" for d in r.diagnostics) and {t.code for t in r.todos} == {"PY2RS012"}
+    assert not any(d.code == "PY2RS001" for d in r.diagnostics) and {t.code for t in r.todos} == {
+        "PY2RS012"
+    }
 
 
 def test_deep_nesting_does_not_raise() -> None:
@@ -32,8 +36,16 @@ def test_deep_nesting_does_not_raise() -> None:
     r1 = translate_source(f"X = {expr}\n\n\ndef f() -> int:\n    return {expr}\n", "d.py")
     body = "    return 1\n"
     for i in range(60):
-        body = f"{'    ' * (i + 1)}if True:\n" + body.replace("    return", "    " + "    return", 1) if False else body
-    nested = "def g(x: int) -> int:\n" + "".join(f"{'    ' * (i + 1)}if x > {i}:\n" for i in range(60)) + f"{'    ' * 61}return x\n    return 0\n"
+        body = (
+            f"{'    ' * (i + 1)}if True:\n" + body.replace("    return", "    " + "    return", 1)
+            if False
+            else body
+        )
+    nested = (
+        "def g(x: int) -> int:\n"
+        + "".join(f"{'    ' * (i + 1)}if x > {i}:\n" for i in range(60))
+        + f"{'    ' * 61}return x\n    return 0\n"
+    )
     r2 = translate_source(nested, "n.py")
     chain = "def h(x: int) -> int:\n    return " + " + ".join(["x"] * 400) + "\n"
     r3 = translate_source(chain, "c.py")
@@ -50,7 +62,9 @@ def test_huge_literals() -> None:
     items = ", ".join(str(i) for i in range(5000))
     r = translate_source(f"BIG = [{items}]\n\n\ndef n() -> int:\n    return {10**30}\n", "h.py")
     assert "BIG" in r.rust
-    assert any(t.code == "PY2RS009" for t in r.todos)  # i64 overflow literal is a TODO, not a wrong number
+    assert any(
+        t.code == "PY2RS009" for t in r.todos
+    )  # i64 overflow literal is a TODO, not a wrong number
 
 
 def test_unicode_identifiers_and_strings() -> None:

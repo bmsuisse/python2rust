@@ -85,7 +85,9 @@ CASES: list[tuple[str, list[Any], Any]] = [  # (function, python args, expected 
 
 
 def _load_reference() -> types.ModuleType:
-    spec = importlib.util.spec_from_file_location("equiv_semantics_ref", DATA / "equiv_semantics.py")
+    spec = importlib.util.spec_from_file_location(
+        "equiv_semantics_ref", DATA / "equiv_semantics.py"
+    )
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -96,12 +98,14 @@ def rust_value(value: Any, ann: Any) -> str:
     """Rust source for `value`, typed by the Python annotation `ann`."""
     origin, args = typing.get_origin(ann), typing.get_args(ann)
     if origin in (types.UnionType, typing.Union):
-        inner = [a for a in args if a is not type(None)][0]
+        inner = next(a for a in args if a is not type(None))
         return "None" if value is None else f"Some({rust_value(value, inner)})"
     if origin is list:
         return f"vec![{', '.join(rust_value(v, args[0]) for v in value)}]"
     if origin is dict:
-        pairs = ", ".join(f"({rust_value(k, args[0])}, {rust_value(v, args[1])})" for k, v in value.items())
+        pairs = ", ".join(
+            f"({rust_value(k, args[0])}, {rust_value(v, args[1])})" for k, v in value.items()
+        )
         return f"IndexMap::from([{pairs}])" if pairs else "IndexMap::new()"
     if ann is bool:
         return "true" if value else "false"
@@ -117,7 +121,7 @@ def rust_value(value: Any, ann: Any) -> str:
 def expected(ref: types.ModuleType, name: str, args: list[Any]) -> str:
     try:
         return json.dumps(getattr(ref, name)(*args), ensure_ascii=False)
-    except Exception:  # noqa: BLE001 - any Python exception corresponds to a Rust panic
+    except Exception:
         return PANIC
 
 
@@ -131,10 +135,10 @@ def _harness() -> str:
     for name, args, _ in CASES:
         hints = typing.get_type_hints(getattr(ref, name))
         params = [p for p in hints if p != "return"]
-        call = ", ".join(rust_value(a, hints[p]) for a, p in zip(args, params))
+        call = ", ".join(rust_value(a, hints[p]) for a, p in zip(args, params, strict=False))
         lines.append(
-            f"    println!(\"{{}}\", std::panic::catch_unwind(|| serde_json::to_string(&equiv_semantics::{name}({call})).unwrap())"
-            f".unwrap_or_else(|_| \"{PANIC}\".to_string()));"
+            f'    println!("{{}}", std::panic::catch_unwind(|| serde_json::to_string(&equiv_semantics::{name}({call})).unwrap())'
+            f'.unwrap_or_else(|_| "{PANIC}".to_string()));'
         )
     return "\n".join(lines) + "\n}\n"
 
@@ -144,18 +148,22 @@ def test_rust_agrees_with_python(mode: str, tmp_path: Path, target_dir: Path) ->
     if mode != "checked":
         pytest.skip("only the default (checked) policy detects overflow")
     ref = _load_reference()
-    result = translate_source((DATA / "equiv_semantics.py").read_text(encoding="utf-8"), "equiv_semantics.py", Config())
+    result = translate_source(
+        (DATA / "equiv_semantics.py").read_text(encoding="utf-8"), "equiv_semantics.py", Config()
+    )
     assert not result.todos, [(t.code, t.line, t.python_snippet) for t in result.todos]
     out = run_binary({"equiv_semantics": result.rust}, _harness(), tmp_path, target_dir)
     assert len(out) == len(CASES), out
     mismatches = []
-    for (name, args, hand), got in zip(CASES, out):
+    for (name, args, hand), got in zip(CASES, out, strict=False):
         want = expected(ref, name, args)
         if hand == OVERFLOW:  # Python succeeds; the Rust side must refuse instead of wrapping
             assert want != PANIC, (name, args)
             want = PANIC
         elif hand is not None:  # hand-computed value must equal what Python itself says
-            assert canonical(json.dumps(hand, ensure_ascii=False) if hand != PANIC else PANIC) == canonical(want), (name, args, hand, want)
+            assert canonical(
+                json.dumps(hand, ensure_ascii=False) if hand != PANIC else PANIC
+            ) == canonical(want), (name, args, hand, want)
         if canonical(got) != canonical(want):
             mismatches.append((name, args, got, want))
     assert not mismatches, "\n".join(map(str, mismatches[:15]))
@@ -163,5 +171,9 @@ def test_rust_agrees_with_python(mode: str, tmp_path: Path, target_dir: Path) ->
 
 def test_every_reference_function_has_cases() -> None:
     ref = _load_reference()
-    funcs = {n for n, f in vars(ref).items() if isinstance(f, types.FunctionType) and f.__module__ == ref.__name__}
+    funcs = {
+        n
+        for n, f in vars(ref).items()
+        if isinstance(f, types.FunctionType) and f.__module__ == ref.__name__
+    }
     assert funcs <= {c[0] for c in CASES}, funcs - {c[0] for c in CASES}

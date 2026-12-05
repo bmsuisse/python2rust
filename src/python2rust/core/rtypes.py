@@ -88,7 +88,7 @@ def compatible(a: RType, b: RType) -> bool:
         return compatible(arg(a), b)
     if a.name != b.name or len(a.args) != len(b.args):
         return False
-    return all(compatible(x, y) for x, y in zip(a.args, b.args))
+    return all(compatible(x, y) for x, y in zip(a.args, b.args, strict=False))
 
 
 def unify(a: RType, b: RType) -> RType:

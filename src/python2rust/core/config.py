@@ -41,15 +41,21 @@ class Config:
     """
 
     import_map: dict[str, str] = field(default_factory=dict)
-    library_map: dict[str, dict[str, str]] = field(default_factory=lambda: dict(DEFAULT_LIBRARY_MAP))
+    library_map: dict[str, dict[str, str]] = field(
+        default_factory=lambda: dict(DEFAULT_LIBRARY_MAP)
+    )
     type_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TYPE_MAP))
     review_patterns: tuple[str, ...] = DEFAULT_REVIEW_PATTERNS
     profile: str | None = None  # "fastapi" turns schema generation on by default
     schema: str | None = None  # "utoipa" | "none"; None = by profile
-    query_models: tuple[str, ...] = ()  # models used as query parameters: IntoParams instead of ToSchema
+    query_models: tuple[
+        str, ...
+    ] = ()  # models used as query parameters: IntoParams instead of ToSchema
     format: bool = True
     vendor_runtime: bool = False
-    int_overflow: str = "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
+    int_overflow: str = (
+        "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
+    )
     max_source_bytes: int = 4_000_000
     max_depth: int = 250  # AST nesting depth per top-level statement
 
@@ -77,7 +83,10 @@ def load_config(path: str | None) -> Config:
     return Config(
         import_map={str(k): str(v) for k, v in data.get("import_map", {}).items()},
         library_map=library,
-        type_map={**DEFAULT_TYPE_MAP, **{str(k): str(v) for k, v in data.get("type_map", {}).items()}},
+        type_map={
+            **DEFAULT_TYPE_MAP,
+            **{str(k): str(v) for k, v in data.get("type_map", {}).items()},
+        },
         review_patterns=patterns,
         profile=data.get("profile"),
         schema=data.get("schema"),

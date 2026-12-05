@@ -45,7 +45,9 @@ def _norm(text: str) -> str:
 def test_golden(name: str, have_rustfmt: bool) -> None:
     if not have_rustfmt:
         pytest.skip("rustfmt not installed: goldens are rustfmt output")
-    result = translate_source((DATA / f"{name}.py").read_text(encoding="utf-8"), f"{name}.py", config_for(name))
+    result = translate_source(
+        (DATA / f"{name}.py").read_text(encoding="utf-8"), f"{name}.py", config_for(name)
+    )
     golden = DATA / f"{name}.rs"
     if UPDATE or not golden.exists():
         golden.write_text(result.rust, encoding="utf-8")
@@ -54,17 +56,24 @@ def test_golden(name: str, have_rustfmt: bool) -> None:
 
 @pytest.mark.parametrize("name", CASES)
 def test_todo_expectations(name: str) -> None:
-    result = translate_source((DATA / f"{name}.py").read_text(encoding="utf-8"), f"{name}.py", config_for(name))
+    result = translate_source(
+        (DATA / f"{name}.py").read_text(encoding="utf-8"), f"{name}.py", config_for(name)
+    )
     codes = {t.code for t in result.todos}
     if name in NEGATIVE:
         assert NEGATIVE[name] <= {d.code for d in result.diagnostics}, name
         assert result.todos, f"{name} must produce a TODO"
         assert NEGATIVE[name] <= codes or name in {"neg_try"} | {"neg_unannotated"}, (name, codes)
     else:
-        assert not result.todos, f"{name}: unexpected TODOs {[(t.code, t.line) for t in result.todos]}"
+        assert not result.todos, (
+            f"{name}: unexpected TODOs {[(t.code, t.line) for t in result.todos]}"
+        )
     for t in result.todos:  # every TODO is locatable in the output
         assert t.rust_line > 0 and t.python_snippet and t.id.startswith("t"), (name, t)
-        assert t.rust_context and "python2rust" in result.rust.splitlines()[t.rust_line - 1], (name, t)
+        assert t.rust_context and "python2rust" in result.rust.splitlines()[t.rust_line - 1], (
+            name,
+            t,
+        )
 
 
 def test_corpus_size() -> None:

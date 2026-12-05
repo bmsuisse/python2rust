@@ -29,7 +29,9 @@ def have_cargo() -> bool:
     return shutil.which("cargo") is not None and shutil.which("rustc") is not None
 
 
-def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str], with_rt: bool) -> dict[str, list[str]]:
+def _run_check(
+    modules: dict[str, str], workdir: Path, env: dict[str, str], with_rt: bool
+) -> dict[str, list[str]]:
     (workdir / "src").mkdir(parents=True, exist_ok=True)
     dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n' if with_rt else ""
     (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
@@ -42,7 +44,9 @@ def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str], with
     base = ["cargo", "check", "--message-format=short", "--color=never"]
     done = None
     for extra in (["--offline"], []):
-        done = subprocess.run(base + extra, cwd=workdir, env=env, capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            base + extra, cwd=workdir, env=env, capture_output=True, text=True, check=False
+        )
         if done.returncode == 0 or "src/" in done.stderr:
             break
     assert done is not None
@@ -57,7 +61,10 @@ def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str], with
 
 
 def check_modules(
-    modules: dict[str, str], workdir: Path, target_dir: Path | None = None, with_runtime_crate: bool = True
+    modules: dict[str, str],
+    workdir: Path,
+    target_dir: Path | None = None,
+    with_runtime_crate: bool = True,
 ) -> dict[str, list[str]]:
     """`cargo check` every module; returns module -> compiler error lines (empty = clean).
 
@@ -90,7 +97,12 @@ def run_binary(modules: dict[str, str], main_rs: str, workdir: Path, target_dir:
     (workdir / "src" / "main.rs").write_text(main_rs)
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
     done = subprocess.run(
-        ["cargo", "run", "--quiet", "--color=never"], cwd=workdir, env=env, capture_output=True, text=True, check=False
+        ["cargo", "run", "--quiet", "--color=never"],
+        cwd=workdir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if done.returncode != 0:
         raise RuntimeError(f"cargo run failed:\n{done.stderr[-3000:]}")

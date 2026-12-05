@@ -15,7 +15,18 @@ from . import ir
 from .context import Ctx
 from .names import mangle, snake
 from .rtypes import (
-    BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, peel,
+    BOOL,
+    FLOAT,
+    INT,
+    MAP,
+    SET,
+    STR,
+    UNIT,
+    VALUE,
+    RType,
+    T,
+    arg,
+    peel,
 )  # fmt: skip
 from .types import TypeMapper
 
@@ -25,7 +36,9 @@ SIMPLE_LOCAL = re.compile(r"[a-z_][a-z0-9_]*")
 class Unsupported(Exception):
     """Raised by lowering code; the nearest statement (or item) becomes a todo!()."""
 
-    def __init__(self, code: str, construct: str, node: ast.AST | None = None, hint: str | None = None):
+    def __init__(
+        self, code: str, construct: str, node: ast.AST | None = None, hint: str | None = None
+    ):
         super().__init__(construct)
         self.code, self.construct, self.node, self.hint = code, construct, node, hint
 
@@ -58,7 +71,9 @@ def bin_(op: str, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.Bin:
 
 def _is_ref_item(e: ir.RExpr) -> bool:
     """Literals and const/static items are already `&T` in Rust."""
-    return (isinstance(e, ir.Lit) and e.kind in ("str", "bytes")) or (isinstance(e, ir.Path) and e.borrowed)
+    return (isinstance(e, ir.Lit) and e.kind in ("str", "bytes")) or (
+        isinstance(e, ir.Path) and e.borrowed
+    )
 
 
 def is_none(e: ir.RExpr) -> bool:
@@ -112,11 +127,16 @@ class Lowerer:
                 return ir.Lit(kind="none", ty=target, span=e.span)
             if peel(e.ty).name == "Option":
                 return e
-            return ir.Call(func=ir.Path(path="Some"), args=[self.coerce(e, arg(target))], ty=target, span=e.span)
+            return ir.Call(
+                func=ir.Path(path="Some"),
+                args=[self.coerce(e, arg(target))],
+                ty=target,
+                span=e.span,
+            )
         ty = peel(e.ty)
         if target == FLOAT and ty == INT:
-            if isinstance(e, ir.Lit):
-                return ir.lit("float", float(e.value), FLOAT, e.span)  # type: ignore[arg-type]
+            if (n := ir.lit_int(e)) is not None:
+                return ir.lit("float", float(n), FLOAT, e.span)
             return ir.Cast(operand=e, ty=FLOAT, span=e.span)
         if target.name in self.ctx.lit_enums and isinstance(e, ir.Lit) and e.kind == "str":
             variant = self.ctx.lit_enums[target.name].get(e.value)
@@ -125,7 +145,12 @@ class Lowerer:
         if target.name in self.ctx.unions and ty != target:
             for vname, vty in self.ctx.unions[target.name]:
                 if vty == ty:
-                    return ir.Call(func=ir.Path(path=f"{target.name}::{vname}"), args=[e], ty=target, span=e.span)
+                    return ir.Call(
+                        func=ir.Path(path=f"{target.name}::{vname}"),
+                        args=[e],
+                        ty=target,
+                        span=e.span,
+                    )
         if target.name.startswith(VALUE.name) and not ty.name.startswith(VALUE.name) and ty.known:
             return ir.Macro(name="json", args=[e], ty=VALUE, span=e.span)
         return e
@@ -172,16 +197,24 @@ class Lowerer:
         if inner == STR:
             ref = ir.method(e, "as_deref", ty=T("Option", STR))
             test = not_(ir.method(ir.Var(name="s", ty=T("&", STR)), "is_empty", ty=BOOL))
-            return ir.method(ref, "is_some_and", ir.Closure(params=[ir.PVar("s")], body=test), ty=BOOL)
+            return ir.method(
+                ref, "is_some_and", ir.Closure(params=[ir.PVar("s")], body=test), ty=BOOL
+            )
         if inner in (INT, FLOAT, BOOL):
             zero = {INT: int_lit(0), FLOAT: ir.lit("float", 0.0, FLOAT)}.get(inner)
-            by_value = ir.Var(name="v", ty=inner)  # is_some_and consumes the Option: the closure gets T
+            by_value = ir.Var(
+                name="v", ty=inner
+            )  # is_some_and consumes the Option: the closure gets T
             body = bin_("!=", by_value, zero, BOOL) if zero else by_value
-            return ir.method(e, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=body), ty=BOOL)
+            return ir.method(
+                e, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=body), ty=BOOL
+            )
         if inner.name in ("Vec", MAP, SET):
             test = not_(ir.method(v, "is_empty", ty=BOOL))
             as_ref = ir.method(e, "as_ref", ty=T("Option", T("&", inner)))
-            return ir.method(as_ref, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=test), ty=BOOL)
+            return ir.method(
+                as_ref, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=test), ty=BOOL
+            )
         return ir.method(e, "is_some", ty=BOOL)
 
     def as_iter(self, e: ir.RExpr, node: ast.AST | None = None) -> ir.RExpr:

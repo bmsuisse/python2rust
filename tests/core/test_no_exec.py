@@ -12,7 +12,7 @@ from conftest import ROOT
 
 from python2rust.core import Config, translate_source
 
-HOSTILE = '''
+HOSTILE = """
 import definitely_missing_module_xyz
 import os, sys
 print("PWNED: top-level print")
@@ -54,14 +54,14 @@ assert False, "assertion ran"
 1 / 0
 while True:
     pass
-'''
+"""
 
 
 def test_translation_has_no_side_effects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     calls: list[str] = []
 
-    def boom(name: str):  # noqa: ANN202
+    def boom(name: str):
         def inner(*a: object, **k: object) -> None:
             calls.append(name)
             raise AssertionError(f"translator called {name}")
@@ -70,16 +70,18 @@ def test_translation_has_no_side_effects(tmp_path: Path, monkeypatch: pytest.Mon
 
     real_import = builtins.__import__
 
-    def watching_import(name: str, *a: object, **k: object):  # noqa: ANN202
+    def watching_import(name: str, *a: object, **k: object):
         if "definitely_missing" in name:
             calls.append(f"import {name}")
         return real_import(name, *a, **k)
 
     real_exec, real_eval = builtins.exec, builtins.eval
 
-    def watching(name: str, real):  # noqa: ANN202
-        def inner(source, *a: object, **k: object):  # noqa: ANN202
-            if isinstance(source, str | bytes):  # code objects come from the import system (stdlib), not from input
+    def watching(name: str, real):
+        def inner(source, *a: object, **k: object):
+            if isinstance(
+                source, str | bytes
+            ):  # code objects come from the import system (stdlib), not from input
                 calls.append(name)
                 raise AssertionError(f"translator evaluated text with {name}")
             return real(source, *a, **k)
@@ -101,7 +103,9 @@ def test_translation_has_no_side_effects(tmp_path: Path, monkeypatch: pytest.Mon
     assert result.rust and not any(d.code == "PY2RS001" for d in result.diagnostics)
 
 
-FORBIDDEN_CALLS = re.compile(r"(?<![\w.])(exec|eval|compile|__import__)\(|importlib\.import_module|runpy|\bpickle\b|\bmarshal\b")
+FORBIDDEN_CALLS = re.compile(
+    r"(?<![\w.])(exec|eval|compile|__import__)\(|importlib\.import_module|runpy|\bpickle\b|\bmarshal\b"
+)
 
 
 def test_core_source_never_executes_input() -> None:
@@ -112,11 +116,17 @@ def test_core_source_never_executes_input() -> None:
             if FORBIDDEN_CALLS.search(line) and not line.lstrip().startswith("#"):
                 hits.append(f"{path.name}:{n}: {line.strip()}")
     assert not hits, hits
-    users = {p.name for p in (ROOT / "src" / "python2rust" / "core").glob("*.py") if "subprocess" in p.read_text(encoding="utf-8")}
+    users = {
+        p.name
+        for p in (ROOT / "src" / "python2rust" / "core").glob("*.py")
+        if "subprocess" in p.read_text(encoding="utf-8")
+    }
     assert users == {"translate.py"}
 
 
-def test_string_annotations_are_parsed_not_evaluated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_string_annotations_are_parsed_not_evaluated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.chdir(tmp_path)
     src = "def f(a: \"__import__('os').system('touch pwned.txt')\") -> int:\n    return 1\n"
     translate_source(src, "s.py", Config(format=False))

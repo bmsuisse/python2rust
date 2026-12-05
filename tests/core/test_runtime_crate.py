@@ -19,6 +19,13 @@ def test_runtime_source_is_the_crate_source() -> None:
 @pytest.mark.rustc
 def test_cargo_test_passes(tmp_path: Path, target_dir: Path) -> None:
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
-    done = subprocess.run(["cargo", "test", "--quiet"], cwd=ROOT / "rt", env=env, capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        ["cargo", "test", "--quiet"],
+        cwd=ROOT / "rt",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-1500:]
     assert "test result: ok" in done.stdout

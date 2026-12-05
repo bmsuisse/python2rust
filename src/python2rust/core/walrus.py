@@ -24,7 +24,8 @@ class _Hoister(ast.NodeTransformer):
 
     def visit_BoolOp(self, node: ast.BoolOp) -> ast.AST:
         node.values[0] = self.visit(node.values[0])
-        node.values[1:] = [self._guarded(v) for v in node.values[1:]]
+        for i in range(1, len(node.values)):
+            self._guarded(node.values[i])
         return node
 
     def visit_IfExp(self, node: ast.IfExp) -> ast.AST:
@@ -33,7 +34,20 @@ class _Hoister(ast.NodeTransformer):
         self._guarded(node.orelse)
         return node
 
-    visit_Lambda = visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _guarded  # type: ignore[assignment]
+    def visit_Lambda(self, node: ast.Lambda) -> ast.AST:
+        return self._guarded(node)
+
+    def visit_ListComp(self, node: ast.ListComp) -> ast.AST:
+        return self._guarded(node)
+
+    def visit_SetComp(self, node: ast.SetComp) -> ast.AST:
+        return self._guarded(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> ast.AST:
+        return self._guarded(node)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> ast.AST:
+        return self._guarded(node)
 
 
 def hoist_walrus(test: ast.expr) -> tuple[list[tuple[str, ast.expr]], ast.expr] | None:

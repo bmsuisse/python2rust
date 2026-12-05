@@ -6,8 +6,8 @@ from .schema import render_api_docs
 from .translate import TranslateResult, format_rust, runtime_source, translate_source
 
 __all__ = [
-    "Config",
     "DIAGNOSTIC_CODES",
+    "Config",
     "Diagnostic",
     "Todo",
     "TranslateResult",

@@ -6,10 +6,25 @@ import ast
 
 from . import fstrings, ir
 from .calls import CallLowerer, expect
-from .lowerer import Unsupported, Var, local_name
 from .emit import expr as expr_text
+from .lowerer import Unsupported, Var, local_name
 from .names import camel
-from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, compatible, peel, unify
+from .rtypes import (
+    BOOL,
+    FLOAT,
+    INT,
+    MAP,
+    SET,
+    STR,
+    UNIT,
+    UNKNOWN,
+    RType,
+    T,
+    arg,
+    compatible,
+    peel,
+    unify,
+)
 from .walrus import hoist_walrus
 
 ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
@@ -39,7 +54,7 @@ def _root(node: ast.expr) -> str | None:
 
 
 class StmtLowerer(CallLowerer):
-    def __init__(self, *a, **kw) -> None:  # noqa: ANN002, ANN003
+    def __init__(self, *a, **kw) -> None:
         super().__init__(*a, **kw)
         self.hoisted: dict[str, Var] = {}
         self.leaky: set[str] = set()
@@ -50,7 +65,9 @@ class StmtLowerer(CallLowerer):
         out: list[ir.RStmt] = []
         prev = after
         for i, s in enumerate(stmts):
-            out += [ir.CommentS(c[3:], span=self.sp(s)) for c in self.ctx.take_comments(prev, s.lineno)]
+            out += [
+                ir.CommentS(c[3:], span=self.sp(s)) for c in self.ctx.take_comments(prev, s.lineno)
+            ]
             prev = s.end_lineno or s.lineno
             depth = len(self.frames)
             try:
@@ -58,7 +75,7 @@ class StmtLowerer(CallLowerer):
             except Unsupported as exc:
                 del self.frames[depth:]
                 made = self._failed(s, exc.code, exc.construct, exc.node, exc.hint)
-            except Exception as exc:  # noqa: BLE001 - never lose the whole file to one statement
+            except Exception as exc:
                 del self.frames[depth:]
                 made = self._failed(s, "PY2RS002", f"{type(exc).__name__}: {exc}"[:120], s, None)
             for st in made:
@@ -67,10 +84,18 @@ class StmtLowerer(CallLowerer):
             out += made
         return out
 
-    def _failed(self, s: ast.stmt, code: str, construct: str, node: ast.AST | None, hint: str | None) -> list[ir.RStmt]:
+    def _failed(
+        self, s: ast.stmt, code: str, construct: str, node: ast.AST | None, hint: str | None
+    ) -> list[ir.RStmt]:
         marker = self.ctx.col.todo(code, node or s, construct, hint=hint)
         todo = ir.TodoX(marker=marker)
-        targets = s.targets if isinstance(s, ast.Assign) else [s.target] if isinstance(s, ast.AnnAssign) else []
+        targets = (
+            s.targets
+            if isinstance(s, ast.Assign)
+            else [s.target]
+            if isinstance(s, ast.AnnAssign)
+            else []
+        )
         names = [t.id for t in targets if isinstance(t, ast.Name)]
         if len(names) == 1 and len(targets) == 1:
             var = self.lookup(names[0])
@@ -117,7 +142,9 @@ class StmtLowerer(CallLowerer):
         return [ir.ExprS(self.expr(s.value))]
 
     def st_Return(self, s: ast.Return, tail: bool = False) -> list[ir.RStmt]:
-        if s.value is None or (isinstance(s.value, ast.Constant) and s.value.value is None and self.ret == UNIT):
+        if s.value is None or (
+            isinstance(s.value, ast.Constant) and s.value.value is None and self.ret == UNIT
+        ):
             return [] if tail else [ir.Return(None)]
         if self.ret == UNIT:
             raise Unsupported("PY2RS038", "return with a value in a function returning None", s)
@@ -139,7 +166,9 @@ class StmtLowerer(CallLowerer):
             if kind == MAP:
                 out.append(ir.ExprS(ir.method(base, "shift_remove", self.ref_of(key))))
             elif kind == "Vec":
-                pos = ir.rt("idx", key, ir.method(ir.dup(base), "len", ty=T("usize")), ty=T("usize"))
+                pos = ir.rt(
+                    "idx", key, ir.method(ir.dup(base), "len", ty=T("usize")), ty=T("usize")
+                )
                 out.append(ir.ExprS(ir.method(base, "remove", pos)))
             else:
                 raise Unsupported("PY2RS003", f"del on {peel(base.ty).rust()}", s)
@@ -198,7 +227,11 @@ class StmtLowerer(CallLowerer):
         names = {_root(value)} | {t.id for t in targets if isinstance(t, ast.Name)}
         hit = names & self.container_mut
         if hit:
-            raise Unsupported("PY2RS040", f"aliasing of mutable {ty.rust()} ({sorted(n for n in hit if n)[0]} is mutated in place)", value)
+            raise Unsupported(
+                "PY2RS040",
+                f"aliasing of mutable {ty.rust()} ({sorted(n for n in hit if n)[0]} is mutated in place)",
+                value,
+            )
 
     def st_Assign(self, s: ast.Assign) -> list[ir.RStmt]:
         value = self.expr(s.value)
@@ -206,7 +239,11 @@ class StmtLowerer(CallLowerer):
         out: list[ir.RStmt] = []
         for i, target in enumerate(s.targets):
             e = value if i == 0 else ir.dup(value)
-            out += self._unpack(target, e, s) if isinstance(target, (ast.Tuple, ast.List)) else self.assign_to(target, e)
+            out += (
+                self._unpack(target, e, s)
+                if isinstance(target, (ast.Tuple, ast.List))
+                else self.assign_to(target, e)
+            )
         return out
 
     def _unpack(self, target: ast.Tuple | ast.List, e: ir.RExpr, s: ast.stmt) -> list[ir.RStmt]:
@@ -216,12 +253,17 @@ class StmtLowerer(CallLowerer):
         if ty.name != "tuple" or len(ty.args) != len(target.elts):
             raise Unsupported("PY2RS019", f"unpacking a value of type {ty.rust()}", s)
         names = [x for x in target.elts if isinstance(x, ast.Name)]
-        if len(names) == len(target.elts) and all(not self.lookup(n.id) and n.id not in self.hoist for n in names):
-            pats = [ir.PVar(self.declare(n.id, t).rust, n.id in self.mutated) for n, t in zip(names, ty.args)]
+        if len(names) == len(target.elts) and all(
+            not self.lookup(n.id) and n.id not in self.hoist for n in names
+        ):
+            pats = [
+                ir.PVar(self.declare(n.id, t).rust, n.id in self.mutated)
+                for n, t in zip(names, ty.args, strict=False)
+            ]
             return [ir.Let(ir.PTuple(list(pats)), ty if ty.known else None, e)]
         temps = [self._tmp_name() for _ in target.elts]
         out: list[ir.RStmt] = [ir.Let(ir.PTuple([ir.PVar(t) for t in temps]), None, e)]
-        for x, tmp, t in zip(target.elts, temps, ty.args):
+        for x, tmp, t in zip(target.elts, temps, ty.args, strict=False):
             out += self.assign_to(x, ir.Var(name=tmp, ty=t))
         return out
 
@@ -240,8 +282,15 @@ class StmtLowerer(CallLowerer):
         if isinstance(tgt, ast.Subscript) and not isinstance(tgt.slice, ast.Slice):
             base = self.expr(tgt.value)
             if peel(base.ty).name == MAP and op in ARITH_SYM and arg(base.ty, 1) in (INT, FLOAT):
-                got = expect(ir.method(base, "get_mut", self.ref_of(self.expr(tgt.slice))), "KeyError", arg(base.ty, 1))
-                slot, value = ir.Deref(operand=got, ty=arg(base.ty, 1)), self.coerce(rhs, arg(base.ty, 1))
+                got = expect(
+                    ir.method(base, "get_mut", self.ref_of(self.expr(tgt.slice))),
+                    "KeyError",
+                    arg(base.ty, 1),
+                )
+                slot, value = (
+                    ir.Deref(operand=got, ty=arg(base.ty, 1)),
+                    self.coerce(rhs, arg(base.ty, 1)),
+                )
                 if arg(base.ty, 1) == INT and self.ctx.cfg.int_overflow != "native":
                     return [ir.Assign(slot, self.int_op(ARITH_SYM[op], ir.dup(slot), value, s))]
                 return [ir.Assign(slot, value, f"{ARITH_SYM[op]}=")]
@@ -251,12 +300,21 @@ class StmtLowerer(CallLowerer):
             return [*pre, *self._aug(s, op, tgt, cur, tc, tr, rhs)]
         return self._aug(s, op, tgt, cur, tc, tr, rhs)
 
-    def _aug(self, s: ast.AugAssign, op: type, tgt: ast.expr, cur: ir.RExpr, tc: RType, tr: RType, rhs: ir.RExpr) -> list[ir.RStmt]:
+    def _aug(
+        self,
+        s: ast.AugAssign,
+        op: type,
+        tgt: ast.expr,
+        cur: ir.RExpr,
+        tc: RType,
+        tr: RType,
+        rhs: ir.RExpr,
+    ) -> list[ir.RStmt]:
         if tc == STR and op is ast.Add and tr == STR:
             return [ir.ExprS(ir.method(cur, "push_str", self.as_str(rhs)))]
         if tc.name == "Vec" and op is ast.Add:
             return [ir.ExprS(ir.method(cur, "extend", self.as_iter(rhs, s)))]
-        if op in ARITH_SYM and tc in (INT, FLOAT) and tr in (INT, FLOAT) and (tc == tr or tc == FLOAT):
+        if op in ARITH_SYM and tc in (INT, FLOAT) and tr in (INT, FLOAT) and (tc in (tr, FLOAT)):
             if tc == INT and self.ctx.cfg.int_overflow != "native":
                 return [ir.Assign(cur, self.int_op(ARITH_SYM[op], ir.dup(cur), rhs, s))]
             if tc == INT:
@@ -269,7 +327,9 @@ class StmtLowerer(CallLowerer):
         self.ctx.col.drift("PY2RS041", s, "i64 arithmetic")
 
     # -- control flow ---------------------------------------------------------------------
-    def _hoist(self, test: ast.expr, allowed: bool, s: ast.stmt) -> tuple[list[tuple[str, ast.expr]], ast.expr]:
+    def _hoist(
+        self, test: ast.expr, allowed: bool, s: ast.stmt
+    ) -> tuple[list[tuple[str, ast.expr]], ast.expr]:
         hoisted = hoist_walrus(test)
         if hoisted is None or (hoisted[0] and not allowed):
             raise Unsupported("PY2RS021", "walrus (:=) in a position that cannot be hoisted", s)
@@ -325,7 +385,9 @@ class StmtLowerer(CallLowerer):
 
     # -- match ----------------------------------------------------------------------------
     def _is_enum(self, ty: RType) -> bool:
-        return ty.name in self.ctx.lit_enums or any(e.rust == ty.name for e in self.ctx.enums.values())
+        return ty.name in self.ctx.lit_enums or any(
+            e.rust == ty.name for e in self.ctx.enums.values()
+        )
 
     def st_Match(self, s: ast.Match) -> list[ir.RStmt]:
         subject = self.expr(s.subject)
@@ -344,7 +406,11 @@ class StmtLowerer(CallLowerer):
                 body = self.block(case.body, after=case.pattern.lineno)
             finally:
                 self.pop()
-            catch_all |= isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None and guard is None
+            catch_all |= (
+                isinstance(case.pattern, ast.MatchAs)
+                and case.pattern.pattern is None
+                and guard is None
+            )
             arms.append(ir.Arm(pat, body, guard, span=self.sp(case.pattern)))
         if not catch_all and not self._exhaustive(ty, arms):
             arms.append(ir.Arm(ir.PWild(), []))
@@ -363,7 +429,14 @@ class StmtLowerer(CallLowerer):
         if ty == BOOL:
             return {"true", "false"} <= seen
         table = self.ctx.lit_enums.get(ty.name)
-        variants = set(table.values()) if table else next((set(e.members.values()) for e in self.ctx.enums.values() if e.rust == ty.name), set())
+        variants = (
+            set(table.values())
+            if table
+            else next(
+                (set(e.members.values()) for e in self.ctx.enums.values() if e.rust == ty.name),
+                set(),
+            )
+        )
         return bool(variants) and {f"{ty.name}::{v}" for v in variants} <= seen
 
     def _pattern(self, p: ast.pattern, ty: RType) -> ir.Pat:

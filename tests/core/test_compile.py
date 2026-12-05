@@ -8,8 +8,7 @@ import pytest
 from conftest import DATA, config_for
 from rustcheck import check_modules
 
-from python2rust.core import render_api_docs, translate_source
-from python2rust.core import ir
+from python2rust.core import ir, render_api_docs, translate_source
 from python2rust.core.emit import render_module
 from python2rust.core.rtypes import INT, STR, T
 
@@ -36,7 +35,9 @@ def test_zero_todo_outputs_compile(tmp_path: Path, target_dir: Path) -> None:
     modules["api_docs"] = render_api_docs(schemas)
     errors = check_modules(modules, tmp_path, target_dir)
     failed = {name: errs[:4] for name, errs in errors.items() if errs}
-    assert not failed, f"{len(failed)} of {len(modules)} zero-TODO outputs fail cargo check: {failed}"
+    assert not failed, (
+        f"{len(failed)} of {len(modules)} zero-TODO outputs fail cargo check: {failed}"
+    )
 
 
 def test_checker_detects_errors(tmp_path: Path, target_dir: Path) -> None:
@@ -64,5 +65,7 @@ def test_vendored_runtime_is_self_contained(tmp_path: Path, target_dir: Path) ->
     src = (DATA / "fn_floordiv_mod.py").read_text(encoding="utf-8")
     result = translate_source(src, "fn_floordiv_mod.py", Config(vendor_runtime=True))
     assert "mod python2rust_rt" in result.rust and not result.todos
-    errors = check_modules({"vendored": result.rust}, tmp_path, target_dir, with_runtime_crate=False)
+    errors = check_modules(
+        {"vendored": result.rust}, tmp_path, target_dir, with_runtime_crate=False
+    )
     assert not errors["vendored"]

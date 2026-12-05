@@ -7,7 +7,20 @@ import ast
 from . import fstrings, ir
 from .lowerer import Lowerer, Unsupported, bin_, int_lit, is_none, not_
 from .rtypes import (
-    BOOL, BYTES, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel, unify,
+    BOOL,
+    BYTES,
+    FLOAT,
+    INT,
+    MAP,
+    SET,
+    STR,
+    UNIT,
+    UNKNOWN,
+    RType,
+    T,
+    arg,
+    peel,
+    unify,
 )  # fmt: skip
 from .types import dotted
 
@@ -22,7 +35,7 @@ USIZE, U32 = T("usize"), T("u32")
 def nonneg(e: ir.RExpr) -> bool:
     """Structurally known to be >= 0 (literals, len(), sums/products of those)."""
     if isinstance(e, ir.Lit):
-        return e.kind == "int" and e.value >= 0  # type: ignore[operator]
+        return (ir.lit_int(e) or 0) >= 0 and e.kind == "int"
     if isinstance(e, ir.Cast):
         return isinstance(e.operand, ir.Method) and e.operand.name in ("len", "count")
     return isinstance(e, ir.Bin) and e.op in ("+", "*") and nonneg(e.left) and nonneg(e.right)
@@ -103,8 +116,8 @@ class ExprLowerer(Lowerer):
         e = self.expr(node.operand)
         ty = peel(e.ty)
         if isinstance(node.op, ast.USub) and ty in (INT, FLOAT):
-            if isinstance(e, ir.Lit):
-                return ir.lit(e.kind, -e.value, ty)  # type: ignore[operator]
+            if isinstance(e, ir.Lit) and isinstance(e.value, int | float):
+                return ir.lit(e.kind, -e.value, ty)
             if ty == INT and self.ctx.cfg.int_overflow != "native":
                 self.drift("PY2RS041", node, "i64 negation")
                 if self.ctx.cfg.int_overflow == "wrapping":
@@ -132,7 +145,9 @@ class ExprLowerer(Lowerer):
         a, b, ty = self.numeric(a, b)
         if op in ARITH:
             if ty not in (INT, FLOAT) and not ty.unknown:
-                raise Unsupported("PY2RS038", f"operator on {peel(a.ty).rust()} and {peel(b.ty).rust()}", node)
+                raise Unsupported(
+                    "PY2RS038", f"operator on {peel(a.ty).rust()} and {peel(b.ty).rust()}", node
+                )
             if ty == INT:
                 return self.int_op(ARITH[op], a, b, node)
             return bin_(ARITH[op], a, b, ty)
@@ -164,7 +179,7 @@ class ExprLowerer(Lowerer):
         floor = op is ast.FloorDiv
         if ty == FLOAT:
             return ir.rt("floordiv_f" if floor else "floormod_f", a, b, ty=FLOAT)
-        if nonneg(a) and isinstance(b, ir.Lit) and b.kind == "int" and b.value > 0:  # type: ignore[operator]
+        if nonneg(a) and (ir.lit_int(b) or 0) > 0:
             return bin_("/" if floor else "%", a, b, INT)
         return ir.rt("floordiv" if floor else "floormod", a, b, ty=INT)
 
@@ -172,12 +187,12 @@ class ExprLowerer(Lowerer):
         if ty == FLOAT:
             return ir.method(a, "powf", b, ty=FLOAT)
         self.drift("PY2RS041", node, "i64 power")
-        if not (isinstance(b, ir.Lit) and b.kind == "int" and b.value >= 0) and not nonneg(b):  # type: ignore[operator]
+        if not nonneg(b):
             raise Unsupported("PY2RS038", "integer ** with a possibly negative exponent", node)
         mode = self.ctx.cfg.int_overflow
         if mode == "checked":
             return ir.rt("pow", a, b, ty=INT)
-        exp = b if isinstance(b, ir.Lit) else ir.Cast(operand=b, ty=U32)
+        exp = b if ir.lit_int(b) is not None else ir.Cast(operand=b, ty=U32)
         return ir.method(a, "wrapping_pow" if mode == "wrapping" else "pow", exp, ty=INT)
 
     def _seq_op(self, node: ast.BinOp, op: type, a: ir.RExpr, b: ir.RExpr) -> ir.RExpr | None:
@@ -196,7 +211,9 @@ class ExprLowerer(Lowerer):
                 return ir.Macro(name="vec_repeat", args=[first, usize(b)], ty=T("Vec", first.ty))
             if tb == INT and ta.name == "Vec":
                 rep = ir.Call(func=ir.Path(path="std::iter::repeat_n"), args=[a, usize(b)])
-                return ir.method(ir.method(rep, "flatten"), "collect", ty=ta, turbofish=T("Vec", UNKNOWN))
+                return ir.method(
+                    ir.method(rep, "flatten"), "collect", ty=ta, turbofish=T("Vec", UNKNOWN)
+                )
         return None
 
     # -- boolean logic and comparisons ----------------------------------------------------
@@ -226,13 +243,17 @@ class ExprLowerer(Lowerer):
             inner = arg(ta)
             probe = ir.Var(name="v", ty=T("&", inner))
             keep = ir.Closure(params=[ir.PVar("v")], body=self.truthy(probe, node))
-            owned = ir.CloneX(operand=a, ty=ta) if ir.is_place(a) else a  # filter() consumes the Option
+            owned = (
+                ir.CloneX(operand=a, ty=ta) if ir.is_place(a) else a
+            )  # filter() consumes the Option
             filtered = ir.method(owned, "filter", keep, ty=ta)
             if tb.name == "Option":
                 return ir.method(filtered, "or", b, ty=unify(ta, tb))
             return ir.method(filtered, "unwrap_or", self.coerce(b, inner), ty=inner)
         if ta == STR and tb == STR and ir.is_place(a):
-            return ir.IfX(cond=not_(ir.method(a, "is_empty", ty=BOOL)), then=ir.dup(a), other=b, ty=STR)
+            return ir.IfX(
+                cond=not_(ir.method(a, "is_empty", ty=BOOL)), then=ir.dup(a), other=b, ty=STR
+            )
         raise Unsupported("PY2RS036", "`or` on these operand types", node)
 
     def expr_Compare(self, node: ast.Compare) -> ir.RExpr:
@@ -240,14 +261,18 @@ class ExprLowerer(Lowerer):
         parts: list[ir.RExpr] = []
         for i, op in enumerate(node.ops):
             if i and not isinstance(operands[i], SIMPLE_NODES):
-                raise Unsupported("PY2RS038", "chained comparison with a computed middle operand", node)
+                raise Unsupported(
+                    "PY2RS038", "chained comparison with a computed middle operand", node
+                )
             parts.append(self._compare(node, op, operands[i], operands[i + 1]))
         out = parts[0]
         for p in parts[1:]:
             out = bin_("&&", out, p, BOOL)
         return out
 
-    def _compare(self, node: ast.AST, op: ast.cmpop, a_node: ast.expr, b_node: ast.expr) -> ir.RExpr:
+    def _compare(
+        self, node: ast.AST, op: ast.cmpop, a_node: ast.expr, b_node: ast.expr
+    ) -> ir.RExpr:
         if isinstance(op, (ast.In, ast.NotIn)):
             found = self._contains(self.expr(a_node), b_node, node)
             return not_(found) if isinstance(op, ast.NotIn) else found
@@ -269,9 +294,7 @@ class ExprLowerer(Lowerer):
         lit_enums = self.ctx.lit_enums
         if ta.name == "Option" and tb.name != "Option":
             b = self.coerce(b, ta)
-        elif tb.name == "Option" and ta.name != "Option":
-            a = self.coerce(a, tb)
-        elif tb.name in lit_enums:
+        elif (tb.name == "Option" and ta.name != "Option") or tb.name in lit_enums:
             a = self.coerce(a, tb)
         elif ta.name in lit_enums:
             b = self.coerce(b, ta)
@@ -283,12 +306,18 @@ class ExprLowerer(Lowerer):
 
     def _contains(self, item: ir.RExpr, box: ast.expr, node: ast.AST) -> ir.RExpr:
         ti = peel(item.ty)
-        consts = isinstance(box, (ast.Tuple, ast.List, ast.Set)) and box.elts and all(
-            isinstance(e, ast.Constant) and isinstance(e.value, (str, int)) and not isinstance(e.value, bool)
-            for e in box.elts
+        consts = (
+            isinstance(box, (ast.Tuple, ast.List, ast.Set))
+            and box.elts
+            and all(
+                isinstance(e, ast.Constant)
+                and isinstance(e.value, (str, int))
+                and not isinstance(e.value, bool)
+                for e in box.elts
+            )
         )
         if consts and ti in (STR, INT):
-            pats = [ir.PExpr(self.expr(e)) for e in box.elts]  # type: ignore[attr-defined]
+            pats: list[ir.Pat] = [ir.PExpr(self.expr(e)) for e in box.elts]
             subject = self.as_str(item) if ti == STR else item
             return ir.Macro(name="matches", args=[subject], pat=ir.POr(pats), ty=BOOL)
         c = self.expr(box)
@@ -298,7 +327,15 @@ class ExprLowerer(Lowerer):
         if name in (SET, "String") and (name == SET or ti == STR):
             return ir.method(c, "contains", self.ref_of(item), ty=BOOL)
         if name == "Vec":
-            test = ir.Closure(params=[ir.PVar("e")], body=bin_("==", ir.Deref(operand=ir.Var(name="e", ty=T("&", ti)), ty=ti), cmp_operand(item), BOOL))
+            test = ir.Closure(
+                params=[ir.PVar("e")],
+                body=bin_(
+                    "==",
+                    ir.Deref(operand=ir.Var(name="e", ty=T("&", ti)), ty=ti),
+                    cmp_operand(item),
+                    BOOL,
+                ),
+            )
             return ir.method(ir.method(c, "iter"), "any", test, ty=BOOL)
         raise Unsupported("PY2RS038", f"`in` on {peel(c.ty).rust()}", node)
 
@@ -327,7 +364,9 @@ class ExprLowerer(Lowerer):
 
     def expr_Tuple(self, node: ast.Tuple) -> ir.RExpr:
         items = [self.expr(n) for n in node.elts]
-        return ir.TupleX(elems=items, ty=T("tuple", *(peel(i.ty) for i in items)) if items else UNIT)
+        return ir.TupleX(
+            elems=items, ty=T("tuple", *(peel(i.ty) for i in items)) if items else UNIT
+        )
 
     def expr_Set(self, node: ast.Set) -> ir.RExpr:
         items, ty = self._elements(node.elts)
@@ -341,7 +380,10 @@ class ExprLowerer(Lowerer):
         vals, vt = self._elements(node.values)
         if not keys:
             return ir.Call(func=ir.Path(path=f"{MAP}::new"), ty=T(MAP, UNKNOWN, UNKNOWN))
-        pairs = ir.ArrayX(elems=[ir.TupleX(elems=[k, v]) for k, v in zip(keys, vals)], ty=T("Array", UNKNOWN))
+        pairs = ir.ArrayX(
+            elems=[ir.TupleX(elems=[k, v]) for k, v in zip(keys, vals, strict=False)],
+            ty=T("Array", UNKNOWN),
+        )
         return ir.Call(func=ir.Path(path=f"{MAP}::from"), args=[pairs], ty=T(MAP, kt, vt))
 
     def expr_Subscript(self, node: ast.Subscript) -> ir.RExpr:
@@ -356,13 +398,19 @@ class ExprLowerer(Lowerer):
             raise Unsupported("PY2RS038", f"subscript with a {ti.rust()} index", node)
         self.drift("PY2RS045", node, "indexing panics instead of raising IndexError/KeyError")
         if tb.name == "Vec":
-            direct = isinstance(index, ir.Lit) and index.value >= 0  # type: ignore[operator]
-            pos = index if direct else ir.rt("idx", index, ir.method(ir.dup(base), "len", ty=USIZE), ty=USIZE)
+            lit = ir.lit_int(index)
+            direct = lit is not None and lit >= 0
+            pos = (
+                index
+                if direct
+                else ir.rt("idx", index, ir.method(ir.dup(base), "len", ty=USIZE), ty=USIZE)
+            )
             return ir.Index(base=base, index=pos, ty=arg(tb))
         if tb.name == "String":
             return ir.rt("str_index", self.ref_of(base), index, ty=STR)
-        if tb.name == "tuple" and isinstance(index, ir.Lit) and 0 <= index.value < len(tb.args):  # type: ignore[operator]
-            return ir.Attr(base=base, name=str(index.value), ty=tb.args[index.value])  # type: ignore[index]
+        pos_lit = ir.lit_int(index)
+        if tb.name == "tuple" and pos_lit is not None and 0 <= pos_lit < len(tb.args):
+            return ir.Attr(base=base, name=str(pos_lit), ty=tb.args[pos_lit])
         raise Unsupported("PY2RS019", f"subscript on a value of type {tb.rust()}", node)
 
     def _slice(self, node: ast.Subscript, base: ir.RExpr, sl: ast.Slice) -> ir.RExpr:
@@ -411,13 +459,24 @@ class ExprLowerer(Lowerer):
         if isinstance(target, ast.Name):
             if target.id == "_":
                 return ir.PWild()
-            return ir.PVar(self.declare(target.id, ty).rust, allow_mut and target.id in self.mutated)
-        if isinstance(target, ast.Tuple) and not any(isinstance(e, ast.Starred) for e in target.elts):
-            kids = [ty.args[i] if ty.name == "tuple" and i < len(ty.args) else UNKNOWN for i in range(len(target.elts))]
-            return ir.PTuple([self.bind_target(e, k, allow_mut) for e, k in zip(target.elts, kids)])
+            return ir.PVar(
+                self.declare(target.id, ty).rust, allow_mut and target.id in self.mutated
+            )
+        if isinstance(target, ast.Tuple) and not any(
+            isinstance(e, ast.Starred) for e in target.elts
+        ):
+            kids = [
+                ty.args[i] if ty.name == "tuple" and i < len(ty.args) else UNKNOWN
+                for i in range(len(target.elts))
+            ]
+            return ir.PTuple(
+                [self.bind_target(e, k, allow_mut) for e, k in zip(target.elts, kids, strict=False)]
+            )
         raise Unsupported("PY2RS035", "unsupported loop target", target)
 
-    def _comp(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> ir.RExpr:
+    def _comp(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str
+    ) -> ir.RExpr:
         if any(g.is_async for g in node.generators):
             raise Unsupported("PY2RS011", "async comprehension", node)
         self.push()
@@ -428,12 +487,15 @@ class ExprLowerer(Lowerer):
         finally:
             self.pop()
 
-    def _comp_elt(self, node: ast.AST) -> tuple[ir.RExpr, RType]:
+    def _comp_elt(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+    ) -> tuple[ir.RExpr, RType]:
         if isinstance(node, ast.DictComp):
             k, v = self.expr(node.key), self.expr(node.value)
             ty = T("tuple", peel(k.ty), peel(v.ty))
             return ir.TupleX(elems=[k, v], ty=ty), ty
-        e = self.expr(node.elt)  # type: ignore[attr-defined]
+        assert not isinstance(node, ast.DictComp)
+        e = self.expr(node.elt)
         return e, peel(e.ty)
 
     def _comp_type(self, kind: str, ety: RType) -> RType:
@@ -443,7 +505,9 @@ class ExprLowerer(Lowerer):
             return T(MAP, arg(ety, 0), arg(ety, 1))
         return T("Vec", ety)
 
-    def _comp_chain(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> ir.RExpr:
+    def _comp_chain(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str
+    ) -> ir.RExpr:
         gen = node.generators[0]
         it = self.as_iter(self.expr(gen.iter), gen.iter)
         pat = self.bind_target(gen.target, arg(it.ty))
@@ -454,8 +518,15 @@ class ExprLowerer(Lowerer):
             for c in conds[1:]:
                 test = bin_("&&", test, c, BOOL)
             some = ir.Call(func=ir.Path(path="Some"), args=[elt], ty=T("Option", ety))
-            body = ir.IfX(cond=test, then=some, other=ir.Lit(kind="none", ty=T("Option", ety)), ty=T("Option", ety))
-            chain = ir.method(it, "filter_map", ir.Closure(params=[pat], body=body), ty=T("Iter", ety))
+            body = ir.IfX(
+                cond=test,
+                then=some,
+                other=ir.Lit(kind="none", ty=T("Option", ety)),
+                ty=T("Option", ety),
+            )
+            chain = ir.method(
+                it, "filter_map", ir.Closure(params=[pat], body=body), ty=T("Iter", ety)
+            )
         else:
             chain = ir.method(it, "map", ir.Closure(params=[pat], body=elt), ty=T("Iter", ety))
         if kind == "gen":
@@ -463,7 +534,9 @@ class ExprLowerer(Lowerer):
         ty = self._comp_type(kind, ety)
         return ir.method(chain, "collect", ty=ty, turbofish=ty)
 
-    def _comp_loops(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str) -> ir.RExpr:
+    def _comp_loops(
+        self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp, kind: str
+    ) -> ir.RExpr:
         """Several `for` clauses: nested loops filling a collection inside a block expression."""
         spans: list[tuple[ir.Pat, ir.RExpr, list[ir.RExpr]]] = []
         for gen in node.generators:
@@ -476,7 +549,12 @@ class ExprLowerer(Lowerer):
         if kind == "set":
             add = ir.method(out, "insert", elt)
         elif kind == "dict":
-            add = ir.method(out, "insert", ir.Attr(base=ir.dup(elt), name="0"), ir.Attr(base=ir.dup(elt), name="1"))
+            add = ir.method(
+                out,
+                "insert",
+                ir.Attr(base=ir.dup(elt), name="0"),
+                ir.Attr(base=ir.dup(elt), name="1"),
+            )
         else:
             add = ir.method(out, "push", elt)
         inner: list[ir.RStmt] = [ir.ExprS(add)]
@@ -486,7 +564,11 @@ class ExprLowerer(Lowerer):
             inner = [ir.ForS(pat, it, inner)]
         new = ir.Call(func=ir.Path(path=f"{ty.name}::new"), ty=ty)
         stmts: list[ir.RStmt] = [ir.Let(ir.PVar("out", True), ty, new), *inner]
-        tail: ir.RExpr = ir.method(ir.Var(name="out", ty=ty), "into_iter", ty=T("Iter", ety)) if kind == "gen" else ir.Var(name="out", ty=ty)
+        tail: ir.RExpr = (
+            ir.method(ir.Var(name="out", ty=ty), "into_iter", ty=T("Iter", ety))
+            if kind == "gen"
+            else ir.Var(name="out", ty=ty)
+        )
         return ir.BlockX(stmts=stmts, tail=tail, ty=T("Iter", ety) if kind == "gen" else ty)
 
     def expr_ListComp(self, node: ast.ListComp) -> ir.RExpr:
@@ -502,7 +584,9 @@ class ExprLowerer(Lowerer):
         return self._comp(node, "gen")
 
     def expr_NamedExpr(self, node: ast.NamedExpr) -> ir.RExpr:
-        raise Unsupported("PY2RS021", "walrus (:=) inside an expression that cannot be hoisted", node)
+        raise Unsupported(
+            "PY2RS021", "walrus (:=) inside an expression that cannot be hoisted", node
+        )
 
     def expr_Await(self, node: ast.Await) -> ir.RExpr:
         raise Unsupported("PY2RS011", "await", node)
