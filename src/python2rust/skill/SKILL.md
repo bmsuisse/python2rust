@@ -70,7 +70,9 @@ Error document (exit 2 and 3, with `--json`): `{"schema_version": 1, "ok": false
    generated file. `apply` rejects `todo!`, `unimplemented!`, `unreachable!`, `unwrap`/`expect`, `panic!`,
    `loop {}`, `#[allow]`, `Default::default()` stand-ins, `process::exit`, `unsafe`, `transmute`, `include*!`,
    `env!` and build-script tricks (exit 1, JSON reason), and accepts a fix only if the function compiles
-   (`unverified`, not accepted, when cargo is missing; exit 4 on compile errors). Never edit or delete a test to
+   and the module's translated `#[test]`s pass (`unverified`, not accepted, when cargo is missing or the tests
+   cannot run; exit 4 on compile errors or a failing test; `--require-equiv --run-python` also demands the
+   equivalence rung). Never edit or delete a test to
    make the Rust pass.
 4. **Check**: `python2rust check rust_out/ --json [--deps-from Cargo.toml] [--offline]`
    Compiles the Rust in a throwaway crate and groups errors by category with the Python line.

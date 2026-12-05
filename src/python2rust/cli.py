@@ -187,6 +187,10 @@ def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
             "--ack-review", metavar="TODO_ID",
             help="accept a judged-only equivalence pass for this needs_review TODO",
         )  # fmt: skip
+        g.add_argument(
+            "--require-equiv", action="store_true",
+            help="refuse to accept the fix (unverified) unless the equivalence rung ran: needs --run-python",
+        )  # fmt: skip
 
 
 RUN_PYTHON_WARNING = (
@@ -744,7 +748,8 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
         equiv_opts = _equiv_options(args)
     doc, code = apply.apply_patch(
         args.todo_id, patch, paths=args.source, config_path=args.config, project=args.project,
-        author=args.author, equiv=equiv_opts, ack_review=args.ack_review, **_cargo_kwargs(args),
+        author=args.author, equiv=equiv_opts, ack_review=args.ack_review,
+        require_equiv=args.require_equiv, **_cargo_kwargs(args),
     )  # fmt: skip
     text = (
         f"{doc['status']}: {args.todo_id}" + (f" ({doc['reason']})" if doc["reason"] else "") + "\n"

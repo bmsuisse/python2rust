@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 from python2rust import check as chk
@@ -171,13 +172,14 @@ def verify_units(
     timeout: float = 300,
     target_dir: str | None = None,
     equiv: Any = None,
+    only: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Run the ladder up to `level` over `modules`; returns the `files` part of the verify document.
+    """Run the ladder up to `level` over `modules` (or just the rungs named in `only`); returns the `files` part of the verify document.
 
     `equiv` (an `equiv.EquivOptions`) is what lets the `equiv` rung execute the module's Python;
     without it that rung is reported `unverified` and nothing runs.
     """
-    wanted = LEVELS[: LEVELS.index(level) + 1]
+    wanted = tuple(only) if only else LEVELS[: LEVELS.index(level) + 1]
     units = [Unit(m) for m in modules]
     # per module: {rung: {"result": rung-dict, "fails": {function-or-MODULE: [messages]}}}
     results: list[dict[str, dict[str, Any]]] = [{} for _ in units]
@@ -240,6 +242,8 @@ def verify_units(
             return
         diags = chk.diagnostics_from(run.messages, modules, run.names, levels=levels)
         failure = chk.cargo_failure(run, diags)
+        if sub == "test" and _TEST_LINE.search(run.text):
+            failure = None  # cargo exits non-zero when a test fails; the per-test lines say which
         if failure and not diags:
             for i in range(len(units)):
                 record(i, rung, "unverified", {}, failure)

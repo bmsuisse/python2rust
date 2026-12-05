@@ -64,7 +64,8 @@ human text is on stderr. Nothing is interactive. `-` reads stdin.
    `unimplemented!`, `unreachable!`, `unwrap`/`expect` (also as `Option::unwrap`), `panic!`, `loop {}`,
    `#[allow]`/`#[expect]`, `Default::default()`/`T::default()` stand-ins, `process::exit`, `unsafe`,
    `transmute`, `asm!`, `include*!`, `env!`, `#[path]` and build-script directives, and accepts one only if the
-   function it touches compiles (`unverified`, not accepted, when cargo is missing). Do not look for ways around
+   function it touches compiles and the module's translated tests pass (`unverified`, not accepted, when cargo
+   is missing or the tests cannot run; `--require-equiv` also demands the equivalence rung). Do not look for ways around
    the gate, and NEVER edit or delete a test to make the Rust pass. Put project knowledge into
    the `--config` TOML (`import_map`, `library_map`, `type_map`, `review_patterns`) and re-translate,
    so the fix applies to every file and survives regeneration. Commit the hand-written Rust, not the

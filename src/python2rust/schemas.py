@@ -467,6 +467,10 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                             "level": {"const": "check"},
                             "rungs": {"type": "object"},
                             "fmt_advisory": {"type": ["string", "null"]},
+                            "test_rung": {
+                                "enum": ["none", "pass", "fail", "unverified"],
+                                "description": "translated #[test]s of the module: none = it has none",
+                            },
                             "errors": {"type": "array", "items": {"type": "string"}},
                             "tools": {"type": "object"},
                         }

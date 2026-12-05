@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from python2rust.patches import (
     index_lookup,
     sha,
     splice,
+    strip_noise,
 )
 
 
@@ -47,6 +49,31 @@ def _meta(todo: dict[str, Any], src: Any, author: str, rungs: dict[str, Any]) ->
     }
 
 
+_TEST_ATTR = re.compile(r"#\s*\[\s*test\s*\]")
+
+
+def _run_tests(module: CheckModule, rungs: dict[str, Any], **cargo: Any) -> dict[str, Any]:
+    """The `test` rung for the patched module, when its Rust contains `#[test]` functions.
+
+    Translated tests are the project's oracle: a fix that breaks one is rejected, and a fix whose
+    tests cannot be run is `unverified`, never accepted. A module without tests reports "none".
+    """
+    if rungs.get("check") != "pass" or not _TEST_ATTR.search(strip_noise(module.rust)):
+        return {"status": "none", "detail": None}
+    verdict = ladder.verify_units([module], "test", only=("test",), **cargo)
+    rung = verdict["files"][0]["rungs"]["test"]
+    detail = rung["detail"]
+    if rung["status"] == "fail":
+        failing = [
+            m
+            for fn in verdict["files"][0]["functions"]
+            for m in fn["messages"]
+            if "test failed" in m
+        ]
+        detail = "; ".join(failing[:3]) or detail
+    return {"status": rung["status"] if rung["status"] != "skipped" else "none", "detail": detail}
+
+
 def apply_patch(
     todo_id: str,
     patch: str,
@@ -61,6 +88,7 @@ def apply_patch(
     target_dir: str | None = None,
     equiv: Any = None,
     ack_review: str | None = None,
+    require_equiv: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Gate, splice, verify (parse, fmt, check) and store one fix. Exit: 0 accepted, 1 rejected by
     the gate or unverified, 2 unknown TODO, 4 the Rust does not compile.
@@ -162,6 +190,33 @@ def apply_patch(
         return _doc(
             todo_id, "failed", EXIT_COMPILE, **common,
             reason="the patched function does not pass the ladder; nothing was stored",
+        )  # fmt: skip
+    tested = _run_tests(
+        module, rungs, deps_from=deps_from, offline=offline, timeout=timeout, target_dir=target_dir
+    )
+    common["verification"]["test_rung"] = tested["status"]
+    if tested["status"] == "fail":
+        return _doc(
+            todo_id, "failed", EXIT_COMPILE, **common,
+            reason=f"the module's tests fail with this fix ({tested['detail']}); nothing was stored",
+        )  # fmt: skip
+    if tested["status"] == "unverified":
+        path = PatchStore(root).save(
+            todo_id, patch, {**_meta(todo, src, author, rungs), "status": "unverified"}
+        )
+        return _doc(
+            todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
+            reason=f"the module has tests but they could not run ({tested['detail']}); stored but NOT "
+            "accepted and NOT applied by translate",
+        )  # fmt: skip
+    if require_equiv and equiv is None and function != ladder.MODULE:
+        path = PatchStore(root).save(
+            todo_id, patch, {**_meta(todo, src, author, rungs), "status": "unverified"}
+        )
+        return _doc(
+            todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
+            reason="equivalence is required (--require-equiv) but --run-python was not given; stored but "
+            "NOT accepted and NOT applied by translate",
         )  # fmt: skip
     equiv_meta = None
     if equiv is not None and rungs.get("check") == "pass" and function != ladder.MODULE:
