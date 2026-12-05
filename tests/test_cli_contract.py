@@ -202,14 +202,15 @@ def test_coverage_json_and_markdown(cli, schema_check, tmp_path, clean_py, dynam
     assert md.out == doc["markdown"]
 
 
-def test_constructs_makes_no_support_claims_of_its_own(cli, schema_check):
+def test_constructs_is_exactly_the_cores_list(cli, schema_check):
+    from python2rust.core import CONSTRUCTS
+
     r = cli("constructs", "--json")
     doc = r.json
     schema_check("constructs", doc)
-    assert r.code == 0 and doc["constructs"]
-    if doc["source"] == "fallback":  # the core exports no CONSTRUCTS: nothing may claim "supported"
-        assert {c["status"] for c in doc["constructs"]} == {"unknown"} and doc["note"]
-    assert "unknown" in cli("constructs").out or doc["source"] == "core"
+    assert r.code == 0 and doc["constructs"] == CONSTRUCTS  # no claims of python2rust's own
+    text = cli("constructs").out
+    assert all(c["id"] in text for c in CONSTRUCTS) and "supported" in text
 
 
 def test_schema_lists_and_every_schema_is_valid(cli, schema_check):
@@ -250,7 +251,7 @@ def test_doctor_validates_config(cli, tmp_path):
 def test_mcp_without_sdk_prints_json_error_and_exits_3():
     code = (
         "import sys; sys.modules['mcp'] = None\n"
-        "from python2rust.cli import main\n"
+        "from python2rust.cli.main import main\n"
         "sys.exit(main(['mcp', '--json']))"
     )
     import subprocess
@@ -277,3 +278,14 @@ def test_directory_walk_does_not_follow_symlinks_out_of_the_tree(cli, tmp_path):
     # an explicit file argument is the caller's own choice and is still honoured
     explicit = cli("translate", str(tree / "link.py"), "--json").json
     assert explicit["files"][0]["file"].endswith("link.py")
+
+
+def test_a_broken_pipe_is_a_failure_not_success(monkeypatch, clean_py):
+    from python2rust.cli import main as cli
+
+    def gone(*a, **k):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(cli, "_emit", gone)
+    monkeypatch.setattr(cli.os, "dup2", lambda *a: None)
+    assert cli.main(["translate", str(clean_py), "--json"]) == 1

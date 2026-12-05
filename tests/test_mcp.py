@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,8 +13,23 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from python2rust.mcp_server import build_server
+from python2rust.server.mcp_server import build_server
+from python2rust.verify import sandbox
 from tests.conftest import CLEAN, DYNAMIC
+
+# These tests compile through the server's OS sandbox. A machine without one FAILS them (a silent
+# fallback would leave the sandbox path untested on exactly the machines that lack it) unless
+# PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED=1 says the run is deliberately unsandboxed.
+UNSANDBOXED_OK = os.environ.get("PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED") == "1"
+COMPILE = {"allow_compile": True, "allow_unsandboxed_compile": UNSANDBOXED_OK}
+
+
+def test_the_machine_has_a_compile_sandbox_or_the_run_says_it_is_unsandboxed():
+    assert sandbox.find() is not None or UNSANDBOXED_OK, (
+        "no compile sandbox tool (sandbox-exec on macOS, a working bwrap on Linux): install one, "
+        "or set PYTHON2RUST_TESTS_ALLOW_UNSANDBOXED=1 to run these tests unsandboxed on purpose"
+    )
+
 
 TOOLS = {
     "translate_source",
@@ -22,6 +38,13 @@ TOOLS = {
     "check_rust",
     "coverage",
     "apply_patch",
+    # the agent-first workflow (tests/test_workflow.py)
+    "init_questions",
+    "init_apply",
+    "plan",
+    "next_unit",
+    "mark_done",
+    "status",
 }
 
 
@@ -56,7 +79,7 @@ def call(server: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.fixture
 def server(tmp_path):
-    return build_server(str(tmp_path), allow_compile=True)
+    return build_server(str(tmp_path), **COMPILE)
 
 
 def test_lists_the_tools_with_llm_facing_descriptions(server):
@@ -176,7 +199,7 @@ def test_stdio_server_starts_and_lists_tools(tmp_path):
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 def test_apply_patch_tool_gates_and_stores(tmp_path, schema_check):
     (tmp_path / "m.py").write_text(DYNAMIC, encoding="utf-8")
-    srv = build_server(str(tmp_path), allow_compile=True)
+    srv = build_server(str(tmp_path), **COMPILE)
     tid = call(srv, "list_todos", {"source": DYNAMIC})["todos"][0]["id"]
     rejected = call(srv, "apply_patch", {"todo_id": tid, "patch": "todo!()", "source_path": "m.py"})
     schema_check("apply", rejected)
@@ -231,7 +254,7 @@ def test_compile_tools_are_off_by_default(tmp_path):
     ],
 )
 def test_host_reading_rust_is_rejected_before_compiling(tmp_path, rust):
-    srv = build_server(str(tmp_path), allow_compile=True)
+    srv = build_server(str(tmp_path), **COMPILE)
     doc = call(srv, "check_rust", {"rust_source": rust})
     assert doc["ok"] is False and "rejected before compiling" in doc["error"]["message"]
 
@@ -258,7 +281,7 @@ def test_deps_from_path_dependencies_are_confined_to_the_root(tmp_path):
     root.mkdir()
     _write_crate(tmp_path / "outside")
     _manifest(root / "Cargo.toml", "../outside")
-    srv = build_server(str(root), allow_compile=True)
+    srv = build_server(str(root), **COMPILE)
     doc = call(srv, "check_rust", {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"})
     assert doc["ok"] is False and "outside the allowed root" in doc["error"]["message"]
 
@@ -268,12 +291,12 @@ def test_path_dependencies_with_build_scripts_or_proc_macros_need_an_opt_in(tmp_
     _write_crate(tmp_path / "dep", build=kind == "build", proc_macro=kind == "proc_macro")
     _manifest(tmp_path / "Cargo.toml", "dep")
     refused = call(
-        build_server(str(tmp_path), allow_compile=True),
+        build_server(str(tmp_path), **COMPILE),
         "check_rust",
         {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"},
     )
     assert refused["ok"] is False and "--allow-build-scripts" in refused["error"]["message"]
-    from python2rust import check
+    from python2rust.verify import check
 
     deps = check.read_dependencies(
         str(tmp_path / "Cargo.toml"), root=tmp_path, allow_build_scripts=True
@@ -284,9 +307,11 @@ def test_path_dependencies_with_build_scripts_or_proc_macros_need_an_opt_in(tmp_
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 def test_plain_path_dependency_inside_the_root_still_works(tmp_path):
     _write_crate(tmp_path / "dep")
-    (tmp_path / "proj").mkdir()  # the manifest must not sit above the dependency (workspace discovery)
+    (
+        tmp_path / "proj"
+    ).mkdir()  # the manifest must not sit above the dependency (workspace discovery)
     _manifest(tmp_path / "proj" / "Cargo.toml", "../dep")
-    srv = build_server(str(tmp_path), allow_compile=True)
+    srv = build_server(str(tmp_path), **COMPILE)
     doc = call(
         srv,
         "check_rust",

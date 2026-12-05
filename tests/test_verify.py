@@ -7,8 +7,8 @@ import shutil
 
 import pytest
 
-from python2rust import ladder
-from python2rust.check import CheckModule
+from python2rust.verify import ladder
+from python2rust.verify.check import CheckModule
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 needs_rustfmt = pytest.mark.skipif(shutil.which("rustfmt") is None, reason="rustfmt not installed")
@@ -22,11 +22,6 @@ SMAP = [
     {"rust_line": 5, "py_file": "m.py", "py_line": 5, "py_end_line": 6, "item": "bad"},
     {"rust_line": 6, "py_file": "m.py", "py_line": 6, "py_end_line": 6, "item": "bad"},
 ]
-
-
-@pytest.fixture(scope="module")
-def target_dir(tmp_path_factory):
-    return str(tmp_path_factory.mktemp("verify-target"))
 
 
 def by_name(doc, name):

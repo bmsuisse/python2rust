@@ -8,14 +8,9 @@ import sys
 
 import pytest
 
-from python2rust import check
+from python2rust.verify import check
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
-
-
-@pytest.fixture(scope="module")
-def target_dir(tmp_path_factory):
-    return str(tmp_path_factory.mktemp("target"))
 
 
 @needs_cargo

@@ -53,7 +53,7 @@ The tests do three things:
 2. **Translate smoke test.** `python2rust translate tests/data/wrong_but_compiles --json` must
    finish with exit 0 or 1, one valid JSON document, and no `internal_error` for any file.
 3. **Equivalence hook.** When the real core is installed, one placeholder test per module is
-   registered as an expected failure ("equiv rung pending"); it is skipped with the bundled stub.
+   registered as an expected failure ("equiv rung pending").
 
 To add a case, add the function to a module, list inputs in `cases.json`, and compute `expected` by
 running the function (do not type it by hand). Keep functions small and typed, and put the reason

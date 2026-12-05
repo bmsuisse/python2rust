@@ -7,9 +7,11 @@ import subprocess
 
 import pytest
 
-from python2rust import check, doctor, ladder, patches
-from python2rust.check import CheckModule
+from python2rust.agent import patches
+from python2rust.cli import doctor
 from python2rust.errors import UsageError
+from python2rust.verify import check, ladder
+from python2rust.verify.check import CheckModule
 from tests.conftest import DYNAMIC, run_cli
 
 

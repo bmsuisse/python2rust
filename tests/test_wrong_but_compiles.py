@@ -10,6 +10,9 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -132,16 +135,86 @@ def test_translate_runs_over_the_whole_corpus_without_crashing(schema_check):
     assert doc["summary"]["functions_total"] >= sum(len(CASES[m]) for m in MODULES)
 
 
-# --- (3) hook for the equivalence rung ---------------------------------------------------------------
+# --- (3) the equivalence rung over the corpus, with the real core -----------------------------------
 
 HAS_CORE = importlib.util.find_spec("python2rust.core") is not None
-
-
-@pytest.mark.skipif(
-    not HAS_CORE, reason="python2rust.core is absent: no real translation to compare"
+needs_equiv = pytest.mark.skipif(
+    not HAS_CORE or shutil.which("cargo") is None,
+    reason="needs the real translator core and cargo: nothing to compare otherwise",
 )
-@pytest.mark.xfail(strict=False, reason="equiv rung pending")
-@pytest.mark.parametrize("name", MODULES)
-def test_equivalence_rung(name):
-    """Placeholder: once `verify --level equiv` exists, run it here over cases.json for `name`."""
-    pytest.fail(f"equiv rung pending for {name}")
+
+PASSED, FAILED, NA = "passed", "failed", "not-applicable"
+# A sample of the corpus, pinned exactly. The Rust harness compares exceptions and
+# observable argument mutations, including shared list arguments.
+EXPECTED: dict[str, dict[str, str]] = {
+    "fib_tuple_swap": {
+        "fib": PASSED, "swap_pair": PASSED, "rotate3": PASSED, "gcd": PASSED,
+        "swap_in_list": PASSED, "index_then_store": PASSED,
+    },
+    "chained_comparison": {
+        "in_range": PASSED, "all_equal": PASSED, "between_inclusive": PASSED,
+        "mixed_directions": PASSED, "not_equal_chain": PASSED, "float_chain": PASSED,
+        "evaluated_once": NA, "short_circuits": NA,
+    },
+    "unicode_slicing": {
+        "length": PASSED, "utf8_length": PASSED, "slice_chars": PASSED, "reverse": PASSED,
+        "first_n": PASSED, "upper": PASSED, "lower": PASSED, "code_points": PASSED,
+        "is_alpha": PASSED, "char_at": PASSED, "truncate_with_ellipsis": PASSED,
+    },
+    "negative_index": {
+        "slice_of": PASSED, "str_slice": PASSED, "last": PASSED, "get": PASSED, "tail": PASSED,
+        "head": PASSED, "rotate": PASSED, "step_slice": NA, "pop_last": NA, "insert_at": PASSED,
+    },
+}  # fmt: skip
+EQUIV_CONFIG = '[equivalence]\nbigint = "report"\n'
+
+
+@pytest.fixture(scope="module")
+def equiv_runs(tmp_path_factory, target_dir):
+    root = tmp_path_factory.mktemp("wbc-equiv")
+    cfg = root / "python2rust.toml"
+    cfg.write_text(EQUIV_CONFIG, encoding="utf-8")
+    runs: dict[str, dict[str, Any]] = {}
+
+    def run(name: str) -> dict[str, Any]:
+        if name not in runs:
+            proc = subprocess.run(
+                [sys.executable, "-m", "python2rust", "verify", str(CORPUS / f"{name}.py"),
+                 "--level", "equiv", "--run-python", "--equiv-inputs", "15", "--equiv-timeout", "1", "--json", "-q",
+                 "--config", str(cfg), "--project", str(root)],
+                capture_output=True, text=True, timeout=900, cwd=root,
+                env={**os.environ, "PYTHON2RUST_NO_DEFAULT_DEPS": "1", "PYTHON2RUST_TARGET_DIR": target_dir},
+            )  # fmt: skip
+            assert proc.stdout, proc.stderr
+            runs[name] = json.loads(proc.stdout)
+            runs[name]["_exit"] = proc.returncode
+        return runs[name]
+
+    return run
+
+
+@needs_equiv
+@pytest.mark.parametrize("name", EXPECTED)
+def test_equivalence_rung_verdicts_are_pinned(name, equiv_runs):
+    doc = equiv_runs(name)
+    fns = {f["function"]: f for f in doc["files"][0]["functions"] if f["kind"] == "function"}
+    got = {n: f.get("equiv") for n, f in fns.items()}
+    assert got == EXPECTED[name], got
+    for n, f in fns.items():
+        cx = f.get("equiv_counterexample")
+        if got[n] == FAILED:
+            assert cx and cx["args"] is not None and cx["python"] and cx["rust"], (n, cx)
+            assert f["equiv_reason"], n
+        else:
+            assert not cx, (n, cx)
+        if got[n] == NA:
+            assert f["equiv_reason"], n  # a missing verdict always says why
+
+
+@needs_equiv
+def test_unverified_signatures_are_not_counted_as_equivalent(equiv_runs):
+    doc = equiv_runs("negative_index")
+    summary = doc["summary"]
+    assert summary["functions_equiv_failed"] == 0
+    assert summary["functions_equiv_not_applicable"] == 2
+    assert summary["equivalent_by_rules"] == summary["functionally_equivalent"] == 8

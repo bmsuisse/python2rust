@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from python2rust import patches
+from python2rust.agent import patches
 from python2rust.errors import UsageError
 from tests.conftest import run_cli
 
@@ -74,6 +75,7 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
         ('#[path = "/etc/x.rs"] mod m;', "#[path"),
         ('println!("cargo:rustc-link-lib=x");', "build.rs"),
         ('// edit build.rs\nlet a = 1;\nlet b = include_str!("x");', "include!"),
+        ("std::process::id()", "std::process"),  # host access, whatever the call
     ],
 )
 def test_gate_rejects_the_usual_cheats(snippet, token):
@@ -91,7 +93,6 @@ def test_gate_rejects_the_usual_cheats(snippet, token):
         'format!("do not unwrap( or panic! here {}", x)',
         'r#"todo!()"#.len()',
         "let unsafe_count = 1;\nunsafe_count",
-        'x.expect_err("e")',
         "let include = 1;\ninclude + 1",
         "let environment = 2;\nenvironment",
         '"env!(HOME) include_str!(x)".len()',
@@ -100,7 +101,6 @@ def test_gate_rejects_the_usual_cheats(snippet, token):
         "loop { if done() { break x; } }",
         "assert!(x > 0)",
         "while running {}",
-        "std::process::id()",
     ],
 )
 def test_gate_accepts_legitimate_code(snippet):
@@ -157,6 +157,69 @@ def test_splice_finds_by_marker_and_by_line():
     assert "todo!" not in out
     with pytest.raises(patches.SpliceError):
         patches.splice("pub fn f() {}\n", None, TODOS, TODOS[0], "7")
+
+
+CORE_SRC = """def f(x: int) -> int:
+    if x < 0:
+        mystery(x)
+    if x > 9:
+        mystery(x)
+    return x
+
+
+def g(o, n: str):
+    return o
+
+
+class K:
+    def m(self) -> int:
+        return 1
+"""
+
+
+def test_find_span_uses_the_cores_marker_for_every_todo_kind():
+    """Statement, item and class TODOs are real `todo!("python2rust <ID> PY2RS0xx: ...")` calls."""
+    from python2rust.core import translate_source
+
+    r = translate_source(CORE_SRC, "m.py")
+    assert {t.kind for t in r.todos} == {"stmt", "item", "class"} and len(r.todos) == 4
+    for t in r.todos:
+        span = patches.find_span(r.rust, dataclasses.asdict(t))
+        assert span is not None and span.kind == "macro"
+        text = r.rust[span.start : span.end]
+        assert text.startswith("todo!(") and f"python2rust {t.id} {t.code}:" in text
+        assert r.rust.count("\n", 0, span.start) + 1 == t.rust_line  # rust_line is the todo!( line
+
+
+def test_todo_ids_are_matched_whole_not_as_a_prefix():
+    from python2rust.core import translate_source
+
+    r = translate_source(CORE_SRC, "m.py")
+    first, second = (t for t in r.todos if t.code == "PY2RS019")
+    assert second.id == f"{first.id}-2"
+    only_second = r.rust.replace(f"python2rust {first.id} ", "python2rust t00000000 ")
+    assert patches.find_span(only_second, dataclasses.asdict(first)) is None
+    span = patches.find_span(r.rust, dataclasses.asdict(second))
+    assert span is not None and r.rust.count("\n", 0, span.start) + 1 == second.rust_line
+
+
+def test_overlay_splices_a_statement_todo_and_leaves_its_twin_open(tmp_path):
+    from python2rust.cli import ops
+    from python2rust.cli.inputs import Source
+    from python2rust.core import translate_source
+
+    first = next(t for t in translate_source(CORE_SRC, "m.py").todos if t.code == "PY2RS019")
+    store = patches.PatchStore(tmp_path)
+    store.save(
+        first.id, "let _skipped = x;",
+        {"status": "accepted", "file": "m.py", "python_snippet_sha256": patches.sha(first.python_snippet)},
+    )  # fmt: skip
+    entry = ops.translate_one(Source("m.py", "m.py", CORE_SRC, None), None, store=store)
+    assert entry["patches"] == [{"todo_id": first.id, "status": "applied", "detail": None}]
+    states = {t["id"]: t["state"] for t in entry["todos"]}
+    assert states[first.id] == "patched" and states[f"{first.id}-2"] == "open"
+    assert f"python2rust {first.id}-2 " in entry["rust"]  # the twin's todo!() is untouched
+    assert "python2rust " + first.id + " " not in entry["rust"]
 
 
 def test_store_rejects_path_tricks(tmp_path):
@@ -218,7 +281,8 @@ def test_apply_accepts_stores_and_translate_reapplies(proj, schema_check, tmp_pa
     t = run_cli("translate", str(py), "--json", "--project", str(project))
     entry = t.json["files"][0]
     assert t.code == 0 and entry["status"] == "clean"
-    assert "todo!" not in entry["rust"] and entry["todos"][0]["state"] == "patched"
+    assert "todo!(" not in patches.strip_noise(entry["rust"])  # the header comment mentions it
+    assert entry["todos"][0]["state"] == "patched"
     assert entry["patches"] == [{"todo_id": tid, "status": "applied", "detail": None}]
     assert t.json["summary"]["todos_patched"] == 1 and t.json["summary"]["todo_count"] == 0
     assert run_cli("todos", str(py), "--json", "--project", str(project)).json["count"] == 0
@@ -286,7 +350,12 @@ def test_apply_without_cargo_is_unverified_not_accepted(proj, tmp_path):
     tid = todo_id(py, project)
     empty = tmp_path / "nopath"
     empty.mkdir()
-    env = {"PATH": str(empty), "HOME": str(tmp_path), "PYTHON2RUST_ALLOW_STUB": "1"}
+    # the patch store's MAC secret lives in the cache dir: keep it the one `translate` below uses
+    env = {
+        "PATH": str(empty),
+        "HOME": str(tmp_path),
+        "XDG_CACHE_HOME": os.environ["XDG_CACHE_HOME"],
+    }
     p = subprocess.run(
         [sys.executable, "-m", "python2rust", "apply", tid, "--patch", "-", "--source", str(py),
          "--project", str(project), "--json"],
@@ -408,3 +477,60 @@ def test_constant_body_warning_flags_a_body_that_ignores_its_inputs():
     )
     unused = "def g(x: int, y: int) -> int:\n    return x"  # y is not used by the Python either
     assert patches.constant_body_warnings("1", "pub fn g(x: i64, y: i64) -> i64 {", unused)
+
+
+def test_a_tail_statement_todo_loses_its_semicolon_so_the_patch_value_is_returned():
+    tail = 'pub fn f() -> i64 {\n    todo!("python2rust abc123 PY2RS019: x");\n}\n'
+    out, _, _ = patches.splice(tail, None, [], {"id": "abc123", "rust_line": 2}, "7")
+    assert "}/*}python2rust:abc123*/\n}" in out
+    middle = 'pub fn f() -> i64 {\n    todo!("python2rust abc123 PY2RS019: x");\n    1\n}\n'
+    out, _, _ = patches.splice(middle, None, [], {"id": "abc123", "rust_line": 2}, "g();")
+    assert "/*}python2rust:abc123*/;\n    1" in out  # not the tail: the separator stays
+
+
+FILLER = 'unreachable!("f: the body ended without a return");'
+
+
+def _spliced(body: str, patch: str) -> str:
+    rust = "pub fn f(x: i64) -> i64 {\n" + body + "}\n"
+    todo = {"id": "abc123", "rust_line": 2}
+    return patches.splice(rust, None, [], todo, patch)[0]
+
+
+def test_the_cores_unreachable_filler_goes_with_the_last_todo_of_the_function():
+    tail = f'    todo!("python2rust abc123 PY2RS019: x");\n    {FILLER}\n'
+    out = _spliced(tail, "x + 1")
+    assert "unreachable!" not in out and "x + 1" in out and "abc123*/\n}" in out
+    nested = (
+        f'    if x > 0 {{\n        todo!("python2rust abc123 PY2RS019: x");\n    }}\n    {FILLER}\n'
+    )
+    out = _spliced(nested, "return x;")
+    assert "unreachable!" not in out  # rustc must now prove every path returns
+
+
+def test_the_filler_stays_while_another_todo_is_open_and_other_unreachables_are_untouched():
+    two = (
+        '    todo!("python2rust abc123 PY2RS019: x");\n'
+        f'    todo!("python2rust other99 PY2RS019: y");\n    {FILLER}\n'
+    )
+    assert FILLER in _spliced(two, "g();")
+    own = '    todo!("python2rust abc123 PY2RS019: x");\n    unreachable!("by design");\n'
+    assert 'unreachable!("by design")' in _spliced(own, "g();")
+
+
+@needs_cargo
+def test_apply_cannot_accept_a_patch_that_would_fall_into_the_filler(tmp_path):
+    py = tmp_path / "m.py"
+    py.write_text("def bump(x: int) -> int:\n    return (lambda v: v + 1)(x)\n", encoding="utf-8")
+    tid = todo_id(py, tmp_path)
+    bad = apply_cli(tmp_path, py, tid, "-", stdin="let _ignored = x;")
+    assert bad.code == 4 and bad.json["status"] == "failed"  # compile error, not a runtime panic
+    good = apply_cli(
+        tmp_path, py, tid, "-", "--no-equiv", stdin="x + 1"
+    )  # not what this test is about
+    assert good.code == 0 and good.json["status"] == "accepted"
+    out = run_cli("translate", str(py), "--json", "--project", str(tmp_path)).json["files"][0][
+        "rust"
+    ]
+    code = patches.strip_noise(out)  # the header comment mentions todo!()
+    assert "unreachable!" not in code and "todo!" not in code

@@ -29,24 +29,82 @@ jobs:
       - run: uv run ty check
 
   test:
+    name: Linux tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, cli-0, cli-1, cli-2, cli-3]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: bubblewrap (the compile sandbox)
+        # Rust the tool compiles runs in an OS sandbox. Ubuntu 24.04 blocks unprivileged user
+        # namespaces by default (AppArmor), which bwrap needs; allow them, then prove bwrap works.
+        # If it cannot, this step fails the job: the tests never fall back to unsandboxed compiles.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-net --ro-bind / / --dev /dev true
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+      - name: Fetch the default Cargo dependencies for offline fixtures
+        run: |
+          printf 'def warmup() -> int:\n    return 1\n' > "$RUNNER_TEMP/ci-warmup.py"
+          uv run python2rust check "$RUNNER_TEMP/ci-warmup.py" --quiet
+      - name: Pytest
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$SHARD" = core ]; then
+            uv run pytest tests/core
+          else
+            mapfile -t files < <(printf '%s\n' tests/test_*.py | LC_ALL=C sort |
+              awk -v shard="${SHARD#cli-}" '(NR - 1) % 4 == shard')
+            uv run pytest "${files[@]}"
+          fi
+
+  rust-smoke:
+    # Real rustfmt + cargo: the cargo-dependent tests run here, plus an end-to-end CLI smoke.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: bubblewrap (the compile sandbox)
+        # Rust the tool compiles runs in an OS sandbox. Ubuntu 24.04 blocks unprivileged user
+        # namespaces by default (AppArmor), which bwrap needs; allow them, then prove bwrap works.
+        # If it cannot, this step fails the job: the tests never fall back to unsandboxed compiles.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-net --ro-bind / / --dev /dev true
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.14"
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run python2rust doctor --json
+      - name: translate, format-parse and compile a tiny synthetic module
+        run: |
+          printf 'LIMIT: int = 10\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n' > smoke.py
+          uv run python2rust translate smoke.py --quiet > smoke.rs
+          rustfmt --edition 2024 --emit stdout < smoke.rs > /dev/null
+          uv run python2rust check smoke.py --json --quiet
+          mkdir corpus && cp smoke.py corpus/
+          uv run python2rust eval corpus --level check --json --quiet > /dev/null
 
-  rust-smoke:
-    # Real rustfmt + cargo: the cargo-dependent tests run here, plus an end-to-end CLI smoke.
-    runs-on: ubuntu-latest
-    env:
-      # A missing python2rust.core is a hard error. Until the core is merged the smoke steps run
-      # against the test stub; a real core always takes precedence over it.
-      PYTHON2RUST_ALLOW_STUB: "1"
+  sandbox-macos:
+    # The compile sandbox on macOS (sandbox-exec) with a real cargo: the tests that put hostile Rust
+    # through it (reads of host files, network, writes outside the scratch crate).
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -58,16 +116,20 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv sync --locked
-      - run: uv run python2rust doctor --json
-      - run: uv run pytest tests/test_check.py tests/test_verify.py tests/test_patches.py tests/test_cli_contract.py
-      - name: translate, format-parse and compile a tiny synthetic module
+      - name: Resolve the hosted Apple SDK and linker before sandboxing
         run: |
-          printf 'LIMIT: int = 10\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n' > smoke.py
-          uv run python2rust translate smoke.py --quiet > smoke.rs
-          rustfmt --edition 2024 --emit stdout < smoke.rs > /dev/null
-          uv run python2rust check smoke.py --json --quiet
-          mkdir corpus && cp smoke.py corpus/
-          uv run python2rust eval corpus --level check --json --quiet > /dev/null
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-Clinker=$(xcrun --find clang)" >> "$GITHUB_ENV"
+      - name: Fetch dependencies and check the compile sandbox
+        run: |
+          command -v sandbox-exec
+          printf 'def answer() -> int:\n    return 42\n' > "$RUNNER_TEMP/sandbox-smoke.py"
+          uv run python2rust check "$RUNNER_TEMP/sandbox-smoke.py" --json
+      - name: sandbox tests (a missing sandbox-exec fails them)
+        run: |
+          uv run pytest tests/test_mcp_sandbox.py tests/test_cli_sandbox.py tests/test_rustlex.py tests/test_mcp.py -vv --showlocals
 
   build:
     runs-on: ubuntu-latest
@@ -86,7 +148,12 @@ jobs:
           uv pip install --python /tmp/wheel-venv/bin/python dist/*.whl
           /tmp/wheel-venv/bin/python2rust --version
           /tmp/wheel-venv/bin/py2rust skill | head -n 3
-          unzip -l dist/*.whl | grep -q 'python2rust/skill/SKILL.md'
+          for f in skill/SKILL.md core/rt_lib.rs data/py2many_builtins.toml licenses/NOTICE licenses/LICENSE; do
+            unzip -l dist/*.whl | grep -q "$f"
+          done
+          ! unzip -l dist/*.whl | grep -q '_stub'
+          /tmp/wheel-venv/bin/python2rust doctor --json
+          /tmp/wheel-venv/bin/python2rust constructs --json > /dev/null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist

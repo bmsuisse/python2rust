@@ -13,8 +13,8 @@ from typing import Any
 
 import pytest
 
-from python2rust import contract
 from python2rust.errors import UsageError
+from python2rust.report import contract
 
 ITEM_PY = {
     "type": "object",

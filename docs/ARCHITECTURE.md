@@ -25,26 +25,26 @@ source ──ast.parse (3.14 grammar)──▶ symbol table (whole corpus) ─�
 5. **Library map**: a TOML file (`import_map`, `library_map`, `type_map`, `review_patterns`) maps
    Python modules and calls to Rust paths and flags review areas. Project knowledge lives there, not
    in the translator.
-6. **Failure policy**: an unsupported node becomes `todo!("python2rust: ...")` wrapped in a stable
-   marker, plus a `Diagnostic` and a `Todo` record. Output is always written, and a failure never
+6. **Failure policy**: an unsupported node becomes `todo!("python2rust <ID> PY2RS0xx: ...")` (a real
+   expression, with a stable id), plus a `Diagnostic` and a `Todo` record. Output is always written, and a failure never
    produces a silently different program.
 
 ## The core contract
 
 The surfaces depend only on this (all imported lazily, so the CLI starts fast). A missing
 `python2rust.core` is a hard error (exit 3, JSON error kind `missing_core`): there is no silent
-fallback to a placeholder. The bundled stub exists for tests and only runs with
-`PYTHON2RUST_ALLOW_STUB=1`; it is not part of the wheel.
+fallback to a placeholder. Tests that need a stand-in install `tests/_stub_core.py`
+with `set_core()`; nothing of it is in the package.
 
 ```python
 # python2rust.core
 Diagnostic(code, severity, message, file, line, col, construct, hint)         # frozen dataclass
 Todo(id, code, file, line, python_snippet, rust_context, rust_line, kind, needs_review, review_reason)
-TranslateResult(rust, diagnostics, todos, stats, source_map)
+TranslateResult(rust, diagnostics, todos, stats, source_map, schemas, drift)
 translate_source(source, path="<string>", config=None) -> TranslateResult
-load_config(path | None) -> Config                 # a dataclass; None gives the defaults
+load_config(path | None) -> Config                 # a dataclass; None gives the defaults; Config.format is the rustfmt switch
 DIAGNOSTIC_CODES: dict[str, str]                   # PY2RS<NNN> -> one-line explanation
-CONSTRUCTS: list[{id, description, status, phase, note}]   # what is translated, from the lowering tables
+CONSTRUCTS: list[Construct]                        # {id, name, status, phase, codes}; `constructs` prints it
 ```
 
 Agreements that the surfaces rely on:
@@ -64,9 +64,12 @@ Agreements that the surfaces rely on:
   contract and no signature probing.
 - **Semantic drift**: places where the translation is faithful but Rust can behave differently
   (overflow, ordering, repr, floor division, Unicode slicing) are `info` diagnostics with stable
-  codes; the core may export `DRIFT_CODES`. Reports group them (`drift_total`, `drift_by_code`).
-- **Runtime crate**: `python2rust-rt` ships with the wheel (package data) or the repository; `check`
-  adds it to the scratch crate's dependency table when found (`PYTHON2RUST_RT_PATH` overrides).
+  codes (PY2RS041..PY2RS049, the core's drift ledger `TranslateResult.drift` and `drift.<code>` stats). Reports show them: `drift` per file, `summary.drift_count` and `summary.drift_by_code`, a table in `coverage`.
+- **Runtime crate**: the single source is `core/rt_lib.rs` (package data). `check` writes it as a
+  crate under the cache dir (once per content hash) and adds it to the scratch crate's dependency
+  table; `PYTHON2RUST_RT_PATH` overrides. The repo's `rt/` includes the same file by path.
+- **Schemas follow the core**: `tests/test_core_contract.py` fails when `Diagnostic`, `Todo`,
+  `TranslateResult`, the source map, `DriftEntry` or `Construct` change without `schemas.py`.
 - `[patch_gate]` and `[equivalence]` tables of the project TOML are owned by the CLI; the core's
   `load_config` ignores unknown tables.
 
@@ -82,18 +85,33 @@ fixers (stored fix, compiler-suggested edits, a small model, a strong model), `p
 impure half (crate on disk, one `cargo check` per round, grouping by function). Nothing is sent to a
 model unless `--agent` is chosen.
 
-## The agent surfaces
+## The package tree
 
-| module | job |
-|---|---|
-| `cli.py` | argparse CLI; one handler per command; the exit-code and `--json` contract |
-| `ops.py` | the operations (translate, todos, coverage, check document) as pure functions returning dicts; shared by CLI and MCP so both return the same JSON |
-| `inputs.py` | files, directories, `-`; sorted, de-duplicated, hidden dirs skipped |
-| `check.py` | the validation loop: scratch crate, `cargo check --message-format=json`, errors bucketed by rustc code, mapped back to Python lines |
-| `schemas.py` | JSON Schema for every `--json` document; contract tests validate against `python2rust schema` |
-| `explain.py`, `constructs.py`, `doctor.py` | self-description for agents |
-| `mcp_server.py` | the same operations as MCP tools (optional `mcp` extra) |
-| `skill/SKILL.md` | the agent skill, shipped in the wheel, printed by `python2rust skill` |
+```
+python2rust/
+  __init__.py  __main__.py  errors.py  _core.py   version, `python -m`, exit codes, lazy access to the core
+  core/        the translator: ir/ frontend/ lower/ passes/ emit/ (its own layout, behind the contract above)
+  cli/         the command line: main.py (argparse, one handler per command), ops.py (operations
+               shared with the MCP server, so both return the same JSON), workflow.py (init, plan, next,
+               done, status), inputs.py (files, directories, `-`), doctor.py
+  verify/      the validation ladder: check.py (scratch crate, cargo, errors mapped to Python lines),
+               ladder.py (rungs and per-function verdicts)
+    equiv/     the equivalence rung: __init__.py (orchestration), types, harness (Rust side), runner (the
+               only module that runs user Python, a sandboxed child process), procs, compare, judge
+  agent/       making Rust compile and correct without hand edits: patches (overlay and anti-cheat
+               gate), apply, loop + fixers + port (the repair loop), agents (model backends), review,
+               finish, prompts/ (the judge prompt)
+  workflow/    the agent-first front door: interview, planner, brief, state, schemas, staticscan
+  report/      what the tool says about itself and about a corpus: schemas (JSON Schema of every
+               `--json` document), explain, constructs, corpus (eval), contract (OpenAPI diff)
+  server/      the MCP server (optional `mcp` extra): mcp_server.py, mcp_workflow.py
+  skill/       the agent skill shipped in the wheel, printed by `python2rust skill`
+  data/        package data
+```
+
+Imports are lazy at the command level (the CLI starts in tens of milliseconds); the package
+`__init__.py` files are empty. The MCP package is called `server`, not `mcp`, so it can never be
+confused with the SDK it imports.
 
 Design rules: stdout carries data, stderr carries commentary; nothing prompts; ordering is stable
 (sorted files, sorted diagnostics); `schema_version` is in every document and bumps on a breaking

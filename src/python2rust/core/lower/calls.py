@@ -1,0 +1,1125 @@
+"""Call lowering: local functions, model construction, builtins, library map, str/list/dict/set methods."""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import re
+
+from ..frontend.symbols import Symbol
+from ..ir import nodes as ir
+from ..ir.rtypes import (
+    BOOL,
+    BYTES,
+    FLOAT,
+    INT,
+    MAP,
+    SET,
+    STR,
+    UNIT,
+    UNKNOWN,
+    VALUE,
+    RType,
+    T,
+    arg,
+    option,
+    peel,
+    unify,
+)
+from ..ir.types import dotted
+from ..passes.raises import kind_ref
+from . import fstrings
+from .context import FuncSig, ModelInfo, ParamSig
+from .exprs import ExprLowerer
+from .lowerer import Unsupported, bin_, int_lit, not_
+
+KIND = {
+    "String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value",
+    "rt::re::Match": "match", "rt::Digest": "digest", "rt::re::Pattern": "pattern",
+}  # fmt: skip
+LOG_LEVELS = {
+    "debug": "debug", "info": "info", "warning": "warn", "warn": "warn",
+    "error": "error", "exception": "error", "critical": "error", "fatal": "error",
+}  # fmt: skip
+PERCENT = re.compile(r"%%|%[sdifr]|%\w")
+
+
+def lit_str(text: str) -> ir.Lit:
+    return ir.lit("str", text, STR)
+
+
+def expect(e: ir.RExpr, message: str, ty: RType) -> ir.RExpr:
+    return ir.method(e, "expect", ir.Ref(operand=lit_str(message), elide=True), ty=ty)
+
+
+def closure(names: list[str], body: ir.RExpr) -> ir.Closure:
+    return ir.Closure(params=[ir.PVar(n) for n in names], body=body)
+
+
+# isinstance targets -> the Rust type names that are instances of them (bool is an int in Python)
+ISINSTANCE_TYPES = {
+    "str": {"String"}, "int": {"i64", "bool"}, "float": {"f64"}, "bool": {"bool"},
+    "list": {"Vec"}, "tuple": {"tuple"}, "dict": {MAP}, "set": {SET},
+}  # fmt: skip
+JSON_TESTS = {
+    "str": "is_string", "int": "is_i64", "float": "is_f64", "bool": "is_boolean",
+    "list": "is_array", "tuple": "is_array", "dict": "is_object", "set": "is_array",
+}  # fmt: skip
+
+
+class KwBag:
+    """Keyword arguments of a call; every keyword must be consumed or the call is a TODO."""
+
+    def __init__(self, node: ast.Call) -> None:
+        self.items = {k.arg: k.value for k in node.keywords if k.arg}
+        self.used: set[str] = set()
+
+    def get(self, name: str) -> ast.expr | None:
+        if name in self.items:
+            self.used.add(name)
+        return self.items.get(name)
+
+    def finish(self, node: ast.Call) -> None:
+        left = sorted(set(self.items) - self.used)
+        if left:
+            raise Unsupported("PY2RS019", f"unsupported keyword argument {left[0]}=", node)
+
+
+class CallLowerer(ExprLowerer):
+    def expr_Call(self, node: ast.Call) -> ir.RExpr:
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(
+            k.arg is None for k in node.keywords
+        ):
+            raise Unsupported("PY2RS034", "argument unpacking (*xs / **kw) in a call", node)
+        if isinstance(node.func, ast.Name):
+            return self._call_name(node, node.func.id)
+        if isinstance(node.func, ast.Attribute):
+            return self._call_attr(node, node.func)
+        raise Unsupported("PY2RS019", "call of a computed callee", node)
+
+    # -- names ----------------------------------------------------------------------------
+    def _call_name(self, node: ast.Call, name: str) -> ir.RExpr:
+        var = self.lookup(name)
+        if var:
+            args = [self.expr(a) for a in node.args]
+            for a in args:
+                if isinstance(a, ir.Lit) and a.kind in ("int", "float"):
+                    a.suffixed = True
+            ret = arg(var.ty) if var.ty.name == "Fn" and var.ty.args else UNKNOWN
+            return ir.Call(func=self.var(var), args=args, ty=ret)
+        if name == "isinstance" and len(node.args) == 2 and not node.keywords:
+            return self._isinstance(node)
+        if name in self.ctx.sigs:
+            return self._call_local(node, self.ctx.sigs[name])
+        model = self.ctx.models.get(name)
+        if model and model.newtype is not None:
+            (x,) = [self.expr(a) for a in node.args]
+            return ir.Call(
+                func=ir.Path(path=model.rust),
+                args=[self.coerce(x, model.newtype)],
+                ty=T(model.rust),
+            )
+        if model:
+            return self._construct(node, model)
+        handler = getattr(self, f"b_{name}", None)
+        if handler:
+            kw = KwBag(node)
+            result = handler(node, [self.expr(a) for a in node.args], kw)
+            kw.finish(node)
+            return result
+        entry = self.ctx.library_entry(name)
+        if entry:
+            return self._library(node, entry)
+        raise Unsupported("PY2RS019", f"call to unknown function {name}()", node)
+
+    def _isinstance(self, node: ast.Call) -> ir.RExpr:
+        """`isinstance(e, ValueError)` for a caught exception: an `is_a` test on the kind tree."""
+        subject = self.expr(node.args[0])
+        classes = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
+        names = [dotted(c).split(".")[-1] for c in classes]
+        if all(n in ISINSTANCE_TYPES for n in names) and peel(subject.ty).known:
+            return self._isinstance_builtin(node, subject, names)
+        if peel(subject.ty).name != "rt::PyError" or any(
+            kind_ref(self.ctx, n) is None for n in names
+        ):
+            raise Unsupported("PY2RS019", "isinstance() on this value", node)
+        tests: list[ir.RExpr] = [
+            ir.method(
+                subject if i == 0 else ir.dup(subject),
+                "is_a",
+                ir.Ref(
+                    operand=ir.Path(path=str(kind_ref(self.ctx, n))), ty=T("&", T("rt::ExcKind"))
+                ),
+                ty=BOOL,
+            )
+            for i, n in enumerate(names)
+        ]
+        out = tests[0]
+        for t in tests[1:]:
+            out = bin_("||", out, t, BOOL)
+        return out
+
+    def _isinstance_builtin(self, node: ast.Call, subject: ir.RExpr, names: list[str]) -> ir.RExpr:
+        """`isinstance(x, str)` on a value whose static type decides it (or a JSON value: a test)."""
+        ty = peel(subject.ty)
+        if ty.name == "Option":  # None is no instance of anything
+            test = self._isinstance_builtin(node, ir.Var(name="v", ty=T("&", arg(ty))), names)
+            some = ir.method(subject, "as_ref")
+            return ir.method(
+                some, "is_some_and", ir.Closure(params=[ir.PVar("v")], body=test), ty=BOOL
+            )
+        tests: list[ir.RExpr] = []
+        for n in names:
+            want = ISINSTANCE_TYPES[n]
+            if ty.name == "serde_json::Value":
+                tests.append(ir.method(ir.dup(subject), JSON_TESTS[n], ty=BOOL))
+            else:
+                tests.append(ir.lit("bool", ty.name in want, BOOL))
+        out = tests[0]
+        for t in tests[1:]:
+            out = bin_("||", out, t, BOOL)
+        return out
+
+    def _arguments(self, node: ast.Call, entry: dict[str, str]) -> list[ast.expr]:
+        """Positional argument nodes; `params = "s, safe='/'"` binds keywords and fills defaults."""
+        params = entry.get("params")
+        if params is None:
+            if node.keywords:
+                raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
+            return list(node.args)
+        header = ast.parse(f"def _({params}): pass").body[0]  # parsed, never executed
+        assert isinstance(header, ast.FunctionDef)
+        names = [a.arg for a in header.args.args]
+        defaults = dict(zip(reversed(names), reversed(header.args.defaults), strict=False))
+        given = dict(zip(names, node.args, strict=False))
+        for k in node.keywords:
+            if k.arg not in names or k.arg in given:
+                raise Unsupported("PY2RS019", f"unsupported keyword argument {k.arg}=", node)
+            given[k.arg] = k.value
+        if len(node.args) > len(names) or any(n not in given and n not in defaults for n in names):
+            raise Unsupported("PY2RS019", "unexpected argument count", node)
+        out = [given.get(n, defaults.get(n)) for n in names]
+        return [ast.copy_location(a, node) if not hasattr(a, "lineno") else a for a in out if a]
+
+    def _library(self, node: ast.Call, entry: dict[str, str]) -> ir.RExpr:
+        args = [self.expr(a) for a in self._arguments(node, entry)]
+        if entry.get("coerce") == "value":  # e.g. json.dumps(x): any serialisable value
+            args = [self.coerce(a, VALUE) for a in args]
+        elif entry.get("coerce") == "bytes":  # str arguments are accepted and encoded
+            args = [self._as_bytes(a) for a in args]
+        feature = entry.get("feature")
+        if feature:
+            if self.ctx.cfg.vendor_runtime:
+                raise Unsupported(
+                    "PY2RS010",
+                    f"{ast.unparse(node.func)} needs the python2rust-rt feature {feature}, "
+                    "which vendor_runtime cannot provide",
+                    node,
+                )
+            self.ctx.features.add(feature)
+        self.ctx.templates += 1
+        ty = self.ctx.library_type(entry)
+        call = ir.Template(template=entry["rust"], args=args, ty=ty)
+        kind = entry.get("raises")
+        if kind is None:
+            return call
+        if self.catches(kind):  # the template returns a Result: propagate it into the try
+            return self.question(call, ty, node)
+        self.drift("PY2RS045", node, f"{kind} becomes a panic outside a try")
+        return ir.rt("or_panic", call, ty=ty)
+
+    def _as_bytes(self, e: ir.RExpr) -> ir.RExpr:
+        if peel(e.ty) == STR:
+            return ir.method(ir.method(e, "as_bytes"), "to_vec", ty=BYTES)
+        return e
+
+    def _log(self, node: ast.Call, method: str) -> ir.RExpr:
+        """`logger.info("x %s", a, key=v)` -> `tracing::info!("x {} key={}", a, v)`."""
+        level = LOG_LEVELS.get(method)
+        if level is None or not node.args:
+            raise Unsupported("PY2RS019", f"logger.{method}()", node)
+        msg, rest = node.args[0], node.args[1:]
+        if isinstance(msg, ast.Constant) and isinstance(msg.value, str):
+            parts = PERCENT.split(msg.value)
+            marks = PERCENT.findall(msg.value)
+            if any(m not in ("%%", "%s", "%d", "%i", "%f", "%r") for m in marks) or len(
+                rest
+            ) != sum(m != "%%" for m in marks):
+                raise Unsupported("PY2RS019", "logging call with unsupported %-formatting", node)
+            template = ""
+            for i, text in enumerate(parts):
+                template += text.replace("{", "{{").replace("}", "}}")
+                if i < len(marks):
+                    template += "%" if marks[i] == "%%" else "{}"
+            shown = [fstrings.display(self, self.expr(a), node) for a in rest]
+        else:
+            if rest:
+                raise Unsupported(
+                    "PY2RS019", "logging call with arguments after a computed message", node
+                )
+            template, shown = "{}", [fstrings.display(self, self.expr(msg), node)]
+        for k in node.keywords:
+            if k.arg is None or k.arg in ("exc_info", "extra", "stack_info", "stacklevel"):
+                raise Unsupported("PY2RS019", "unsupported logging keyword", node)
+            template += f" {k.arg}={{}}"
+            shown.append(fstrings.display(self, self.expr(k.value), node))
+        return ir.Macro(name=f"tracing::{level}", args=shown, template=template, ty=UNIT)
+
+    def _call_local(self, node: ast.Call, sig: FuncSig) -> ir.RExpr:
+        bound = self._bind(node, sig)
+        call = ir.Call(
+            func=ir.Path(path=sig.rust),
+            args=[self._pass(p, bound[p.name]) for p in sig.params],
+            ty=sig.ret,
+        )
+        if sig.is_async:  # a coroutine: awaiting it (expr_Await) unwraps the value and the Result
+            err = (T("rt::PyError"),) if sig.fallible else ()
+            call.ty = T("Future", sig.ret, *err)
+            return call
+        return self.question(call, sig.ret, node) if sig.fallible else call
+
+    def _bind(self, node: ast.Call, sig: FuncSig) -> dict[str, ir.RExpr]:
+        plain = [p for p in sig.params if p.kind in ("pos", "kwonly")]
+        vararg = next((p for p in sig.params if p.kind == "vararg"), None)
+        kwarg = next((p for p in sig.params if p.kind == "kwarg"), None)
+        positional = [p for p in plain if p.kind == "pos"]
+        values = [self.expr(a) for a in node.args]
+        bound: dict[str, ir.RExpr] = {p.name: v for p, v in zip(positional, values, strict=False)}
+        extras = values[len(positional) :]
+        if extras and not vararg:
+            raise Unsupported("PY2RS019", f"too many arguments to {sig.name}()", node)
+        extra_kw: list[tuple[str, ir.RExpr]] = []
+        for k in node.keywords:
+            if k.arg in {p.name for p in plain} and k.arg not in bound:
+                bound[k.arg] = self.expr(k.value)
+            elif kwarg and k.arg:
+                extra_kw.append((k.arg, self.expr(k.value)))
+            else:
+                raise Unsupported("PY2RS019", f"unexpected or repeated keyword {k.arg}=", node)
+        for p in plain:
+            if p.name not in bound:
+                if p.default is None:
+                    raise Unsupported(
+                        "PY2RS019", f"missing argument {p.name} in call to {sig.name}()", node
+                    )
+                bound[p.name] = self.expr(p.default)
+        if vararg:
+            items = [self.coerce(e, arg(vararg.ty)) for e in extras]
+            bound[vararg.name] = (
+                ir.Macro(name="vec", args=items, ty=vararg.ty)
+                if items
+                else ir.Call(func=ir.Path(path="Vec::new"), ty=vararg.ty)
+            )
+        if kwarg:
+            pairs: list[ir.RExpr] = [
+                ir.TupleX(elems=[lit_str(k), self.coerce(e, arg(kwarg.ty, 1))]) for k, e in extra_kw
+            ]
+            if pairs:
+                bound[kwarg.name] = ir.Call(
+                    func=ir.Path(path=f"{MAP}::from"), args=[ir.ArrayX(elems=pairs)], ty=kwarg.ty
+                )
+            else:
+                bound[kwarg.name] = ir.Call(func=ir.Path(path=f"{MAP}::new"), ty=kwarg.ty)
+        return bound
+
+    def _pass(self, p: ParamSig, e: ir.RExpr) -> ir.RExpr:
+        if p.conv == "&mut":
+            return self.mut_ref(e)
+        return self.coerce(e, p.ty)
+
+    def _construct(self, node: ast.Call, model: ModelInfo) -> ir.RExpr:
+        if model.unchecked or model.validated:  # Pydantic validates on construction too
+            raise Unsupported(
+                "PY2RS017",
+                f"{model.rust}(..) would skip the model's validation: parse it instead",
+                node,
+            )
+        fields = list(model.fields.values())
+        if len(node.args) > len(fields):
+            raise Unsupported("PY2RS019", f"too many arguments to {model.rust}()", node)
+        given = {f.py_name: self.expr(a) for f, a in zip(fields, node.args, strict=False)}
+        for k in node.keywords:
+            if k.arg not in model.fields or k.arg in given:
+                raise Unsupported("PY2RS019", f"unknown or repeated field {k.arg}", node)
+            given[k.arg] = self.expr(k.value)
+        parts: list[tuple[str, ir.RExpr]] = []
+        for f in fields:
+            if f.py_name in given:
+                value = self.coerce(given[f.py_name], f.ty)
+            elif f.default is not None:
+                value = ir.dup(f.default)
+            else:
+                raise Unsupported(
+                    "PY2RS019", f"missing required field {f.py_name} of {model.rust}", node
+                )
+            parts.append((f.rust, value))
+        return ir.StructLit(name=model.rust, fields=parts, ty=T(model.rust))
+
+    # -- attribute calls ------------------------------------------------------------------
+    def _call_attr(self, node: ast.Call, f: ast.Attribute) -> ir.RExpr:
+        name = dotted(f)
+        if name and not self.lookup(name.split(".")[0]):
+            entry = self.ctx.library_entry(name)
+            if entry:
+                return self._library(node, entry)
+        member = (
+            self.ctx.project_member(name) if name and not self.lookup(name.split(".")[0]) else None
+        )
+        if member is not None:
+            return self._call_member(node, *member)
+        if (
+            isinstance(f.value, ast.Name)
+            and f.value.id in self.ctx.loggers
+            and not self.lookup(f.value.id)
+        ):
+            return self._log(node, f.attr)
+        recv = self.expr(f.value)
+        if peel(recv.ty).name == "Option" and hasattr(
+            self, f"m_{self._kind(arg(recv.ty))}_{f.attr}"
+        ):
+            self.drift(
+                "PY2RS045", node, f".{f.attr}() on an Option panics (AttributeError) when None"
+            )
+            message = f"AttributeError: 'NoneType' object has no attribute '{f.attr}'"
+            recv = expect(ir.method(recv, "as_ref"), message, arg(recv.ty))
+        handler = getattr(self, f"m_{self._kind(peel(recv.ty))}_{f.attr}", None)
+        if handler is None:
+            raise Unsupported(
+                "PY2RS019", f"method .{f.attr}() on a value of type {peel(recv.ty).rust()}", node
+            )
+        kw = KwBag(node)
+        result = handler(node, recv, [self.expr(a) for a in node.args], kw)
+        kw.finish(node)
+        return result
+
+    @staticmethod
+    def _kind(ty: RType) -> str:
+        return "bytes" if ty == BYTES else KIND.get(ty.name, "none")
+
+    def _call_member(self, node: ast.Call, sym: Symbol, prefix: str) -> ir.RExpr:
+        """A call through an imported project module: `m.func(x)` -> `m::func(x)`."""
+        if sym.kind == "func":
+            return self._call_local(
+                node, dataclasses.replace(sym.obj, rust=f"{prefix}::{sym.obj.rust}")
+            )
+        if sym.kind == "model":
+            from ..frontend.project_imports import use_defaults
+
+            use_defaults(self.ctx, sym)
+            return self._construct(
+                node, dataclasses.replace(sym.obj, rust=f"{prefix}::{sym.obj.rust}")
+            )
+        raise Unsupported("PY2RS019", f"call of {sym.module}.{sym.name} ({sym.kind})", node)
+
+    def _argc(
+        self, node: ast.Call, args: list[ir.RExpr], lo: int, hi: int | None = None
+    ) -> list[ir.RExpr]:
+        if not lo <= len(args) <= (lo if hi is None else hi):
+            raise Unsupported(
+                "PY2RS019", f"unexpected argument count in {ast.unparse(node.func)}()", node
+            )
+        return args
+
+    def _refine(self, target: ast.expr, ty: RType) -> None:
+        if isinstance(target, ast.Name):
+            var = self.lookup(target.id)
+            if var and not var.ty.known and var.ty.name != "&mut":
+                var.ty = self.inner_ty(ty) if var.rust in self.plain else self.store_ty(ty)
+
+    def _receiver(self, node: ast.Call) -> ast.expr:
+        assert isinstance(node.func, ast.Attribute)
+        return node.func.value
+
+    def _flag(self, node: ast.expr | None) -> ir.RExpr:
+        return self.cond(node) if node is not None else ir.lit("bool", False, BOOL)
+
+    def _collect(self, e: ir.RExpr, ty: RType) -> ir.RExpr:
+        return ir.method(e, "collect", ty=ty, turbofish=ty)
+
+    # -- builtins -------------------------------------------------------------------------
+    def b_len(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        name = peel(x.ty).name
+        if name == "String":
+            count = ir.method(ir.method(x, "chars"), "count", ty=T("usize"))
+        elif name == "Iter":
+            count = ir.method(x, "count", ty=T("usize"))
+        elif name == "serde_json::Value":
+            return ir.rt("value_len", self.ref_of(x), ty=INT)
+        elif name in ("Vec", MAP, SET):
+            count = ir.method(x, "len", ty=T("usize"))
+        else:
+            raise Unsupported("PY2RS019", f"len() of {peel(x.ty).rust()}", node)
+        return ir.Cast(operand=count, ty=INT)
+
+    def b_range(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        v = self._argc(node, args, 1, 3)
+        if any(peel(a.ty) != INT for a in v):
+            raise Unsupported("PY2RS019", "range() with non-int arguments", node)
+        step = ir.lit_int(v[2]) if len(v) == 3 else None
+        it = T("Iter", INT)
+        result: ir.RExpr
+        if len(v) == 1:
+            result = ir.RangeX(lo=int_lit(0), hi=v[0], ty=it)
+        elif len(v) == 2:
+            result = ir.RangeX(lo=v[0], hi=v[1], ty=it)
+        elif step is None:  # a computed step: the runtime handles sign and zero
+            result = ir.rt("range", *v, ty=it)
+        elif step > 0:
+            result = ir.method(ir.RangeX(lo=v[0], hi=v[1]), "step_by", v[2], ty=it)
+        elif step < 0:
+            lo = bin_("+", v[1], int_lit(1), INT)
+            rev = ir.method(ir.RangeX(lo=lo, hi=v[0], inclusive=True), "rev")
+            result = ir.method(rev, "step_by", int_lit(-step), ty=it)
+        else:
+            raise Unsupported("PY2RS019", "range() step must not be zero", node)
+        if any(isinstance(part, ir.Borrow) for value in v for part in ir.walk(value)):
+            return self._owned_iterator(result)
+        return result
+
+    def b_enumerate(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        it = self.as_iter(args[0], node)
+        start = kw.get("start")
+        first = args[1] if len(args) == 2 else self.expr(start) if start else None
+        i: ir.RExpr = ir.Cast(operand=ir.Var(name="i", ty=T("usize")), ty=INT)
+        if first is not None and not (isinstance(first, ir.Lit) and first.value == 0):
+            i = bin_("+", i, first, INT)
+        x = ir.Var(name="x", ty=arg(it.ty))
+        pair = ir.Closure(
+            params=[ir.PTuple([ir.PVar("i"), ir.PVar("x")])], body=ir.TupleX(elems=[i, x])
+        )
+        ty = T("Iter", T("tuple", INT, arg(it.ty)))
+        return ir.method(ir.method(it, "enumerate"), "map", pair, ty=ty)
+
+    def b_zip(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        its = [self.as_iter(a, node) for a in self._argc(node, args, 2, 3)]
+        ty = T("Iter", T("tuple", *(arg(i.ty) for i in its)))
+        zipped = ir.method(its[0], "zip", its[1], ty=ty)
+        if len(its) == 2:
+            return zipped
+        pat = ir.PTuple([ir.PTuple([ir.PVar("a"), ir.PVar("b")]), ir.PVar("c")])
+        body = ir.TupleX(elems=[ir.Var(name=n) for n in "abc"])
+        return ir.method(
+            ir.method(zipped, "zip", its[2]), "map", ir.Closure(params=[pat], body=body), ty=ty
+        )
+
+    def b_reversed(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        return ir.method(it, "rev", ty=it.ty)
+
+    def b_sorted(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        key, rev = kw.get("key"), self._flag(kw.get("reverse"))
+        self.drift("PY2RS047", node, "sorted() uses partial_cmp")
+        ty = T("Vec", arg(it.ty))
+        if key is None:
+            return ir.rt("sorted", it, rev, ty=ty)
+        if not isinstance(key, ast.Lambda):
+            raise Unsupported("PY2RS019", "sorted(key=...) needs a lambda", node)
+        return ir.rt("sorted_by_key", it, self.expr_Lambda(key, [arg(it.ty)]), rev, ty=ty)
+
+    def _minmax(self, which: str, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        if kw.get("key") is not None:
+            raise Unsupported("PY2RS019", f"{which}(key=...)", node)
+        self.drift("PY2RS047", node, f"{which}() uses partial_cmp")
+        default = kw.get("default")
+        if len(args) > 1:
+            common = ir.UNKNOWN
+            for a in args:
+                common = unify(common, peel(a.ty))
+            return ir.rt(
+                which,
+                ir.ArrayX(elems=[self.coerce(a, common) for a in args]),
+                ty=common if common.known else peel(args[0].ty),
+            )
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        if default is not None:
+            d = self.coerce(self.expr(default), arg(it.ty))
+            return ir.method(ir.rt(f"{which}_opt", it), "unwrap_or", d, ty=arg(it.ty))
+        self.drift("PY2RS045", node, f"{which}() of an empty sequence panics")
+        return ir.rt(which, it, ty=arg(it.ty))
+
+    def b_min(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._minmax("min", node, args, kw)
+
+    def b_max(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._minmax("max", node, args, kw)
+
+    def b_sum(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        it = (
+            self.as_iter(args[0], node)
+            if args
+            else self.as_iter(self.expr(kw.items["iterable"]), node)
+        )
+        ty = arg(it.ty)
+        if ty not in (INT, FLOAT):
+            raise Unsupported("PY2RS019", f"sum() over {ty.rust()}", node)
+        if ty == INT:
+            self.drift("PY2RS041", node, "sum() over ints")
+        if ty == FLOAT:
+            self.drift("PY2RS042", node, "sum(floats) uses compensated summation like CPython")
+            start = (
+                self.coerce(args[1], FLOAT, promote=True)
+                if len(args) > 1
+                else ir.lit("float", 0.0, FLOAT)
+            )
+            return ir.rt("sum_f64", it, start, ty=FLOAT)
+        if self.ctx.cfg.int_overflow == "checked":
+            total: ir.RExpr = ir.rt("sum", it, ty=INT)
+        else:
+            total = ir.method(it, "sum", ty=ty, turbofish=ty)
+        return bin_("+", total, args[1], ty) if len(args) > 1 else total
+
+    def _quantifier(self, which: str, node: ast.Call, args: list[ir.RExpr]) -> ir.RExpr:
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        ety = arg(it.ty)
+        b = ir.Var(name="b", ty=ety)
+        test = b if ety == BOOL else self.truthy(b, node)
+        return ir.method(it, which, closure(["b"], test), ty=BOOL)
+
+    def b_any(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._quantifier("any", node, args)
+
+    def b_all(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._quantifier("all", node, args)
+
+    def b_abs(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = self._argc(node, args, 1)[0]
+        if peel(x.ty) not in (INT, FLOAT):
+            raise Unsupported("PY2RS019", f"abs() of {peel(x.ty).rust()}", node)
+        mode = self.ctx.cfg.int_overflow
+        if peel(x.ty) == INT and mode == "checked":
+            return ir.rt("abs", x, ty=INT)
+        return ir.method(
+            x, "wrapping_abs" if peel(x.ty) == INT and mode == "wrapping" else "abs", ty=peel(x.ty)
+        )
+
+    def b_round(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        digits_node = kw.get("ndigits")
+        digits = args[1] if len(args) == 2 else self.expr(digits_node) if digits_node else None
+        if digits is not None:
+            if (
+                peel(args[0].ty) != FLOAT
+                or (ir.lit_int(digits) or 0) < 0
+                or ir.lit_int(digits) is None
+            ):
+                raise Unsupported(
+                    "PY2RS019", "round(x, n) needs a float and a literal n >= 0", node
+                )
+            self.drift("PY2RS042", node, "round(x, n)")
+            return ir.rt("round_digits", args[0], digits, ty=FLOAT)
+        x = self.coerce(args[0], FLOAT, promote=True)
+        self.drift("PY2RS045", node, "round() of nan/inf or beyond i64 panics")
+        return ir.rt("round", x, ty=INT)
+
+    def b_Decimal(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        """A Decimal literal as its String (JSON) form; arithmetic on it is not translated."""
+        (x,) = self._argc(node, args, 1)
+        if isinstance(x, ir.Lit) and x.kind in ("int", "str"):
+            return lit_str(str(x.value))
+        raise Unsupported("PY2RS019", "Decimal() of a computed value", node)
+
+    def b_int(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = self._argc(node, args, 1)[0]
+        ty = peel(x.ty)
+        if ty == STR and self.catches("ValueError"):
+            return self.question(ir.rt("try_int", self.as_str(x)), INT, node)
+        if ty == STR:
+            self.drift("PY2RS045", node, "int(str) panics instead of raising ValueError")
+            return ir.rt("or_panic", ir.rt("try_int", self.as_str(x)), ty=INT)
+        if ty == FLOAT:
+            self.drift("PY2RS045", node, "int(float) of NaN/inf/huge values panics")
+            return ir.rt("float_to_int", x, ty=INT)
+        if ty == BOOL:
+            return ir.Cast(operand=x, ty=INT)
+        if ty == INT:
+            return x
+        raise Unsupported("PY2RS019", f"int() of {ty.rust()}", node)
+
+    def b_float(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = self._argc(node, args, 1)[0]
+        ty = peel(x.ty)
+        if ty == STR and self.catches("ValueError"):
+            return self.question(ir.rt("try_float", self.as_str(x)), FLOAT, node)
+        if ty == STR:
+            self.drift("PY2RS045", node, "float(str) panics instead of raising ValueError")
+            return ir.rt("or_panic", ir.rt("try_float", self.as_str(x)), ty=FLOAT)
+        if ty in (INT, FLOAT):
+            return self.coerce(x, FLOAT, promote=True)
+        raise Unsupported("PY2RS019", f"float() of {ty.rust()}", node)
+
+    def b_str(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = self._argc(node, args, 1)[0]
+        shown = fstrings.display(self, x, node)
+        return shown if shown.ty == STR else ir.method(shown, "to_string", ty=STR)
+
+    def b_bool(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self.truthy(self._argc(node, args, 1)[0], node)
+
+    def b_repr(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = self._argc(node, args, 1)[0]
+        if peel(x.ty) == STR:
+            return ir.rt("repr_str", self.as_str(x), ty=STR)
+        if peel(x.ty).name == "rt::PyError":  # `KeyError('k')`, `ValueError('bad value')`
+            return ir.method(x, "repr", ty=STR)
+        return self.b_str(node, args, kw)
+
+    def b_list(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        if not args:
+            return ir.Call(func=ir.Path(path="Vec::new"), ty=T("Vec", UNKNOWN))
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        return self._collect(it, T("Vec", arg(it.ty)))
+
+    b_tuple = b_list
+
+    def b_set(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        if not args:
+            return ir.Call(func=ir.Path(path=f"{SET}::new"), ty=T(SET, UNKNOWN))
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        return self._collect(it, T(SET, arg(it.ty)))
+
+    b_frozenset = b_set
+
+    def b_dict(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        if not args:
+            return ir.Call(func=ir.Path(path=f"{MAP}::new"), ty=T(MAP, UNKNOWN, UNKNOWN))
+        it = self.as_iter(self._argc(node, args, 1)[0], node)
+        pair = arg(it.ty)
+        if pair.name != "tuple" or len(pair.args) != 2:
+            raise Unsupported("PY2RS019", "dict() needs an iterable of pairs", node)
+        return self._collect(it, T(MAP, *pair.args))
+
+    def b_ord(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = self._argc(node, args, 1)[0]
+        first = ir.method(ir.method(x, "chars"), "next")
+        return ir.Cast(
+            operand=expect(first, "TypeError: ord() expected a character", T("char")), ty=INT
+        )
+
+    def b_chr(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        x = ir.Cast(operand=self._argc(node, args, 1)[0], ty=T("u32"))
+        ch = ir.Call(func=ir.Path(path="char::from_u32"), args=[x])
+        return ir.method(
+            expect(ch, "ValueError: chr() arg not in range", T("char")), "to_string", ty=STR
+        )
+
+    def b_print(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        if kw.items:
+            raise Unsupported("PY2RS019", "print() with keyword arguments", node)
+        shown = [fstrings.display(self, a, node) for a in args]
+        return ir.Macro(name="println", args=shown, template=" ".join(["{}"] * len(shown)), ty=UNIT)
+
+    # -- str methods ----------------------------------------------------------------------
+    def m_str_rsplit(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        limit = kw.get("maxsplit")
+        count = args[1] if len(args) == 2 else self.expr(limit) if limit is not None else None
+        if count is None:
+            return self.m_str_split(node, s, args, kw)
+        return ir.rt("rsplit_n", self.as_str(s), self.as_str(args[0]), count, ty=T("Vec", STR))
+
+    def m_str_splitlines(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.drift("PY2RS044", node, "splitlines() splits on \\n and \\r\\n only")
+        to_s = closure(["p"], ir.method(ir.Var(name="p"), "to_string", ty=STR))
+        return self._collect(ir.method(ir.method(s, "lines"), "map", to_s), T("Vec", STR))
+
+    def m_value_get(self, node: ast.Call, v: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        found = ir.method(
+            ir.method(v, "get", self.ref_of(args[0])), "cloned", ty=T("Option", VALUE)
+        )
+        if len(args) == 1 or (isinstance(args[1], ir.Lit) and args[1].kind == "none"):
+            return found
+        return ir.method(found, "unwrap_or", self.coerce(args[1], VALUE), ty=VALUE)
+
+    def m_str_encode(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if args and not (
+            isinstance(args[0], ir.Lit) and str(args[0].value).lower() in ("utf-8", "utf8")
+        ):
+            raise Unsupported("PY2RS019", "encode() with an encoding other than utf-8", node)
+        return self._as_bytes(s)
+
+    def m_bytes_decode(
+        self, node: ast.Call, b: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if args and not (
+            isinstance(args[0], ir.Lit) and str(args[0].value).lower() in ("utf-8", "utf8")
+        ):
+            raise Unsupported("PY2RS019", "decode() with an encoding other than utf-8", node)
+        self.drift("PY2RS045", node, "decode() of invalid UTF-8 panics instead of raising")
+        text = ir.Call(func=ir.Path(path="String::from_utf8"), args=[b], ty=T("Result", STR))
+        return expect(text, "UnicodeDecodeError: invalid utf-8", STR)
+
+    def m_match_group(
+        self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self.drift("PY2RS045", node, "group(n) of a group that did not match panics (Python: None)")
+        if not args:
+            return ir.method(m, "group", int_lit(0), ty=STR)
+        (g,) = self._argc(node, args, 1)
+        if peel(g.ty) == STR:
+            return ir.method(m, "named", self.as_str(g), ty=STR)
+        return ir.method(m, "group", g, ty=STR)
+
+    def m_match_groups(
+        self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(m, "groups", ty=T("Vec", STR))
+
+    def m_match_start(
+        self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(m, "start", ty=INT)
+
+    def m_match_end(self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return ir.method(m, "end", ty=INT)
+
+    def _pat_call(self, name: str, p: ir.RExpr, args: list[ir.RExpr], ty: RType) -> ir.RExpr:
+        return ir.method(p, name, *[self.as_str(a) for a in args], ty=ty)
+
+    def m_pattern_search(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("search", p, self._argc(node, args, 1), option(T("rt::re::Match")))
+
+    def m_pattern_match(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("match_", p, self._argc(node, args, 1), option(T("rt::re::Match")))
+
+    def m_pattern_fullmatch(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("fullmatch", p, self._argc(node, args, 1), option(T("rt::re::Match")))
+
+    def m_pattern_sub(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("sub", p, self._argc(node, args, 2), STR)
+
+    def m_pattern_findall(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("findall", p, self._argc(node, args, 1), T("Vec", STR))
+
+    def m_pattern_split(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._pat_call("split", p, self._argc(node, args, 1), T("Vec", STR))
+
+    def m_digest_hexdigest(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(d, "hexdigest", ty=STR)
+
+    def m_digest_digest(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(d, "digest", ty=BYTES)
+
+    def m_str_split(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 0, 2)
+        limit = kw.get("maxsplit")
+        sep = args[0] if args else None
+        if len(args) == 2 or limit is not None:
+            if sep is None:
+                raise Unsupported("PY2RS019", "split(None, maxsplit)", node)
+            n = args[1] if len(args) == 2 or limit is None else self.expr(limit)
+            count = ir.Cast(operand=bin_("+", n, int_lit(1), INT), ty=T("usize"))
+            head = ir.method(s, "splitn", count, self.ref_of(sep))
+        elif sep is not None:
+            head = ir.method(s, "split", self.ref_of(sep))
+        else:
+            return ir.rt("split_whitespace", self.as_str(s), ty=T("Vec", STR))
+        to_s = closure(["p"], ir.method(ir.Var(name="p"), "to_string", ty=STR))
+        return self._collect(ir.method(head, "map", to_s), T("Vec", STR))
+
+    def _trim(self, name: str, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr]) -> ir.RExpr:
+        args = self._argc(node, args, 0, 1)
+        if not args:  # Python's whitespace, which includes U+001C..U+001F
+            helper = {"trim": "strip", "trim_start": "lstrip", "trim_end": "rstrip"}[name]
+            return ir.rt(helper, self.as_str(s), ty=STR)
+        has = closure(["c"], ir.method(ir.dup(args[0]), "contains", ir.Var(name="c"), ty=BOOL))
+        stripped = ir.method(s, f"{name}_matches", has)
+        return ir.method(stripped, "to_string", ty=STR)
+
+    def m_str_strip(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._trim("trim", node, s, args)
+
+    def m_str_lstrip(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._trim("trim_start", node, s, args)
+
+    def m_str_rstrip(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._trim("trim_end", node, s, args)
+
+    def m_str_join(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        (parts,) = self._argc(node, args, 1)
+        if arg(parts.ty) != STR:
+            raise Unsupported("PY2RS019", f"str.join over {peel(parts.ty).rust()}", node)
+        if peel(parts.ty).name != "Vec":
+            parts = self._collect(self.as_iter(parts, node), T("Vec", STR))
+        return ir.method(parts, "join", self.as_str(s), ty=STR)
+
+    def m_str_replace(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        args = self._argc(node, args, 2, 3)
+        old, new = self.ref_of(args[0]), self.as_str(args[1])
+        if len(args) == 3:
+            return ir.method(
+                s, "replacen", old, new, ir.Cast(operand=args[2], ty=T("usize")), ty=STR
+            )
+        return ir.method(s, "replace", old, new, ty=STR)
+
+    def _affix(self, rust: str, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr]) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        if isinstance(x, ir.TupleX) and x.elems and all(peel(e.ty) == STR for e in x.elems):
+            tests = [self._affix(rust, node, ir.dup(s), [e]) for e in x.elems]  # any of them
+            out = tests[0]
+            for t in tests[1:]:
+                out = bin_("||", out, t, BOOL)
+            return out
+        if peel(x.ty) != STR:
+            raise Unsupported("PY2RS019", f"{rust} with a {peel(x.ty).rust()} argument", node)
+        return ir.method(s, rust, self.ref_of(x), ty=BOOL)
+
+    def m_str_startswith(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._affix("starts_with", node, s, args)
+
+    def m_str_endswith(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._affix("ends_with", node, s, args)
+
+    def m_str_lower(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        self.drift("PY2RS044", node, "lower()")
+        return ir.method(s, "to_lowercase", ty=STR)
+
+    def m_str_upper(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        self.drift("PY2RS044", node, "upper()")
+        return ir.method(s, "to_uppercase", ty=STR)
+
+    def m_str_find(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        return ir.rt("str_find", self.as_str(s), self.as_str(x), ty=INT)
+
+    def m_str_count(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        return ir.Cast(operand=ir.method(ir.method(s, "matches", self.ref_of(x)), "count"), ty=INT)
+
+    def _predicate(self, test: str, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr]) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.drift("PY2RS044", node, f"str.{test}")
+        each = closure(["c"], ir.method(ir.Var(name="c"), test, ty=BOOL))
+        every = ir.method(ir.method(ir.dup(s), "chars"), "all", each, ty=BOOL)
+        return bin_("&&", not_(ir.method(s, "is_empty", ty=BOOL)), every, BOOL)
+
+    def m_str_isdigit(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._predicate("is_ascii_digit", node, s, args)
+
+    def m_str_isalpha(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._predicate("is_alphabetic", node, s, args)
+
+    def m_str_isalnum(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._predicate("is_alphanumeric", node, s, args)
+
+    def m_str_isspace(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._predicate("is_whitespace", node, s, args)
+
+    def _unaffix(self, rust: str, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr]) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        stripped = ir.method(self.as_str(s), rust, self.ref_of(x))
+        return ir.method(
+            ir.method(stripped, "unwrap_or", self.as_str(ir.dup(s))), "to_string", ty=STR
+        )
+
+    def m_str_removeprefix(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._unaffix("strip_prefix", node, s, args)
+
+    def m_str_removesuffix(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._unaffix("strip_suffix", node, s, args)
+
+    # -- list methods ---------------------------------------------------------------------
+    def m_list_append(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        item = self.coerce(x, arg(xs.ty))
+        self._refine(self._receiver(node), T("Vec", peel(item.ty)))
+        return ir.method(xs, "push", item, ty=UNIT)
+
+    def m_list_insert(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        i, x = self._argc(node, args, 2)
+        item = self.coerce(x, arg(xs.ty))
+        self._refine(self._receiver(node), T("Vec", peel(item.ty)))
+        size = ir.method(ir.dup(xs), "len", ty=T("usize"))
+        at = ir.rt("insert_at", self.coerce(i, INT), size, ty=T("usize"))
+        return ir.method(xs, "insert", at, item, ty=UNIT)
+
+    def m_list_extend(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (it,) = self._argc(node, args, 1)
+        if isinstance(xs, ir.Var) and isinstance(it, ir.Var) and xs.name == it.name:
+            return ir.method(xs, "extend_from_within", ir.Path(path=".."), ty=UNIT)
+        items = self.as_iter(it, node)
+        self._refine(self._receiver(node), T("Vec", arg(items.ty)))
+        return ir.method(xs, "extend", items, ty=UNIT)
+
+    def m_list_pop(self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 0, 1)
+        self.drift("PY2RS045", node, "pop() panics instead of raising IndexError")
+        if not args:
+            return expect(ir.method(xs, "pop"), "IndexError: pop from empty list", arg(xs.ty))
+        pos = ir.rt("idx", args[0], ir.method(ir.dup(xs), "len", ty=T("usize")), ty=T("usize"))
+        return ir.method(xs, "remove", pos, ty=arg(xs.ty))
+
+    def m_list_sort(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        key, rev = kw.get("key"), self._flag(kw.get("reverse"))
+        self.drift("PY2RS047", node, "sort() uses partial_cmp")
+        if key is None:
+            return ir.rt("sort", self.mut_ref(xs), rev, ty=UNIT)
+        if not isinstance(key, ast.Lambda):
+            raise Unsupported("PY2RS019", "sort(key=...) needs a lambda", node)
+        return ir.rt(
+            "sort_by_key", self.mut_ref(xs), self.expr_Lambda(key, [arg(xs.ty)]), rev, ty=UNIT
+        )
+
+    def m_list_reverse(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(xs, "reverse", ty=UNIT)
+
+    def m_list_clear(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(xs, "clear", ty=UNIT)
+
+    def m_list_copy(
+        self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self._clone_container(xs)
+
+    def _clone_container(self, x: ir.RExpr) -> ir.RExpr:
+        """A new container with the same elements (handles are shared, like Python's copy())."""
+        return ir.method(x, "clone", ty=peel(x.ty)) if self.shared else x
+
+    # -- dict methods ---------------------------------------------------------------------
+    def m_dict_get(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        v = arg(d.ty, 1)
+        found = ir.method(ir.method(d, "get", self.ref_of(args[0])), "cloned", ty=T("Option", v))
+        if len(args) == 1 or (isinstance(args[1], ir.Lit) and args[1].kind == "none"):
+            if v.name == "Option":  # a stored None and a missing key are both None
+                return ir.method(found, "flatten", ty=v)
+            return found
+        return ir.method(found, "unwrap_or", self.coerce(args[1], v), ty=v)
+
+    def m_dict_setdefault(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        k, v = self._argc(node, args, 2)
+        entry = ir.method(d, "entry", self.coerce(k, arg(d.ty, 0)))
+        return ir.method(
+            ir.method(entry, "or_insert", self.coerce(v, arg(d.ty, 1))), "clone", ty=arg(d.ty, 1)
+        )
+
+    def m_dict_pop(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        taken = ir.method(d, "shift_remove", self.ref_of(args[0]))
+        if len(args) == 1:
+            self.drift("PY2RS045", node, "pop() panics instead of raising KeyError")
+            return expect(taken, "KeyError", arg(d.ty, 1))
+        return ir.method(taken, "unwrap_or", self.coerce(args[1], arg(d.ty, 1)), ty=arg(d.ty, 1))
+
+    def m_dict_items(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        k, v = ir.Var(name="k"), ir.Var(name="v")
+        body = ir.TupleX(elems=[ir.method(k, "clone"), ir.method(v, "clone")])
+        pair = ir.Closure(params=[ir.PTuple([ir.PVar("k"), ir.PVar("v")])], body=body)
+        item = T("Iter", T("tuple", *peel(d.ty).args))
+        return self._snapshot(d, ir.method(ir.method(d, "iter"), "map", pair, ty=item), item)
+
+    def m_dict_keys(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        item = T("Iter", arg(d.ty, 0))
+        return self._snapshot(d, ir.method(ir.method(d, "keys"), "cloned", ty=item), item)
+
+    def m_dict_values(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        item = T("Iter", arg(d.ty, 1))
+        return self._snapshot(d, ir.method(ir.method(d, "values"), "cloned", ty=item), item)
+
+    def m_dict_update(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (other,) = self._argc(node, args, 1)
+        return ir.method(d, "extend", self.m_dict_items(node, other, [], kw), ty=UNIT)
+
+    def m_dict_clear(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(d, "clear", ty=UNIT)
+
+    def m_dict_copy(self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._clone_container(d)
+
+    # -- set methods ----------------------------------------------------------------------
+    def m_set_add(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        item = self.coerce(x, arg(s.ty))
+        self._refine(self._receiver(node), T(SET, peel(item.ty)))
+        return ir.method(s, "insert", item, ty=UNIT)
+
+    def m_set_discard(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (x,) = self._argc(node, args, 1)
+        remove = "shift_remove" if self.ctx.cfg.set_type == "indexset" else "remove"
+        return ir.method(s, remove, self.ref_of(x), ty=UNIT)
+
+    def m_set_update(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (it,) = self._argc(node, args, 1)
+        return ir.method(s, "extend", self.as_iter(it, node), ty=UNIT)
+
+    def m_set_clear(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return ir.method(s, "clear", ty=UNIT)
+
+    def m_set_copy(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self._clone_container(s)
