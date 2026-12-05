@@ -31,6 +31,8 @@ def _rust_spec(lw: Lowerer, spec: str, e: ir.RExpr, node: ast.AST | None) -> tup
     if not m or m[1] in ("{", "}"):
         raise Unsupported("PY2RS022", f"format spec {spec!r}", node)
     fill, align, sign, zero, width, prec, kind = m.groups()
+    if kind in ("x", "X", "b", "o") and not (isinstance(e, ir.Lit) and e.value >= 0):  # type: ignore[operator]
+        raise Unsupported("PY2RS022", "hex/octal/binary of an int that may be negative (Rust prints two's complement)", node)
     if kind in ("f", "F"):
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS022", f"format spec {spec!r} on {ty.rust()}", node)

@@ -2,12 +2,6 @@ def name_or(name: str | None, default: str) -> str:
     return name or default
 
 
-def length(name: str | None) -> int:
-    if name is None:
-        return 0
-    return len(name)
-
-
 def present(x: int | None) -> bool:
     return x is not None
 

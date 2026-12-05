@@ -361,6 +361,36 @@ class Param:
 
 
 @dataclass
+class OperationParam:
+    name: str
+    ty: RType
+    location: str = "query"  # path | query | header | cookie
+    required: bool = True
+    description: str | None = None
+
+
+@dataclass
+class Response:
+    status: int
+    description: str = ""
+    body: RType | None = None
+
+
+@dataclass
+class Operation:
+    """An HTTP operation (`#[utoipa::path]`). The 0.2 route frontend fills it; 0.1 only renders it."""
+
+    method: str
+    path: str
+    operation_id: str | None = None
+    tag: str | None = None
+    params: list[OperationParam] = field(default_factory=list)
+    request_body: RType | None = None
+    responses: list[Response] = field(default_factory=list)
+    security: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Function(Node):
     name: str
     params: list[Param]
@@ -369,6 +399,7 @@ class Function(Node):
     doc: list[str] = field(default_factory=list)
     vis: str = "pub "
     is_async: bool = False
+    operation: Operation | None = None
 
 
 @dataclass

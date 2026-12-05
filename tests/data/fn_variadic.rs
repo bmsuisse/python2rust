@@ -2,11 +2,12 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 
 pub fn total(nums: Vec<i64>) -> i64 {
     let mut s: i64 = 0;
     for n in nums.iter().cloned() {
-        s += n;
+        s = rt::add(s, n);
     }
     s
 }
@@ -27,5 +28,5 @@ pub fn use_() -> i64 {
             ("b".to_string(), "2".to_string()),
         ]),
     );
-    total(vec![1, 2, 3]) + (d.len() as i64)
+    rt::add(total(vec![1, 2, 3]), d.len() as i64)
 }

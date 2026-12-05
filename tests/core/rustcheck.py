@@ -18,8 +18,10 @@ edition = "2024"
 serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 indexmap = {{ version = "2", features = ["serde"] }}
-python2rust-rt = {{ path = "{rt}" }}
-"""
+utoipa = {{ version = "5", features = ["uuid", "chrono", "indexmap"] }}
+chrono = {{ version = "0.4", features = ["serde"] }}
+uuid = {{ version = "1", features = ["serde"] }}
+{rt_dep}"""
 ERROR = re.compile(r"^src/(?P<mod>\w+)\.rs:(?P<line>\d+):\d+: error(?P<rest>.*)$")
 
 
@@ -27,9 +29,10 @@ def have_cargo() -> bool:
     return shutil.which("cargo") is not None and shutil.which("rustc") is not None
 
 
-def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str]) -> dict[str, list[str]]:
+def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str], with_rt: bool) -> dict[str, list[str]]:
     (workdir / "src").mkdir(parents=True, exist_ok=True)
-    (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt=(REPO / "rt").as_posix()))
+    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n' if with_rt else ""
+    (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
     for stale in (workdir / "src").glob("*.rs"):
         stale.unlink()
     names = sorted(modules)
@@ -53,7 +56,9 @@ def _run_check(modules: dict[str, str], workdir: Path, env: dict[str, str]) -> d
     return errors
 
 
-def check_modules(modules: dict[str, str], workdir: Path, target_dir: Path | None = None) -> dict[str, list[str]]:
+def check_modules(
+    modules: dict[str, str], workdir: Path, target_dir: Path | None = None, with_runtime_crate: bool = True
+) -> dict[str, list[str]]:
     """`cargo check` every module; returns module -> compiler error lines (empty = clean).
 
     rustc reports borrow-check errors only when type-check succeeded crate-wide, so failing
@@ -66,10 +71,27 @@ def check_modules(modules: dict[str, str], workdir: Path, target_dir: Path | Non
     for _ in range(8):
         if not remaining:
             break
-        errors = _run_check(remaining, workdir, env)
+        errors = _run_check(remaining, workdir, env, with_runtime_crate)
         bad = {n: e for n, e in errors.items() if e}
         if not bad:
             break
         failed.update(bad)
         remaining = {n: t for n, t in remaining.items() if n not in bad}
     return {**{n: [] for n in modules}, **failed}
+
+
+def run_binary(modules: dict[str, str], main_rs: str, workdir: Path, target_dir: Path) -> list[str]:
+    """Build a binary crate (modules + main.rs) and return the lines it prints."""
+    (workdir / "src").mkdir(parents=True, exist_ok=True)
+    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
+    (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
+    for name, text in modules.items():
+        (workdir / "src" / f"{name}.rs").write_text(text)
+    (workdir / "src" / "main.rs").write_text(main_rs)
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
+    done = subprocess.run(
+        ["cargo", "run", "--quiet", "--color=never"], cwd=workdir, env=env, capture_output=True, text=True, check=False
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"cargo run failed:\n{done.stderr[-3000:]}")
+    return done.stdout.splitlines()

@@ -6,6 +6,7 @@ Everything a class does beyond data (methods, validators, plain classes) becomes
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass, field
 
 from . import ir, ownership
@@ -14,7 +15,8 @@ from .exprs import ExprLowerer
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
 from .names import camel, snake
-from .rtypes import MAP, SET, RType, T, option
+from .rtypes import MAP, SET, RType, option
+from .schema import ANNOTATED_TYPES, field_items
 from .types import ENUM_DERIVES, TypeMapper, dotted
 
 ENUM_BASES = {"Enum", "StrEnum", "IntEnum", "IntFlag", "Flag", "ReprEnum"}
@@ -93,9 +95,15 @@ def lower_newtype(ctx: Ctx, mapper: TypeMapper, node: ast.Assign) -> list[ir.Ite
     if inner is None:
         return [todo_item(ctx, "PY2RS004", node, f"NewType {py}")]
     info = ctx.models[py] = ModelInfo(camel(py), newtype=inner)
-    derives = ["Debug", "Clone", "PartialEq", "Serialize", "Deserialize"]
+    derives = ctx.derives("Debug", "Clone", "PartialEq", "Serialize", "Deserialize")
+    _register(ctx, info.rust)
     struct = ir.Struct(info.rust, [], derives, [], ["#[serde(transparent)]"], "pub ", inner, span=ir.span_of(node, ctx.col.file))
     return [struct, *mapper.flush()]
+
+
+def _register(ctx: Ctx, rust: str) -> None:
+    if ctx.cfg.schema_enabled:
+        ctx.schemas.append(rust)
 
 
 # -- enums --------------------------------------------------------------------------------
@@ -128,7 +136,8 @@ def _enum(ctx: Ctx, node: ast.ClassDef) -> list[ir.Item]:
             attrs = [f'#[serde(rename = "{_esc(value)}")]'] if value != vname else []
             variants.append(ir.Variant(vname, attrs=attrs))
     doc = docstring(node.body)[0]
-    return [ir.EnumDef(info.rust, variants, ENUM_DERIVES, doc, span=ir.span_of(node, ctx.col.file)), *extra]
+    _register(ctx, info.rust)
+    return [ir.EnumDef(info.rust, variants, ctx.derives(*ENUM_DERIVES), doc, span=ir.span_of(node, ctx.col.file)), *extra]
 
 
 def _esc(text: str) -> str:
@@ -175,7 +184,7 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
             fields += parent.ir_fields
     for stmt in node.body:
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            built = _field(ctx, mapper, info, node.name, stmt, flags, kind)
+            built = _field(ctx, mapper, info, node.name, stmt, flags, kind, "param" if node.name in ctx.cfg.query_models else "schema")
             if built:
                 fields.append(built[0])
                 extra += built[1]
@@ -186,10 +195,29 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
     info.ir_fields = list(fields)
     if kind == "model":
         ctx.col.drift("PY2RS043", node, "strict deserialisation of models")
-    derives = ["Debug", "Clone", "Serialize", "Deserialize"] + (["ToSchema"] if ctx.cfg.utoipa else [])
     attrs = ["#[serde(deny_unknown_fields)]"] if flags.forbid else []
+    derives = ["Debug", "Clone", "Serialize", "Deserialize"]
+    if ctx.cfg.schema_enabled and node.name in ctx.cfg.query_models:
+        derives.append("IntoParams")
+        attrs.append("#[into_params(parameter_in = Query)]")
+    else:
+        derives = ctx.derives(*derives)
+        _register(ctx, info.rust)
+    if _is_generic(node) or any(re.search(rf"\b{info.rust}\b", f.ty.rust()) for f in fields):
+        extra.append(todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class"))
     struct = ir.Struct(info.rust, fields, derives, docstring(node.body)[0], attrs, "pub ", span=ir.span_of(node, ctx.col.file))
     return [struct, *mapper.flush(), *extra]
+
+
+def _is_generic(node: ast.ClassDef) -> bool:
+    return bool(getattr(node, "type_params", None)) or any(dotted(b.value if isinstance(b, ast.Subscript) else b).split(".")[-1] == "Generic" for b in node.bases)
+
+
+def _constraint_call(node: ast.expr) -> ast.Call | None:
+    """`StringConstraints(...)`, `annotated_types.Ge(1)` and friends inside Annotated[...]."""
+    if isinstance(node, ast.Call) and (_tail(node) in ANNOTATED_TYPES or _tail(node) == "StringConstraints"):
+        return node
+    return None
 
 
 def _field_call(node: ast.expr | None) -> ast.Call | None:
@@ -199,7 +227,7 @@ def _field_call(node: ast.expr | None) -> ast.Call | None:
 
 
 def _field(
-    ctx: Ctx, mapper: TypeMapper, info: ModelInfo, struct: str, stmt: ast.AnnAssign, flags: _Flags, kind: str
+    ctx: Ctx, mapper: TypeMapper, info: ModelInfo, struct: str, stmt: ast.AnnAssign, flags: _Flags, kind: str, attr: str = "schema"
 ) -> tuple[ir.FieldDef, list[ir.Item]] | None:
     assert isinstance(stmt.target, ast.Name)
     py = stmt.target.id
@@ -209,10 +237,15 @@ def _field(
     ty, meta = mapper.map_meta(stmt.annotation, f"{struct}_{py}")
     kw: dict[str, ast.expr] = {}
     notes: list[str] = []
+    for name in (n.id for n in ast.walk(stmt.annotation) if isinstance(n, ast.Name) and n.id in ctx.alias_meta):
+        meta = [*ctx.alias_meta[name], *meta]
+        break
     for m in meta:
-        call = _field_call(m)
+        call = _field_call(m) or _constraint_call(m)
         if call:
             kw.update({k.arg: k.value for k in call.keywords if k.arg})
+            if _tail(call) in ANNOTATED_TYPES and call.args:
+                kw[ANNOTATED_TYPES[_tail(call)]] = call.args[0]
         else:
             notes.append(ast.unparse(m))
     call = _field_call(stmt.value)
@@ -236,13 +269,20 @@ def _field(
         attrs += ["default", 'skip_serializing_if = "Option::is_none"']
         default_expr = ir.Lit(kind="none", ty=ty)
     elif default is not None or factory is not None:
-        attr, default_expr, extra = _default(ctx, mapper, struct, py, default, factory, ty)
-        attrs.append(attr)
+        serde_default, default_expr, extra = _default(ctx, mapper, struct, py, default, factory, ty)
+        attrs.append(serde_default)
     docs: list[str] = []
+    schema_attr: list[str] = []
     if isinstance(kw.get("description"), ast.Constant):
         docs.append(str(kw["description"].value))  # type: ignore[attr-defined]
     constraints = [f"{k}={ast.unparse(kw[k])}" for k in CONSTRAINTS if k in kw] + notes
-    if constraints:
+    if ctx.cfg.schema_enabled:
+        items, _ = field_items(ty, kw, default)
+        if items:
+            schema_attr.append(f"#[{attr}({', '.join(items)})]")
+        if constraints:
+            ctx.col.diag("PY2RS049", stmt, f"{struct}.{py}: {', '.join(constraints)} (schema only, not validated)", severity="info", construct=py)
+    elif constraints:
         docs.append("constraints (not enforced): " + ", ".join(constraints))
         ctx.col.diag("PY2RS017", stmt, f"{struct}.{py}: {', '.join(constraints)}", construct=py)
     if isinstance(kw.get("exclude"), ast.Constant) and kw["exclude"].value:  # type: ignore[attr-defined]
@@ -256,7 +296,7 @@ def _field(
             attrs.insert(1, f'alias = "{_esc(py)}"')
     info.fields[py] = FieldInfo(py, rust, ty, default_expr)
     serde = [f"#[serde({', '.join(attrs)})]"] if attrs else []
-    return ir.FieldDef(rust, ty, docs, serde, span=ir.span_of(stmt, ctx.col.file)), extra
+    return ir.FieldDef(rust, ty, docs, serde + schema_attr, span=ir.span_of(stmt, ctx.col.file)), extra
 
 
 def _emptyish(node: ast.expr | None, ty: RType) -> bool:

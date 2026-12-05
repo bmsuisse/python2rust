@@ -28,7 +28,7 @@ pub fn reverse(s: String) -> String {
 }
 
 pub fn window(xs: Vec<i64>, i: i64, n: i64) -> Vec<i64> {
-    rt::list_slice(&xs, Some(i), Some(i + n))
+    rt::list_slice(&xs, Some(i), Some(rt::add(i, n)))
 }
 
 pub fn rest(xs: Vec<i64>) -> Vec<i64> {

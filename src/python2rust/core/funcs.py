@@ -9,7 +9,7 @@ from . import ir, ownership
 from .analysis import Analysis
 from .context import Ctx, FuncSig, ParamSig
 from .lowerer import Unsupported, Var, local_name
-from .names import is_private, snake
+from .names import snake
 from .rtypes import MAP, SET, STR, UNIT, RType, T
 from .stmts import StmtLowerer
 from .types import TypeMapper
@@ -115,7 +115,7 @@ def lower_function(ctx: Ctx, mapper: TypeMapper, node: Func, sig: FuncSig, ana: 
         body = _body(ctx, mapper, node, body_nodes, sig, ana)
     params = [ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable) for p in sig.params]
     fn = ir.Function(
-        sig.rust, params, sig.ret, body, doc, "" if is_private(node.name) else "pub ",
+        sig.rust, params, sig.ret, body, doc, "pub ",
         isinstance(node, ast.AsyncFunctionDef), span=ir.span_of(node, ctx.col.file),
     )  # fmt: skip
     ownership.apply(fn)

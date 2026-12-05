@@ -21,6 +21,7 @@ TYPE_HEADS = {
     "Optional", "Union", "Literal", "Annotated", "List", "Dict", "Set", "Tuple", "FrozenSet", "Sequence",
     "Mapping", "list", "dict", "set", "tuple", "frozenset", "Callable", "Final",
 }  # fmt: skip
+CONST_FNS = {f"rt::{n}" for n in ("add", "sub", "mul", "neg", "abs", "pow")}  # `const fn`s in the runtime crate
 SIMPLE_TYPES = {"str", "int", "float", "bool", "bytes", "Any", "object"}
 
 
@@ -51,6 +52,16 @@ def looks_like_type(ctx: Ctx, node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and node.value is None
 
 
+def ast_depth(node: ast.AST) -> int:
+    """Maximum nesting depth of `node` (iterative, so hostile input cannot overflow the stack)."""
+    deepest, stack = 0, [(node, 1)]
+    while stack:
+        n, d = stack.pop()
+        deepest = max(deepest, d)
+        stack.extend((c, d + 1) for c in ast.iter_child_nodes(n))
+    return deepest
+
+
 # -- imports ------------------------------------------------------------------------------
 def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
     items: list[ir.Item] = []
@@ -62,6 +73,8 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
     for module, name, local in pairs:
         full = f"{module}.{name}" if name else module
         if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
+            continue
+        if (name or module.split(".")[-1]) in ctx.cfg.type_map:  # datetime, uuid, decimal: mapped types
             continue
         mapped = ctx.cfg.import_map.get(module)
         library = any(k == full or k.startswith(full + ".") for k in ctx.cfg.library_map)
@@ -123,6 +136,8 @@ def _const_evaluable(e: ir.RExpr) -> bool:
         return not e.borrowed
     if isinstance(e, ir.Bin):
         return e.op in "+-*" and _const_evaluable(e.left) and _const_evaluable(e.right)
+    if isinstance(e, ir.Call) and isinstance(e.func, ir.Path) and e.func.path in CONST_FNS:
+        return all(_const_evaluable(a) for a in e.args)
     if isinstance(e, (ir.Un, ir.Cast)):
         return _const_evaluable(e.operand)
     return False
@@ -183,6 +198,10 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             slots.append(ir.CommentItem(comments))
         start = len(ctx.col.todos)
         name = getattr(stmt, "name", "<module>")
+        deep = ast_depth(stmt)
+        if deep > ctx.cfg.max_depth:
+            slots.append(todo_item(ctx, "PY2RS050", stmt, f"nesting depth {deep} exceeds {ctx.cfg.max_depth}"))
+            continue
         try:
             with ctx.col.enclosing(name):
                 slots += _top(ctx, mapper, stmt, stats, start)
@@ -253,8 +272,10 @@ def _assign(ctx: Ctx, mapper: TypeMapper, name: str, ann: ast.expr | None, value
 
 
 def _alias(ctx: Ctx, mapper: TypeMapper, name: str, value: ast.expr, stmt: ast.stmt) -> list[ir.Item | Deferred]:
-    ty: RType = mapper.map(value, name)
+    ty, meta = mapper.map_meta(value, name)
     ctx.aliases[name] = ty
+    if meta:
+        ctx.alias_meta[name] = meta
     items: list[ir.Item | Deferred] = [*mapper.flush()]
     if ty.name != camel(name):  # `Mode = Literal[...]` already generated an enum called Mode
         items.append(ir.TypeAlias(camel(name), ty, span=ir.span_of(stmt, ctx.col.file)))

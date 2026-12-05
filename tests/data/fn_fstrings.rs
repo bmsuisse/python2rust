@@ -9,8 +9,8 @@ pub fn basic(name: String, n: i64) -> String {
 
 pub fn formats(x: f64, n: i64) -> String {
     format!(
-        "{:.2}|{:>6}|{:<4}|{:^7}|{:>05}|{:x}|{:>8.3}|{:+}",
-        x, n, n, n, n, n, x, n
+        "{:.2}|{:>6}|{:<4}|{:^7}|{:>05}|{:>8.3}|{:+}",
+        x, n, n, n, n, x, n
     )
 }
 
@@ -32,7 +32,7 @@ pub fn literal() -> String {
 }
 
 pub fn nested(a: i64, b: i64) -> String {
-    format!("{} + {} = {} ({})", a, b, a + b, a.to_string())
+    format!("{} + {} = {} ({})", a, b, rt::add(a, b), a.to_string())
 }
 
 pub fn conv(n: i64, x: f64, flag: bool) -> Vec<String> {

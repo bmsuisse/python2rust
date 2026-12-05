@@ -216,7 +216,9 @@ class CallLowerer(ExprLowerer):
             lo = bin_("+", v[1], int_lit(1), INT)
             rev = ir.method(ir.RangeX(lo=lo, hi=v[0], inclusive=True), "rev")
             return ir.method(rev, "step_by", int_lit(-step), ty=it)  # type: ignore[operator]
-        raise Unsupported("PY2RS019", "range() needs a literal non-zero step", node)
+        if step == 0 and not isinstance(v[2], ir.Lit):  # a computed step: the runtime handles sign and zero
+            return ir.rt("range", *v, ty=it)
+        raise Unsupported("PY2RS019", "range() step must not be zero", node)
 
     def b_enumerate(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         args = self._argc(node, args, 1, 2)
@@ -283,7 +285,10 @@ class CallLowerer(ExprLowerer):
             raise Unsupported("PY2RS019", f"sum() over {ty.rust()}", node)
         if ty == INT:
             self.drift("PY2RS041", node, "sum() over ints")
-        total = ir.method(it, "sum", ty=ty, turbofish=ty)
+        if ty == INT and self.ctx.cfg.int_overflow == "checked":
+            total: ir.RExpr = ir.rt("sum", it, ty=INT)
+        else:
+            total = ir.method(it, "sum", ty=ty, turbofish=ty)
         return bin_("+", total, args[1], ty) if len(args) > 1 else total
 
     def _quantifier(self, which: str, node: ast.Call, args: list[ir.RExpr]) -> ir.RExpr:
@@ -303,7 +308,10 @@ class CallLowerer(ExprLowerer):
         x = self._argc(node, args, 1)[0]
         if peel(x.ty) not in (INT, FLOAT):
             raise Unsupported("PY2RS019", f"abs() of {peel(x.ty).rust()}", node)
-        return ir.method(x, "abs", ty=peel(x.ty))
+        mode = self.ctx.cfg.int_overflow
+        if peel(x.ty) == INT and mode == "checked":
+            return ir.rt("abs", x, ty=INT)
+        return ir.method(x, "wrapping_abs" if peel(x.ty) == INT and mode == "wrapping" else "abs", ty=peel(x.ty))
 
     def b_round(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         x = self.coerce(self._argc(node, args, 1)[0], FLOAT)

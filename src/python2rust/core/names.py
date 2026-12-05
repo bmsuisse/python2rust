@@ -28,7 +28,10 @@ def mangle(name: str) -> str:
 
 def snake(name: str) -> str:
     """`getHTTPResponse` -> `get_http_response`; leading underscores are dropped."""
-    words = _words(name.lstrip("_"))
+    stripped = name.lstrip("_")
+    if stripped.lower() == stripped:  # already lower case (any script): keep as written
+        return mangle(stripped or "_")
+    words = _words(stripped)
     return mangle("_".join(w.lower() for w in words) if words else name.strip("_") or "_")
 
 
@@ -58,5 +61,3 @@ def variant_name(value: str, index: int, taken: set[str]) -> str:
     return base
 
 
-def is_private(name: str) -> bool:
-    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))

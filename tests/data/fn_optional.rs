@@ -7,13 +7,6 @@ pub fn name_or(name: Option<String>, default: String) -> String {
         .unwrap_or(default.clone())
 }
 
-pub fn length(name: Option<String>) -> i64 {
-    if name.is_none() {
-        return 0;
-    }
-    todo!("python2rust PY2RS019: len() of Option<String> at fn_optional.py:8");
-}
-
 pub fn present(x: Option<i64>) -> bool {
     x.is_some()
 }

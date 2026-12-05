@@ -3,6 +3,7 @@
 //! Module constants.
 
 use indexmap::{IndexMap, IndexSet};
+use python2rust_rt as rt;
 use std::sync::LazyLock;
 
 pub const LIMIT: i64 = 100;
@@ -13,7 +14,7 @@ pub const DEBUG: bool = false;
 
 pub const TITLE: &str = "report";
 
-pub const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+pub const SECONDS_PER_DAY: i64 = rt::mul(rt::mul(24, 60), 60);
 
 pub const NEGATIVE: i64 = -5;
 

@@ -53,15 +53,18 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS038": "This operator or operand combination is not supported.",
     "PY2RS039": "A for-loop target is used after the loop; Rust scoping differs.",
     "PY2RS040": "A mutable container is aliased and then mutated; Rust clones, Python shares.",
-    "PY2RS041": "Drift: int is i64; overflow panics in debug builds and wraps in release (Python is unbounded).",
+    "PY2RS041": "Drift: int is i64 while Python ints are unbounded; overflow panics (checked) or wraps (wrapping/native).",
     "PY2RS042": "Drift: str(float)/repr/format are emulated by the runtime crate and may differ in rare cases.",
     "PY2RS043": "Drift: deserialisation is strict; Pydantic's lax coercion (\"25\" -> 25) is not reproduced.",
     "PY2RS044": "Drift: Unicode-sensitive str methods (isdigit, lower, upper) follow Rust, not Python, rules.",
     "PY2RS045": "Drift: IndexError/KeyError/ValueError/ZeroDivisionError become panics instead of exceptions.",
     "PY2RS046": "Drift: float division by zero yields inf/nan instead of raising ZeroDivisionError.",
     "PY2RS047": "Drift: sorting and min/max compare with partial_cmp; NaN ordering can differ from Python.",
+    "PY2RS048": "A recursive or generic model needs manual work (Box indirection, schema recursion, type parameters).",
+    "PY2RS049": "Drift: a field constraint is documented in the schema but not validated at deserialisation.",
+    "PY2RS050": "The input exceeds a resource limit (size or nesting depth); the affected part was not translated.",
 }
-DRIFT_CODES = frozenset(c for c in DIAGNOSTIC_CODES if "PY2RS041" <= c <= "PY2RS047")
+DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)})
 
 
 @dataclass(frozen=True)

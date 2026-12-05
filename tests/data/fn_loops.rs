@@ -6,7 +6,7 @@ use python2rust_rt as rt;
 pub fn total(n: i64) -> i64 {
     let mut acc: i64 = 0;
     for i in 0..n {
-        acc += i;
+        acc = rt::add(acc, i);
     }
     acc
 }
@@ -42,9 +42,9 @@ pub fn collatz(mut n: i64) -> i64 {
         if rt::floormod(n, 2) == 0 {
             n = rt::floordiv(n, 2);
         } else {
-            n = 3 * n + 1;
+            n = rt::add(rt::mul(3, n), 1);
         }
-        steps += 1;
+        steps = rt::add(steps, 1);
         if steps > 1000 {
             break;
         }
@@ -58,7 +58,7 @@ pub fn skip_odd(xs: Vec<i64>) -> i64 {
         if rt::floormod(x, 2) == 1 {
             continue;
         }
-        s += x;
+        s = rt::add(s, x);
     }
     s
 }

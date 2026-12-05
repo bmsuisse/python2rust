@@ -2,6 +2,7 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 
 pub fn indexed(names: Vec<String>) -> Vec<String> {
     let mut out: Vec<_> = Vec::new();
@@ -24,7 +25,7 @@ pub fn indexed_from_one(names: Vec<String>) -> i64 {
         .enumerate()
         .map(|(i, x)| ((i as i64) + 1, x.clone()))
     {
-        n += i;
+        n = rt::add(n, i);
     }
     n
 }
@@ -40,7 +41,7 @@ pub fn pairs(a: Vec<i64>, b: Vec<String>) -> Vec<String> {
 pub fn dump(d: IndexMap<String, i64>) -> i64 {
     let mut n: i64 = 0;
     for (k, v) in d.iter().map(|(k, v)| (k.clone(), v.clone())) {
-        n += (k.chars().count() as i64) + v;
+        n = rt::add(n, rt::add(k.chars().count() as i64, v));
     }
     n
 }
@@ -53,7 +54,7 @@ pub fn chars(s: String) -> i64 {
     let mut n: i64 = 0;
     for c in s.chars().map(|c| c.to_string()) {
         if c.as_str() == "a" {
-            n += 1;
+            n = rt::add(n, 1);
         }
     }
     n

@@ -12,7 +12,7 @@ pub fn wrap(a: i64, n: i64) -> i64 {
 }
 
 pub fn count_pages(items: Vec<i64>, size: i64) -> i64 {
-    rt::floordiv((items.len() as i64) + size - 1, size)
+    rt::floordiv(rt::sub(rt::add(items.len() as i64, size), 1), size)
 }
 
 pub fn positive_half(items: Vec<i64>) -> i64 {
