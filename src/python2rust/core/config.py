@@ -33,7 +33,12 @@ DEFAULT_TYPE_MAP: dict[str, str] = {
 
 @dataclass(frozen=True)
 class Config:
-    """Translation settings. Every field has a safe default."""
+    """Translation settings. Every field has a safe default.
+
+    Build one programmatically (`Config(format=False, int_overflow="wrapping")`) or load a TOML
+    file with `load_config(path)`. `format` is the one switch for rustfmt: when false the Rust text
+    is returned as emitted (`PY2RS031` is only reported when formatting was requested and failed).
+    """
 
     import_map: dict[str, str] = field(default_factory=dict)
     library_map: dict[str, dict[str, str]] = field(default_factory=lambda: dict(DEFAULT_LIBRARY_MAP))

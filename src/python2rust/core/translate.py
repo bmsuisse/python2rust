@@ -49,6 +49,9 @@ def format_rust(text: str, timeout: float = 30.0) -> tuple[str, str | None]:
 
 
 def _syntax_error(exc: Exception, path: str) -> TranslateResult:
+    if isinstance(exc, (RecursionError, MemoryError)):  # not a syntax problem: the input is too big or too nested
+        hint = "split the file or flatten the deeply nested expression"
+        return _failure(path, "PY2RS050", f"input too complex to parse ({type(exc).__name__})", hint=hint)
     line = getattr(exc, "lineno", 0) or 0
     msg = getattr(exc, "msg", None) or str(exc) or type(exc).__name__
     return _failure(path, "PY2RS001", f"syntax error: {msg}", line, (getattr(exc, "offset", 0) or 0) - 1)
@@ -96,8 +99,8 @@ def _deep_recursion(limit: int = 10_000) -> Iterator[None]:
         sys.setrecursionlimit(old)
 
 
-def _failure(path: str, code: str, message: str, line: int = 0, col: int = 0) -> TranslateResult:
-    diag = Diagnostic(code, "error", message, path, line, max(col, 0), None, None)
+def _failure(path: str, code: str, message: str, line: int = 0, col: int = 0, hint: str | None = None) -> TranslateResult:
+    diag = Diagnostic(code, "error", message, path, line, max(col, 0), None, hint)
     text = " ".join(f"{code}: {message}".split())
     stats = {"functions_total": 0, "functions_clean": 0, "models_total": 0, "models_clean": 0, "todo_count": 0}
     return TranslateResult(f"// python2rust {text} ({path})\n", (diag,), (), stats)
