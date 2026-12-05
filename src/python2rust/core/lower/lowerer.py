@@ -333,6 +333,12 @@ class Lowerer:
             )
         return ir.method(e, "is_some", ty=BOOL)
 
+    def _owned_iterator(self, it: ir.RExpr) -> ir.BlockX:
+        """Drop temporary borrow guards before entering Rust's for loop."""
+        name = "py2rs_iter"
+        bind = ir.Let(ir.PVar(name), None, it)
+        return ir.BlockX(stmts=[bind], tail=ir.Var(name=name, ty=it.ty), ty=it.ty)
+
     def _snapshot(self, source: ir.RExpr, it: ir.RExpr, item: RType) -> ir.RExpr:
         """Iterating a shared object must not hold its borrow: the body may change it (Python lets
         a list grow and a dict value change while it is iterated)."""

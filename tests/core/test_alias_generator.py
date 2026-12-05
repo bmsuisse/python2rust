@@ -251,10 +251,84 @@ class Gen:
         return f"{PRELUDE}def main() -> None:\n{body}\n\n\nmain()\n"
 
 
+RANGE_WITH_SHARED_BOUND = """\
+def double(v: list[int]) -> None:
+    for i in range(len(v)):
+        v[i] = v[i] * 2
+
+
+xs: list[int] = [1, 2]
+double(xs)
+print(sum(xs))
+"""
+
+
+DICT_LOOP_UPDATE = """\
+def update(d: dict[str, int]) -> None:
+    for k in d.keys():
+        d[k] *= 10
+
+
+prices = {"a": 1, "b": 2}
+update(prices)
+print(prices["a"], prices["b"])
+"""
+
+SHADOWED_BUILTIN = """\
+KEEP: list[list[int]] = []
+
+
+def sum(xs: list[int]) -> int:
+    KEEP.append(xs)
+    return 0
+
+
+def main() -> None:
+    xs: list[int] = [1, 2]
+    sum(xs)
+    xs.append(3)
+    print(len(KEEP[0]))
+
+
+main()
+"""
+
+
+REASSIGN_SHALLOW_COPY = """\
+def main() -> None:
+    xs: list[int] = [1, 2]
+    ys = xs
+    xs = xs[:]
+    xs.append(3)
+    print(len(xs), len(ys))
+
+
+main()
+"""
+
+EXTEND_SELF = """\
+def main() -> None:
+    xs: list[int] = [1, 2]
+    xs.extend(xs)
+    print(len(xs), sum(xs))
+
+
+main()
+"""
+
+
 def programs() -> dict[str, str]:
     count = int(os.environ.get("PY2RS_GEN", "120"))
     rng = random.Random(20260101)
-    return {f"g{i:04d}": Gen(rng).program(rng.randint(5, 11)) for i in range(count)}
+    generated = {f"g{i:04d}": Gen(rng).program(rng.randint(5, 11)) for i in range(count)}
+    return {
+        "range_with_shared_bound": RANGE_WITH_SHARED_BOUND,
+        "dict_loop_update": DICT_LOOP_UPDATE,
+        "shadowed_builtin": SHADOWED_BUILTIN,
+        "reassign_shallow_copy": REASSIGN_SHALLOW_COPY,
+        "extend_self": EXTEND_SELF,
+        **generated,
+    }
 
 
 TIERS = {"handles": Config(devirtualize=False), "optimised": Config()}

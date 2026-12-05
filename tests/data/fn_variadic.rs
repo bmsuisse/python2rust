@@ -21,13 +21,15 @@ pub fn build(
     extra: IndexMap<String, String>,
 ) -> rt::Shared<IndexMap<String, String>> {
     let mut out: IndexMap<String, String> = IndexMap::from([("name".to_string(), name.clone())]);
-    for (k, v) in rt::Shared::new(extra.clone())
-        .borrow()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>()
-        .into_iter()
-    {
+    for (k, v) in {
+        let py2rs_iter = rt::Shared::new(extra.clone())
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter();
+        py2rs_iter
+    } {
         out.insert(k.clone(), v.clone());
     }
     rt::Shared::new(out)

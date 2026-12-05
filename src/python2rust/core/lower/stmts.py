@@ -540,6 +540,14 @@ class StmtLowerer(ExceptionLowerer):
         ):
             return self._index_loop(s, source)
         it = inplace or self.as_iter(source if source is not None else self.expr(s.iter), s.iter)
+        if (
+            isinstance(it, ir.Method)
+            and it.name == "into_iter"
+            and isinstance(it.recv, ir.Method)
+            and it.recv.name == "collect"
+            and any(isinstance(part, ir.Borrow) for part in ir.walk(it.recv))
+        ):
+            it = self._owned_iterator(it)
         self.push()
         try:
             pat, rebinds = self._loop_target(s.target, arg(it.ty))

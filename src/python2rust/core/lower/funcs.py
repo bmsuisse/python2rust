@@ -197,12 +197,23 @@ def lower_function(
 
 
 def _body_devirt(
-    ctx: Ctx, mapper: TypeMapper, node: Func, body: list[ast.stmt], sig: FuncSig, ana: Analysis
+    ctx: Ctx,
+    mapper: TypeMapper,
+    node: Func,
+    body: list[ast.stmt],
+    sig: FuncSig,
+    ana: Analysis,
 ) -> list[ir.RStmt]:
     """Lower the body with the locals that need no handle as plain values; a local assigned
     something that may be shared goes back to a handle and the body is lowered again."""
     plain = (
-        find_plain(node) - ana.hoist if ctx.cfg.shared != "off" and ctx.cfg.devirtualize else set()
+        find_plain(
+            node,
+            (ctx.sigs.keys() | ctx.imports.keys() | ctx.consts.keys() | ctx.models.keys()),
+        )
+        - ana.hoist
+        if ctx.cfg.shared != "off" and ctx.cfg.devirtualize
+        else set()
     )
     while True:
         snap = ctx.col.snapshot()

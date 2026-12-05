@@ -7,7 +7,7 @@ decides, from the parent node, whether a use moves (MOVE) or only borrows (BORRO
 from __future__ import annotations
 
 from ..ir import nodes as ir
-from ..ir.rtypes import NOT_CLONED, STR, is_copy, is_ref, peel
+from ..ir.rtypes import NOT_CLONED, SHARED, STR, is_copy, is_ref, peel
 
 
 def _needs_clone(ty) -> bool:
@@ -205,8 +205,16 @@ def _statement(s: ir.RStmt, out: list[ir.RStmt]) -> None:
         case ir.Assign():
             s.lhs, s.rhs = expr(s.lhs, False), expr(s.rhs, True)
             mark_mut(s.lhs)
-            if _has_borrow(s.lhs) and _has_borrow(s.rhs):
-                # `m.borrow_mut().n = f(m.borrow().n)` would hold both borrows at once
+            lhs = s.lhs
+            if _has_borrow(s.rhs) and (
+                _has_borrow(lhs)
+                or (
+                    isinstance(lhs, ir.Var)
+                    and lhs.ty.name == SHARED
+                    and any(isinstance(n, ir.Var) and n.name == lhs.name for n in ir.walk(s.rhs))
+                )
+            ):
+                # Finish RHS reads before acquiring a mutable guard or replacing the handle.
                 out.insert(len(out) - 1, ir.Let(ir.PVar("rhs"), None, s.rhs))
                 s.rhs = ir.Var(name="rhs", ty=s.rhs.ty)
         case ir.ExprS():

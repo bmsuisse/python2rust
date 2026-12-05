@@ -53,13 +53,15 @@ pub fn pairs(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<String>>) -> rt::Shared<
 
 pub fn dump(d: rt::Shared<IndexMap<String, i64>>) -> i64 {
     let mut n: i64 = 0;
-    for (k, v) in d
-        .borrow()
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect::<Vec<_>>()
-        .into_iter()
-    {
+    for (k, v) in {
+        let py2rs_iter = d
+            .borrow()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect::<Vec<_>>()
+            .into_iter();
+        py2rs_iter
+    } {
         n = rt::add(n, rt::add(k.chars().count() as i64, v));
     }
     n

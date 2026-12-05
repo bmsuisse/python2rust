@@ -83,7 +83,8 @@ def _root(node: ast.expr) -> str | None:
 
 
 class _Uses(ast.NodeVisitor):
-    def __init__(self) -> None:
+    def __init__(self, shadowed: set[str]) -> None:
+        self.shadowed = shadowed
         self.stores: dict[str, int] = {}
         self.bad: set[str] = set()
         self.in_loop: set[str] = set()  # loop variables and names bound by comprehensions
@@ -126,7 +127,7 @@ class _Uses(ast.NodeVisitor):
                 else:
                     self._check(receiver, False)
                     self.escape_args(node)
-            elif isinstance(f, ast.Name) and f.id in READ_CALLS:
+            elif isinstance(f, ast.Name) and f.id in READ_CALLS and f.id not in self.shadowed:
                 for a in node.args:
                     self._check(a, True)
                 for k in node.keywords:
@@ -296,18 +297,27 @@ def _changes(node: ast.AST, name: str) -> bool:
     return False
 
 
-def find_plain(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def find_plain(fn: ast.FunctionDef | ast.AsyncFunctionDef, shadowed: set[str]) -> set[str]:
     """Names of locals that may be lowered to plain values (the lowering still checks that what is
     assigned is a freshly built object)."""
     params = {a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
     params |= {a.arg for a in (fn.args.vararg, fn.args.kwarg) if a}
-    uses = _Uses()
-    for s in fn.body:
-        uses.visit(s)
-    declared = {n.id for s in ast.walk(fn) if isinstance(s, ast.Global | ast.Nonlocal) for n in []}
+    declared: set[str] = set()
+    local = set(params)
     for node in ast.walk(fn):
         if isinstance(node, ast.Global | ast.Nonlocal):
-            declared |= set(node.names)
+            declared.update(node.names)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            local.add(node.id)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            local.add(node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            local.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            local.add(node.name)
+    uses = _Uses(shadowed | local)
+    for s in fn.body:
+        uses.visit(s)
     return {
         name
         for name, count in uses.stores.items()

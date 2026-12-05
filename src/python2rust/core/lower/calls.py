@@ -456,21 +456,26 @@ class CallLowerer(ExprLowerer):
         v = self._argc(node, args, 1, 3)
         if any(peel(a.ty) != INT for a in v):
             raise Unsupported("PY2RS019", "range() with non-int arguments", node)
+        step = ir.lit_int(v[2]) if len(v) == 3 else None
         it = T("Iter", INT)
+        result: ir.RExpr
         if len(v) == 1:
-            return ir.RangeX(lo=int_lit(0), hi=v[0], ty=it)
-        if len(v) == 2:
-            return ir.RangeX(lo=v[0], hi=v[1], ty=it)
-        step = ir.lit_int(v[2])
-        if step is None:  # a computed step: the runtime handles sign and zero
-            return ir.rt("range", *v, ty=it)
-        if step > 0:
-            return ir.method(ir.RangeX(lo=v[0], hi=v[1]), "step_by", v[2], ty=it)
-        if step < 0:
+            result = ir.RangeX(lo=int_lit(0), hi=v[0], ty=it)
+        elif len(v) == 2:
+            result = ir.RangeX(lo=v[0], hi=v[1], ty=it)
+        elif step is None:  # a computed step: the runtime handles sign and zero
+            result = ir.rt("range", *v, ty=it)
+        elif step > 0:
+            result = ir.method(ir.RangeX(lo=v[0], hi=v[1]), "step_by", v[2], ty=it)
+        elif step < 0:
             lo = bin_("+", v[1], int_lit(1), INT)
             rev = ir.method(ir.RangeX(lo=lo, hi=v[0], inclusive=True), "rev")
-            return ir.method(rev, "step_by", int_lit(-step), ty=it)
-        raise Unsupported("PY2RS019", "range() step must not be zero", node)
+            result = ir.method(rev, "step_by", int_lit(-step), ty=it)
+        else:
+            raise Unsupported("PY2RS019", "range() step must not be zero", node)
+        if any(isinstance(part, ir.Borrow) for value in v for part in ir.walk(value)):
+            return self._owned_iterator(result)
+        return result
 
     def b_enumerate(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         args = self._argc(node, args, 1, 2)
@@ -985,6 +990,8 @@ class CallLowerer(ExprLowerer):
         self, node: ast.Call, xs: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
         (it,) = self._argc(node, args, 1)
+        if isinstance(xs, ir.Var) and isinstance(it, ir.Var) and xs.name == it.name:
+            return ir.method(xs, "extend_from_within", ir.Path(path=".."), ty=UNIT)
         items = self.as_iter(it, node)
         self._refine(self._receiver(node), T("Vec", arg(items.ty)))
         return ir.method(xs, "extend", items, ty=UNIT)
