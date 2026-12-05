@@ -1123,25 +1123,37 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Shared<T> {
 }
 
 // -- module init: import-time code runs once, in source order ----------------------------------
-thread_local! {
-    static IN_MODULE_INIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// The state of one module's import-time code: not started, running, done.
+pub struct ModuleInit(std::sync::atomic::AtomicU8);
+
+impl ModuleInit {
+    pub const fn new() -> Self {
+        ModuleInit(std::sync::atomic::AtomicU8::new(0))
+    }
 }
 
-/// Run `f` (the module's import-time statements) exactly once, however often and from however
-/// many threads this is called.
-pub fn module_init(once: &'static std::sync::Once, f: impl FnOnce()) {
-    once.call_once(|| {
-        IN_MODULE_INIT.with(|c| c.set(true));
+impl Default for ModuleInit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Run `f` (the module's import-time statements) once. Called again while it runs (a module that
+/// imports itself through a cycle) it returns at once: Python also hands out the partly
+/// initialised module. Another thread arriving while it runs does not wait.
+pub fn module_init(m: &'static ModuleInit, f: impl FnOnce()) {
+    use std::sync::atomic::Ordering::SeqCst;
+    if m.0.compare_exchange(0, 1, SeqCst, SeqCst).is_ok() {
         f();
-        IN_MODULE_INIT.with(|c| c.set(false));
-    });
+        m.0.store(2, SeqCst);
+    }
 }
 
 /// `module_init` for `python module.py` (`if __name__ == "__main__"` blocks run): panics when the
 /// import-time code already ran without them, instead of silently skipping the main block.
-pub fn module_main(once: &'static std::sync::Once, f: impl FnOnce()) {
+pub fn module_main(m: &'static ModuleInit, f: impl FnOnce()) {
     let mut ran = false;
-    module_init(once, || {
+    module_init(m, || {
         ran = true;
         f();
     });
@@ -1149,14 +1161,11 @@ pub fn module_main(once: &'static std::sync::Once, f: impl FnOnce()) {
 }
 
 /// Read a module value; if the module init has not run yet it runs now (so a crate that only
-/// calls one function still sees the values). During the init, reading a value that is not
-/// assigned yet is Python's NameError.
+/// calls one function still sees the values). A value that is still unassigned after that (we are
+/// inside the init, before its statement) is Python's NameError.
 pub fn module_value<T>(cell: &'static std::sync::OnceLock<T>, name: &str, init: fn()) -> &'static T {
     if let Some(v) = cell.get() {
         return v;
-    }
-    if IN_MODULE_INIT.with(|c| c.get()) {
-        panic!("NameError: name '{name}' is not defined");
     }
     init();
     cell.get().unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
@@ -1171,9 +1180,6 @@ pub fn module_value_tl<T: Clone + 'static>(
 ) -> T {
     if let Some(v) = cell.with(|c| c.get().cloned()) {
         return v;
-    }
-    if IN_MODULE_INIT.with(|c| c.get()) {
-        panic!("NameError: name '{name}' is not defined");
     }
     init();
     cell.with(|c| c.get().cloned()).unwrap_or_else(|| panic!("NameError: name '{name}' is not defined"))
@@ -1912,7 +1918,7 @@ mod tests {
         assert_eq!(*c.borrow(), vec![3]);
     }
 
-    static INIT_TEST: std::sync::Once = std::sync::Once::new();
+    static INIT_TEST: ModuleInit = ModuleInit::new();
     static CELL_TEST: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     static LOG_TEST: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 

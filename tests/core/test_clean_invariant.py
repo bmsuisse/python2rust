@@ -231,3 +231,38 @@ def test_wire_struct_names_do_not_collide_with_user_models() -> None:
     rust = translate_source(source, "m.py").rust
     assert "pub struct Order {" in rust and "pub struct OrderWire {" in rust
     assert "struct __OrderWire" in rust and "struct __OrderWireWire" in rust
+
+
+def test_a_utf8_bom_is_accepted() -> None:
+    result = translate_source("﻿def f() -> int:\n    return 1\n", "m.py")
+    assert not result.todos and result.stats["functions_clean"] == 1
+
+
+def test_an_underscore_function_gets_a_valid_name() -> None:
+    result = translate_source("def _(x: int) -> int:\n    return x\n", "m.py")
+    assert "pub fn underscore_(" in result.rust and "fn _(" not in result.rust
+
+
+def test_deeply_nested_lambdas_skip_rustfmt_and_are_never_clean() -> None:
+    nested = "lambda a: " * 14 + "a"
+    source = f"def f() -> int:\n    g = {nested}\n    return 1\n"
+    result = translate_source(source, "m.py")
+    assert any(d.code == "PY2RS031" and "skipped" in d.message for d in result.diagnostics)
+    assert result.stats["functions_clean"] == 0 and result.not_clean
+
+
+def test_a_formatting_failure_is_never_silent_or_clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    from python2rust.core.emit import translate
+
+    monkeypatch.setattr(translate, "format_rust", lambda text, timeout=30.0: (text, "timed out"))
+    result = translate_source("def f() -> int:\n    return 1\n", "m.py")
+    assert any(d.code == "PY2RS031" for d in result.diagnostics)
+    assert result.stats["functions_clean"] == 0 and "f" in result.not_clean
+
+
+def test_clean_if_init_run_is_reported_beside_clean() -> None:
+    source = "def f() -> int:\n    return 1\n\n\nprint('import time')\n"
+    stats = translate_source(source, "m.py").stats
+    assert (stats["functions_clean"], stats["functions_clean_if_init_run"]) == (0, 1)
+    plain = translate_source("def f() -> int:\n    return 1\n", "m.py").stats
+    assert (plain["functions_clean"], plain["functions_clean_if_init_run"]) == (1, 1)

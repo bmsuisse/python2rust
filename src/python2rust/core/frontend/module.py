@@ -340,6 +340,13 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             lowered = lower_function(ctx, mapper, slot.node, slot.sig, slot.ana)
         module.items += [*mapper.flush(), *lowered]
         if slot.node.name == SCRIPT_FN:
+            calls = [
+                ir.ExprS(ir.Call(func=ir.Path(path=path), args=[], ty=ir.UNIT))
+                for path in _dependency_inits(ctx)
+            ]
+            for item in lowered:  # imported modules run first, like Python's import
+                if isinstance(item, ir.Function) and item.name == SCRIPT_FN:
+                    item.body = [*calls, *item.body]
             module.items += _entry_items(ctx, slot.sig)
             continue
         functions.add(slot.node.name)
@@ -352,6 +359,8 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             cfg_test = ir.Attribute("cfg", [("test", None)])
             module.items.append(ir.ModItem("tests", result.items, [cfg_test], ["use super::*;"]))
     dirty = _count_clean(ctx, tree, stats, functions)
+    stats["functions_clean_if_init_run"] = stats["functions_clean"]
+    stats["models_clean_if_init_run"] = stats["models_clean"]
     cells = any(kind == "cell" for kind, *_ in ctx.value_steps.values())
     if script.effects or cells:
         stats["module_init_effects"] = 1
@@ -388,13 +397,28 @@ def _run_function(
         if kind in ("cell", "stub")
     ]
     ordered = sorted([*((st.lineno, st) for st in script.stmts), *steps], key=lambda pair: pair[0])
-    if not ordered:
+    if not ordered and not _dependency_inits(ctx):
         return None
+    if not ordered:  # only imported modules to initialise
+        ordered = [(1, ast.Pass(lineno=1, col_offset=0, end_lineno=1, end_col_offset=0))]
     nodes = []
     for line, st in ordered:
         st.lineno = st.end_lineno = line if isinstance(st, ast.Expr) else st.lineno
         nodes.append(st)
     return _synthetic(SCRIPT_FN, nodes, True)
+
+
+def _dependency_inits(ctx: Ctx) -> list[str]:
+    """Rust paths of the `py2rs_module_init` of the imported project modules that have one, in the
+    order Python imports them."""
+    if ctx.project is None:
+        return []
+    index = ctx.project.index
+    return [
+        f"{index.rust_path(dep)}::py2rs_module_init"
+        for dep in ctx.init_deps
+        if dep != ctx.project.module and dep in index.modules and index.modules[dep].has_init
+    ]
 
 
 def _count_clean(ctx: Ctx, tree: ast.Module, stats: Counter[str], functions: set[str]) -> set[str]:
@@ -634,8 +658,8 @@ def _entry_items(ctx: Ctx, sig: FuncSig) -> list[ir.Item]:
     items.append(
         ir.Const(
             "PY2RS_INIT",
-            T("std::sync::Once"),
-            ir.Path(path="std::sync::Once::new()"),
+            T("rt::ModuleInit"),
+            ir.Path(path="rt::ModuleInit::new()"),
             "static_plain",
             "",
         )

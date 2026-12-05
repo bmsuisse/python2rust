@@ -15,7 +15,7 @@ pub fn py2rs_run(py2rs_main: bool) {
     py2rs_todo_tc0817432();
 }
 
-static PY2RS_INIT: std::sync::Once = std::sync::Once::new();
+static PY2RS_INIT: rt::ModuleInit = rt::ModuleInit::new();
 
 pub fn py2rs_module_init() {
     rt::module_init(&PY2RS_INIT, || py2rs_run(false));

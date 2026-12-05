@@ -271,7 +271,9 @@ class _Uses(ast.NodeVisitor):
         self.escape(node)  # a nested definition may capture anything
 
     visit_AsyncFunctionDef = visit_FunctionDef
-    visit_ClassDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self.escape(node)
 
     def generic_visit(self, node: ast.AST) -> None:
         if isinstance(node, ast.stmt):
