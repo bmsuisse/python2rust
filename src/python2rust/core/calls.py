@@ -4,17 +4,41 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import re
 
 from . import fstrings, ir
 from .context import FuncSig, ModelInfo, ParamSig
 from .exprs import ExprLowerer
 from .lowerer import Unsupported, bin_, int_lit, not_
 from .raises import kind_ref
-from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, peel
+from .rtypes import (
+    BOOL,
+    BYTES,
+    FLOAT,
+    INT,
+    MAP,
+    SET,
+    STR,
+    UNIT,
+    UNKNOWN,
+    VALUE,
+    RType,
+    T,
+    arg,
+    peel,
+)
 from .symbols import Symbol
 from .types import dotted
 
-KIND = {"String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value"}
+KIND = {
+    "String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value",
+    "rt::re::Match": "match", "rt::Digest": "digest",
+}  # fmt: skip
+LOG_LEVELS = {
+    "debug": "debug", "info": "info", "warning": "warn", "warn": "warn",
+    "error": "error", "exception": "error", "critical": "error", "fatal": "error",
+}  # fmt: skip
+PERCENT = re.compile(r"%%|%[sdifr]|%\w")
 EXPECT_INT = "ValueError: invalid literal for int()"
 EXPECT_FLOAT = "ValueError: could not convert string to float"
 
@@ -160,6 +184,18 @@ class CallLowerer(ExprLowerer):
         args = [self.expr(a) for a in node.args]
         if entry.get("coerce") == "value":  # e.g. json.dumps(x): any serialisable value
             args = [self.coerce(a, VALUE) for a in args]
+        elif entry.get("coerce") == "bytes":  # str arguments are accepted and encoded
+            args = [self._as_bytes(a) for a in args]
+        feature = entry.get("feature")
+        if feature:
+            if self.ctx.cfg.vendor_runtime:
+                raise Unsupported(
+                    "PY2RS010",
+                    f"{ast.unparse(node.func)} needs the python2rust-rt feature {feature}, "
+                    "which vendor_runtime cannot provide",
+                    node,
+                )
+            self.ctx.features.add(feature)
         self.ctx.templates += 1
         ty = self.ctx.library_type(entry)
         call = ir.Template(template=entry["rust"], args=args, ty=ty)
@@ -170,6 +206,43 @@ class CallLowerer(ExprLowerer):
             return self.question(call, ty, node)
         self.drift("PY2RS045", node, f"{kind} becomes a panic outside a try")
         return ir.rt("or_panic", call, ty=ty)
+
+    def _as_bytes(self, e: ir.RExpr) -> ir.RExpr:
+        if peel(e.ty) == STR:
+            return ir.method(ir.method(e, "as_bytes"), "to_vec", ty=BYTES)
+        return e
+
+    def _log(self, node: ast.Call, method: str) -> ir.RExpr:
+        """`logger.info("x %s", a, key=v)` -> `tracing::info!("x {} key={}", a, v)`."""
+        level = LOG_LEVELS.get(method)
+        if level is None or not node.args:
+            raise Unsupported("PY2RS019", f"logger.{method}()", node)
+        msg, rest = node.args[0], node.args[1:]
+        if isinstance(msg, ast.Constant) and isinstance(msg.value, str):
+            parts = PERCENT.split(msg.value)
+            marks = PERCENT.findall(msg.value)
+            if any(m not in ("%%", "%s", "%d", "%i", "%f", "%r") for m in marks) or len(
+                rest
+            ) != sum(m != "%%" for m in marks):
+                raise Unsupported("PY2RS019", "logging call with unsupported %-formatting", node)
+            template = ""
+            for i, text in enumerate(parts):
+                template += text.replace("{", "{{").replace("}", "}}")
+                if i < len(marks):
+                    template += "%" if marks[i] == "%%" else "{}"
+            shown = [fstrings.display(self, self.expr(a), node) for a in rest]
+        else:
+            if rest:
+                raise Unsupported(
+                    "PY2RS019", "logging call with arguments after a computed message", node
+                )
+            template, shown = "{}", [fstrings.display(self, self.expr(msg), node)]
+        for k in node.keywords:
+            if k.arg is None or k.arg in ("exc_info", "extra", "stack_info", "stacklevel"):
+                raise Unsupported("PY2RS019", "unsupported logging keyword", node)
+            template += f" {k.arg}={{}}"
+            shown.append(fstrings.display(self, self.expr(k.value), node))
+        return ir.Macro(name=f"tracing::{level}", args=shown, template=template, ty=UNIT)
 
     def _call_local(self, node: ast.Call, sig: FuncSig) -> ir.RExpr:
         bound = self._bind(node, sig)
@@ -267,8 +340,22 @@ class CallLowerer(ExprLowerer):
         )
         if member is not None:
             return self._call_member(node, *member)
+        if (
+            isinstance(f.value, ast.Name)
+            and f.value.id in self.ctx.loggers
+            and not self.lookup(f.value.id)
+        ):
+            return self._log(node, f.attr)
         recv = self.expr(f.value)
-        handler = getattr(self, f"m_{KIND.get(peel(recv.ty).name, 'none')}_{f.attr}", None)
+        if peel(recv.ty).name == "Option" and hasattr(
+            self, f"m_{self._kind(arg(recv.ty))}_{f.attr}"
+        ):
+            self.drift(
+                "PY2RS045", node, f".{f.attr}() on an Option panics (AttributeError) when None"
+            )
+            message = f"AttributeError: 'NoneType' object has no attribute '{f.attr}'"
+            recv = expect(ir.method(recv, "as_ref"), message, arg(recv.ty))
+        handler = getattr(self, f"m_{self._kind(peel(recv.ty))}_{f.attr}", None)
         if handler is None:
             raise Unsupported(
                 "PY2RS019", f"method .{f.attr}() on a value of type {peel(recv.ty).rust()}", node
@@ -277,6 +364,10 @@ class CallLowerer(ExprLowerer):
         result = handler(node, recv, [self.expr(a) for a in node.args], kw)
         kw.finish(node)
         return result
+
+    @staticmethod
+    def _kind(ty: RType) -> str:
+        return "bytes" if ty == BYTES else KIND.get(ty.name, "none")
 
     def _call_member(self, node: ast.Call, sym: Symbol, prefix: str) -> ir.RExpr:
         """A call through an imported project module: `m.func(x)` -> `m::func(x)`."""
@@ -499,7 +590,7 @@ class CallLowerer(ExprLowerer):
     def b_str(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         x = self._argc(node, args, 1)[0]
         shown = fstrings.display(self, x, node)
-        return shown if peel(x.ty) != INT else ir.method(shown, "to_string", ty=STR)
+        return shown if shown.ty == STR else ir.method(shown, "to_string", ty=STR)
 
     def b_bool(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         return self.truthy(self._argc(node, args, 1)[0], node)
@@ -580,6 +671,61 @@ class CallLowerer(ExprLowerer):
         if len(args) == 1 or (isinstance(args[1], ir.Lit) and args[1].kind == "none"):
             return found
         return ir.method(found, "unwrap_or", self.coerce(args[1], VALUE), ty=VALUE)
+
+    def m_str_encode(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if args and not (
+            isinstance(args[0], ir.Lit) and str(args[0].value).lower() in ("utf-8", "utf8")
+        ):
+            raise Unsupported("PY2RS019", "encode() with an encoding other than utf-8", node)
+        return self._as_bytes(s)
+
+    def m_bytes_decode(
+        self, node: ast.Call, b: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if args and not (
+            isinstance(args[0], ir.Lit) and str(args[0].value).lower() in ("utf-8", "utf8")
+        ):
+            raise Unsupported("PY2RS019", "decode() with an encoding other than utf-8", node)
+        self.drift("PY2RS045", node, "decode() of invalid UTF-8 panics instead of raising")
+        text = ir.Call(func=ir.Path(path="String::from_utf8"), args=[b], ty=T("Result", STR))
+        return expect(text, "UnicodeDecodeError: invalid utf-8", STR)
+
+    def m_match_group(
+        self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self.drift("PY2RS045", node, "group(n) of a group that did not match panics (Python: None)")
+        if not args:
+            return ir.method(m, "group", int_lit(0), ty=STR)
+        (g,) = self._argc(node, args, 1)
+        if peel(g.ty) == STR:
+            return ir.method(m, "named", self.as_str(g), ty=STR)
+        return ir.method(m, "group", g, ty=STR)
+
+    def m_match_groups(
+        self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(m, "groups", ty=T("Vec", STR))
+
+    def m_match_start(
+        self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(m, "start", ty=INT)
+
+    def m_match_end(self, node: ast.Call, m: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return ir.method(m, "end", ty=INT)
+
+    def m_digest_hexdigest(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(d, "hexdigest", ty=STR)
+
+    def m_digest_digest(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return ir.method(d, "digest", ty=BYTES)
 
     def m_str_split(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         args = self._argc(node, args, 0, 2)

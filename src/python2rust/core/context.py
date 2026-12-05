@@ -16,15 +16,32 @@ if TYPE_CHECKING:
     from .symbols import ProjectContext, Symbol
 
 from .names import mangle
-from .rtypes import BOOL, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T
+from .rtypes import BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T, option
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
 CONSUMED_MODULES = frozenset(
     {
         "__future__", "typing", "typing_extensions", "dataclasses", "enum", "pydantic",
-        "collections.abc", "abc", "types", "annotated_types", "pytest", "unittest", "doctest", "contextlib",
+        "collections.abc", "abc", "types", "annotated_types", "pytest", "unittest", "doctest", "contextlib", "logging", "structlog",
     }
 )  # fmt: skip
+
+
+def parse_type_spec(spec: str) -> RType:
+    """Library-map `returns`: int float str bool value bytes unit, option:X, vec:X, type:<rust>."""
+    base = {
+        "int": INT, "float": FLOAT, "str": STR, "bool": BOOL, "value": VALUE, "bytes": BYTES,
+        "unit": UNIT,
+    }  # fmt: skip
+    if spec in base:
+        return base[spec]
+    if spec.startswith("option:"):
+        return option(parse_type_spec(spec[7:]))
+    if spec.startswith("vec:"):
+        return T("Vec", parse_type_spec(spec[4:]))
+    if spec.startswith("type:"):
+        return T(spec[5:])
+    return UNKNOWN
 
 
 @dataclass
@@ -103,6 +120,8 @@ class Ctx:
     imports_unmapped: dict[str, int] = field(
         default_factory=dict
     )  # root module -> unmapped imports
+    features: set[str] = field(default_factory=set)  # python2rust-rt features the output needs
+    loggers: set[str] = field(default_factory=set)  # module-level names bound to a logger
     templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
     alias_meta: dict[str, list[ast.expr]] = field(
@@ -165,12 +184,12 @@ class Ctx:
         return lib.get(self.resolve(dotted_name)) or lib.get(dotted_name)
 
     def library_type(self, entry: dict[str, str]) -> RType:
-        kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL, "value": VALUE}
         returns = entry.get("returns", "")
         if returns.startswith("future"):  # "future" or "future:int": awaitable library call
-            inner = kinds.get(returns.partition(":")[2], UNIT)
-            return T("Future", inner)
-        return kinds.get(returns, UNKNOWN)
+            return T(
+                "Future", parse_type_spec(returns.partition(":")[2]) if ":" in returns else UNIT
+            )
+        return parse_type_spec(returns)
 
     def resolve(self, dotted: str) -> str:
         """Resolve the first component of a dotted name through the import table."""

@@ -300,6 +300,7 @@ pub mod kinds {
     kind!(KEY_ERROR, "KeyError", Some(&LOOKUP_ERROR));
     kind!(VALUE_ERROR, "ValueError", Some(&EXCEPTION));
     kind!(JSON_DECODE_ERROR, "JSONDecodeError", Some(&VALUE_ERROR));
+    kind!(RE_ERROR, "error", Some(&EXCEPTION));
     kind!(TYPE_ERROR, "TypeError", Some(&EXCEPTION));
     kind!(ATTRIBUTE_ERROR, "AttributeError", Some(&EXCEPTION));
     kind!(ASSERTION_ERROR, "AssertionError", Some(&EXCEPTION));
@@ -510,6 +511,207 @@ pub fn rsplit_n(s: &str, sep: &str, n: i64) -> Vec<String> {
     parts
 }
 
+/// `time.monotonic()` / `time.perf_counter()`: seconds since the first call.
+pub fn monotonic() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// `re.*` over the `regex` crate. Differences from Python's `re` (drift): no look-around or
+/// backreferences (the pattern is an `error`), `\d`/`\w` are Unicode in both, and a group that did not
+/// take part in a match makes `group(n)` panic instead of returning None.
+#[cfg(feature = "regex")]
+pub mod re {
+    use super::{kinds, PyError};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
+    }
+
+    fn compiled(pattern: &str) -> Result<regex::Regex, PyError> {
+        CACHE.with(|cache| {
+            if let Some(re) = cache.borrow().get(pattern) {
+                return Ok(re.clone());
+            }
+            let re = regex::Regex::new(pattern)
+                .map_err(|e| PyError::new(&kinds::RE_ERROR, e.to_string()))?;
+            cache.borrow_mut().insert(pattern.to_string(), re.clone());
+            Ok(re)
+        })
+    }
+
+    /// A match: the text of each group and its span in characters.
+    #[derive(Debug, Clone)]
+    pub struct Match {
+        groups: Vec<Option<(String, usize, usize)>>,
+        names: Vec<(String, usize)>,
+    }
+
+    impl Match {
+        pub fn group(&self, i: i64) -> String {
+            self.groups
+                .get(i as usize)
+                .and_then(|g| g.as_ref())
+                .map(|(t, _, _)| t.clone())
+                .unwrap_or_else(|| panic!("IndexError: no such group {i}"))
+        }
+
+        pub fn named(&self, name: &str) -> String {
+            let i = self.names.iter().find(|(n, _)| n == name).map(|(_, i)| *i);
+            self.group(i.unwrap_or_else(|| panic!("IndexError: no such group {name}")) as i64)
+        }
+
+        pub fn groups(&self) -> Vec<String> {
+            self.groups.iter().skip(1).map(|g| g.as_ref().map(|(t, _, _)| t.clone()).unwrap_or_default()).collect()
+        }
+
+        pub fn start(&self) -> i64 {
+            self.groups[0].as_ref().map_or(-1, |g| g.1 as i64)
+        }
+
+        pub fn end(&self) -> i64 {
+            self.groups[0].as_ref().map_or(-1, |g| g.2 as i64)
+        }
+    }
+
+    fn make(re: &regex::Regex, text: &str, caps: &regex::Captures) -> Match {
+        let chars = |byte: usize| text[..byte].chars().count();
+        let groups = (0..caps.len())
+            .map(|i| caps.get(i).map(|m| (m.as_str().to_string(), chars(m.start()), chars(m.end()))))
+            .collect();
+        let names = re.capture_names().enumerate().filter_map(|(i, n)| n.map(|n| (n.to_string(), i))).collect();
+        Match { groups, names }
+    }
+
+    fn find(pattern: &str, text: &str) -> Result<Option<Match>, PyError> {
+        let re = compiled(pattern)?;
+        Ok(re.captures(text).map(|c| make(&re, text, &c)))
+    }
+
+    pub fn search(pattern: &str, text: &str) -> Result<Option<Match>, PyError> {
+        find(pattern, text)
+    }
+
+    /// `re.match`: anchored at the start.
+    pub fn match_(pattern: &str, text: &str) -> Result<Option<Match>, PyError> {
+        find(&format!("\\A(?:{pattern})"), text)
+    }
+
+    pub fn fullmatch(pattern: &str, text: &str) -> Result<Option<Match>, PyError> {
+        find(&format!("\\A(?:{pattern})\\z"), text)
+    }
+
+    /// Python replacement syntax (`\1`, `\g<name>`) to the regex crate's (`${1}`, `${name}`).
+    fn replacement(repl: &str) -> String {
+        let mut out = String::new();
+        let mut chars = repl.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '$' => out.push_str("$$"),
+                '\\' => match chars.peek().copied() {
+                    Some(d) if d.is_ascii_digit() => {
+                        chars.next();
+                        out.push_str(&format!("${{{d}}}"));
+                    }
+                    Some('g') => {
+                        chars.next();
+                        let name: String = chars.by_ref().skip_while(|c| *c == '<').take_while(|c| *c != '>').collect();
+                        out.push_str(&format!("${{{name}}}"));
+                    }
+                    Some('n') => {
+                        chars.next();
+                        out.push('\n');
+                    }
+                    Some(d) => {
+                        chars.next();
+                        out.push(d);
+                    }
+                    None => out.push('\\'),
+                },
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    pub fn sub(pattern: &str, repl: &str, text: &str) -> Result<String, PyError> {
+        Ok(compiled(pattern)?.replace_all(text, replacement(repl).as_str()).into_owned())
+    }
+
+    /// `re.findall` for patterns with at most one group (more groups return tuples in Python).
+    pub fn findall(pattern: &str, text: &str) -> Result<Vec<String>, PyError> {
+        let re = compiled(pattern)?;
+        if re.captures_len() > 2 {
+            panic!("TypeError: findall with several groups returns tuples (not supported)");
+        }
+        let group = if re.captures_len() == 2 { 1 } else { 0 };
+        Ok(re.captures_iter(text).map(|c| c.get(group).map_or(String::new(), |m| m.as_str().to_string())).collect())
+    }
+
+    pub fn split(pattern: &str, text: &str) -> Result<Vec<String>, PyError> {
+        Ok(compiled(pattern)?.split(text).map(String::from).collect())
+    }
+}
+
+/// `hashlib.sha256(data)` / `md5(data)`: an immutable digest (`update()` is not supported).
+#[cfg(feature = "hash")]
+#[derive(Debug, Clone)]
+pub struct Digest {
+    pub bytes: Vec<u8>,
+}
+
+#[cfg(feature = "hash")]
+impl Digest {
+    pub fn hexdigest(&self) -> String {
+        self.bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn digest(&self) -> Vec<u8> {
+        self.bytes.clone()
+    }
+}
+
+#[cfg(feature = "hash")]
+pub fn sha256(data: &[u8]) -> Digest {
+    use sha2::Digest as _;
+    Digest { bytes: sha2::Sha256::digest(data).to_vec() }
+}
+
+#[cfg(feature = "hash")]
+pub fn md5(data: &[u8]) -> Digest {
+    use md5::Digest as _;
+    Digest { bytes: md5::Md5::digest(data).to_vec() }
+}
+
+/// `base64.b64encode` and friends (bytes in, bytes out, like Python).
+#[cfg(feature = "base64")]
+pub mod b64 {
+    use super::{kinds, PyError};
+    use base64::Engine as _;
+
+    pub fn encode(data: &[u8]) -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD.encode(data).into_bytes()
+    }
+
+    pub fn urlsafe_encode(data: &[u8]) -> Vec<u8> {
+        base64::engine::general_purpose::URL_SAFE.encode(data).into_bytes()
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Vec<u8>, PyError> {
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|e| PyError::new(&kinds::VALUE_ERROR, e.to_string()))
+    }
+
+    pub fn urlsafe_decode(data: &[u8]) -> Result<Vec<u8>, PyError> {
+        base64::engine::general_purpose::URL_SAFE
+            .decode(data)
+            .map_err(|e| PyError::new(&kinds::VALUE_ERROR, e.to_string()))
+    }
+}
+
 /// `pytest.approx(expected, rel, abs)`: |actual - expected| <= max(rel * |expected|, abs).
 pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
     if actual == expected {
@@ -539,7 +741,7 @@ fn kind_named(name: &str) -> Option<&'static ExcKind> {
     use kinds::*;
     [
         &BASE_EXCEPTION, &EXCEPTION, &ARITHMETIC_ERROR, &ZERO_DIVISION_ERROR, &OVERFLOW_ERROR,
-        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &JSON_DECODE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
+        &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &JSON_DECODE_ERROR, &RE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
         &ASSERTION_ERROR, &RUNTIME_ERROR, &NOT_IMPLEMENTED_ERROR, &OS_ERROR, &FILE_NOT_FOUND_ERROR,
         &TIMEOUT_ERROR, &STOP_ITERATION,
     ]
@@ -566,9 +768,59 @@ pub fn assert_raises(kind: &'static ExcKind, body: impl FnOnce() -> Result<(), P
     }
 }
 
+#[cfg(all(test, feature = "regex"))]
+mod re_tests {
+    use super::*;
+
+    #[test]
+    fn re_matches_like_python() {
+        let m = re::search(r"(?P<y>\d{4})-(\d{2})", "on 2024-05-17").unwrap().unwrap();
+        assert_eq!((m.group(0), m.group(1), m.group(2), m.named("y")), ("2024-05".into(), "2024".into(), "05".into(), "2024".into()));
+        assert_eq!((m.start(), m.end()), (3, 10));
+        assert!(re::match_(r"\d+", "x1").unwrap().is_none() && re::match_(r"\d+", "12x").unwrap().is_some());
+        assert!(re::fullmatch(r"\d+", "12x").unwrap().is_none());
+        assert_eq!(re::sub(r"(\w+)@(\w+)", r"\2 at \1$", "joe@example").unwrap(), "example at joe$");
+        assert_eq!(re::findall(r"\d+", "a1b22c333").unwrap(), vec!["1", "22", "333"]);
+        assert_eq!(re::findall(r"(\d)\w", "a1b22c3d").unwrap(), vec!["1", "2", "3"]);
+        assert_eq!(re::split(r"\s*,\s*", "a , b,c").unwrap(), vec!["a", "b", "c"]);
+        assert!(re::search("(", "x").unwrap_err().is_a(&kinds::RE_ERROR));
+        assert_eq!(re::search("é+", "caféé").unwrap().unwrap().start(), 3);
+    }
+}
+
+#[cfg(all(test, feature = "hash"))]
+mod hash_tests {
+    use super::*;
+
+    #[test]
+    fn digests_match_known_vectors() {
+        assert_eq!(sha256(b"abc").hexdigest(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(md5(b"abc").hexdigest(), "900150983cd24fb0d6963f7d28e17f72");
+    }
+}
+
+#[cfg(all(test, feature = "base64"))]
+mod b64_tests {
+    use super::*;
+
+    #[test]
+    fn base64_round_trip() {
+        assert_eq!(b64::encode(b"hello?>"), b"aGVsbG8/Pg==");
+        assert_eq!(b64::urlsafe_encode(b"hello?>"), b"aGVsbG8_Pg==");
+        assert_eq!(b64::decode(b"aGVsbG8/Pg==").unwrap(), b"hello?>");
+        assert!(b64::decode(b"!!").is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monotonic_never_goes_back() {
+        let a = monotonic();
+        assert!(monotonic() >= a);
+    }
 
     #[test]
     fn floor_division_and_modulo_follow_python() {

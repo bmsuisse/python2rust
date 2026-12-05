@@ -13,6 +13,7 @@ from typing import TypedDict
 
 from .config import Config
 from .context import Ctx
+from .crates import CrateSpec, required_crates
 from .diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
 from .emit import SourceMapEntry, extract_markers, render_module
 from .module import build_module
@@ -41,6 +42,10 @@ class TranslateResult:
     schemas: tuple[str, ...] = ()  # Rust names deriving ToSchema, for `render_api_docs`
     tests: tuple[TestEntry, ...] = ()  # translated/dropped tests with their stable ids
     drift: tuple[DriftEntry, ...] = ()  # the drift ledger: where Rust may differ from Python
+    required_features: tuple[str, ...] = ()  # python2rust-rt features the output calls into
+    required_crates: dict[str, CrateSpec] = field(
+        default_factory=dict
+    )  # crate -> version + features
 
 
 def runtime_source() -> str:
@@ -235,4 +240,6 @@ def _translate(
         tuple(dict.fromkeys(ctx.schemas)),
         tuple(ctx.tests),
         drift,
+        tuple(sorted(ctx.features)),
+        required_crates(text, ctx.features),
     )

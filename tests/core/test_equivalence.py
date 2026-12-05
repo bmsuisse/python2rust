@@ -220,6 +220,19 @@ LIB_CASES: list[tuple[str, list[Any], Any]] = [
     ("last_dot", ["a.b.c"], ["a.b", "c"]), ("last_dot", ["abc"], ["abc"]),
     ("lines", ["a\nb\r\nc"], ["a", "b", "c"]), ("lines", [""], []),
 ]  # fmt: skip
+STDLIB_CASES: list[tuple[str, list[Any], Any]] = [
+    ("slugify", ["Hello, World! 2024"], "hello-world-2024"), ("slugify", ["--a--"], "a"),
+    ("year_of", ["on 2024-05-17"], "2024/05"), ("year_of", ["nothing"], "none"),
+    ("parts", ["a1 b_2, c"], ["a1", "b_2", "c"]), ("split_commas", ["a , b,c"], ["a", "b", "c"]),
+    ("swap", ["joe@example and ann@site"], "example at joe and site at ann"),
+    ("is_number", ["-12"], True), ("is_number", ["12x"], False),
+    ("starts_ab", ["abc"], True), ("starts_ab", ["xab"], False),
+    ("digest", ["abc"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    ("md5", ["abc"], "900150983cd24fb0d6963f7d28e17f72"), ("digest", ["héllo"], None),
+    ("b64", ["hello?>"], "aGVsbG8/Pg=="), ("unb64", ["aGVsbG8/Pg=="], "hello?>"),
+    ("safe_unb64", ["aGVsbG8/Pg=="], "hello?>"), ("safe_unb64", ["!!"], "bad"),
+    ("uid_len", [], 36), ("clock_moves", [], True), ("noisy", [7], 7),
+]  # fmt: skip
 MODULES = {
     "equiv_semantics": CASES,
     "exc_flow": EXC_CASES,
