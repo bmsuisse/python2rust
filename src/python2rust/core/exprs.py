@@ -20,6 +20,7 @@ from .rtypes import (
     RType,
     T,
     arg,
+    compatible,
     peel,
     unify,
 )  # fmt: skip
@@ -416,7 +417,14 @@ class ExprLowerer(Lowerer):
             items.append(self.expr(n))
         ty = UNKNOWN
         for it in items:
-            ty = unify(ty, peel(it.ty))
+            found = peel(it.ty)
+            if not (compatible(ty, found) or compatible(found, ty)):
+                # a heterogeneous literal: JSON values, which keep each element's own type
+                self.ctx.col.diag(
+                    "PY2RS007", nodes[0], "mixed-type literal becomes JSON values", severity="info"
+                )
+                return [self.coerce(i, VALUE) for i in items], VALUE
+            ty = unify(ty, found)
         return [self.coerce(i, ty) for i in items], ty
 
     def expr_List(self, node: ast.List) -> ir.RExpr:

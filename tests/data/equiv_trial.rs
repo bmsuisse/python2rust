@@ -195,3 +195,21 @@ pub fn apply(f: impl Fn(i64) -> i64, n: i64) -> i64 {
 pub fn use_apply(n: i64) -> i64 {
     apply(|v| v * 3, n)
 }
+
+pub fn mixed(n: i64) -> String {
+    let row: IndexMap<String, serde_json::Value> = IndexMap::from([
+        ("n".to_string(), serde_json::json!(n)),
+        ("name".to_string(), serde_json::json!("x".to_string())),
+        ("ok".to_string(), serde_json::json!(n > 0)),
+    ]);
+    format!(
+        "{}{}",
+        rt::json_dumps(&serde_json::json!(vec![
+            serde_json::json!(n > 0),
+            serde_json::json!(n),
+            serde_json::json!("s".to_string()),
+            serde_json::Value::Null
+        ])),
+        rt::json_dumps(&serde_json::json!(row.clone()))
+    )
+}

@@ -1,5 +1,6 @@
 """Regressions found by porting trials: outputs that compiled but were wrong."""
 
+import json
 from collections.abc import Callable
 
 
@@ -142,3 +143,8 @@ def apply(f: Callable[[int], int], n: int) -> int:
 
 def use_apply(n: int) -> int:
     return apply(lambda v: v * 3, n)
+
+
+def mixed(n: int) -> str:
+    row = {"n": n, "name": "x", "ok": n > 0}
+    return json.dumps([n > 0, n, "s", None]) + json.dumps(row)

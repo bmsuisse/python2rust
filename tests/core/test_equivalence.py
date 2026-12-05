@@ -278,6 +278,7 @@ TRIAL_CASES: list[tuple[str, list[Any], Any]] = [
     ("grouped", [1234567, -9876543.215], None), ("grouped", [-5, 0.5], None),
     ("prefixes", ["abc yz"], [True, True]), ("prefixes", ["cab"], [False, False]),
     ("use_apply", [4], 12),
+    ("mixed", [2], '[true, 2, "s", null]{"n": 2, "name": "x", "ok": true}'),
     ("quo", [123456.789, 0.0001], None), ("quo", [-7.5, 2.0], -4.0), ("quo", [1.0, 0.0], PANIC),
     ("rem", [-0.0, 0.3], None), ("rem", [7.5, -2.0], -0.5), ("rem", [1.0, 0.0], PANIC),
     ("ratio", [1.0, 4.0], 0.25), ("ratio", [1.0, 0.0], PANIC),

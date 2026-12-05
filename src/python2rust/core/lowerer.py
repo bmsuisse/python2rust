@@ -152,6 +152,8 @@ class Lowerer:
         """`e` converted to `target`: Some(..), int -> f64, Literal variant, untagged union, Value."""
         if target.unknown:
             return e
+        if target == VALUE and is_none(e):
+            return ir.Path(path="serde_json::Value::Null", ty=VALUE, span=e.span)
         if target.name == "Option":
             if is_none(e):
                 return ir.Lit(kind="none", ty=target, span=e.span)
