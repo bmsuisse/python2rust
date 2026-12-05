@@ -522,6 +522,15 @@ pub fn true_div(a: i64, b: i64) -> (f64, i64) {
     (rt::div(a as f64, b as f64), rt::floordiv(a, b))
 }
 
+pub type Py2rsSignature1 = (
+    String,
+    String,
+    rt::Shared<Vec<i64>>,
+    rt::Shared<Vec<i64>>,
+    i64,
+    i64,
+);
+
 pub fn operands(
     a: String,
     b: String,
@@ -529,14 +538,7 @@ pub fn operands(
     ys: rt::Shared<Vec<i64>>,
     n: i64,
     m: i64,
-) -> (
-    String,
-    String,
-    rt::Shared<Vec<i64>>,
-    rt::Shared<Vec<i64>>,
-    i64,
-    i64,
-) {
+) -> Py2rsSignature1 {
     (
         if !a.is_empty() { a.clone() } else { b.clone() },
         if !a.is_empty() { b.clone() } else { a.clone() },
