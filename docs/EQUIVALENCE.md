@@ -12,7 +12,7 @@ the behaviour does.
 evaluates or executes the input (`translate`, `todos`, `check`, `coverage`, `explain`, `contract`,
 `verify` below `equiv`, ... only parse it with `ast`).
 
-The Python runs in a child process (`src/python2rust/equiv_runner.py`, started as `python -I`) with:
+The Python runs in a child process (`src/python2rust/verify/equiv/runner.py`, started as `python -I`) with:
 
 - a per-call timeout (`--equiv-timeout`, default 5 s; the runner is killed and restarted);
 - a memory limit (`--equiv-memory`, default 1024 MiB): `RLIMIT_AS` where the platform honours it,
@@ -22,7 +22,7 @@ The Python runs in a child process (`src/python2rust/equiv_runner.py`, started a
   `/dev/null`, stdout redirected so user prints cannot corrupt the protocol.
 
 This is containment against accidents, not a security boundary against hostile code. Only run it on
-code you trust. `equiv_runner.py` is the only module allowed to load user code; `tests/test_no_exec.py`
+code you trust. `verify/equiv/runner.py` is the only module allowed to load user code; `tests/test_no_exec.py`
 lists it explicitly and checks that nothing imports it.
 
 ## What is compared

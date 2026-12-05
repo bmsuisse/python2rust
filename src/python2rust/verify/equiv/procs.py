@@ -113,7 +113,7 @@ class LineProc:
 
 
 class PythonRunner:
-    """The user's module, imported in a child process (`python -I equiv_runner.py`)."""
+    """The user's module, imported in a child process (`python -I runner.py`)."""
 
     def __init__(
         self,

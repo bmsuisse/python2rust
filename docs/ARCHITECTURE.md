@@ -85,18 +85,33 @@ fixers (stored fix, compiler-suggested edits, a small model, a strong model), `p
 impure half (crate on disk, one `cargo check` per round, grouping by function). Nothing is sent to a
 model unless `--agent` is chosen.
 
-## The agent surfaces
+## The package tree
 
-| module | job |
-|---|---|
-| `cli.py` | argparse CLI; one handler per command; the exit-code and `--json` contract |
-| `ops.py` | the operations (translate, todos, coverage, check document) as pure functions returning dicts; shared by CLI and MCP so both return the same JSON |
-| `inputs.py` | files, directories, `-`; sorted, de-duplicated, hidden dirs skipped |
-| `check.py` | the validation loop: scratch crate, `cargo check --message-format=json`, errors bucketed by rustc code, mapped back to Python lines |
-| `schemas.py` | JSON Schema for every `--json` document; contract tests validate against `python2rust schema` |
-| `explain.py`, `constructs.py`, `doctor.py` | self-description for agents |
-| `mcp_server.py` | the same operations as MCP tools (optional `mcp` extra) |
-| `skill/SKILL.md` | the agent skill, shipped in the wheel, printed by `python2rust skill` |
+```
+python2rust/
+  __init__.py  __main__.py  errors.py  _core.py   version, `python -m`, exit codes, lazy access to the core
+  core/        the translator: ir/ frontend/ lower/ passes/ emit/ (its own layout, behind the contract above)
+  cli/         the command line: main.py (argparse, one handler per command), ops.py (operations
+               shared with the MCP server, so both return the same JSON), workflow.py (init, plan, next,
+               done, status), inputs.py (files, directories, `-`), doctor.py
+  verify/      the validation ladder: check.py (scratch crate, cargo, errors mapped to Python lines),
+               ladder.py (rungs and per-function verdicts)
+    equiv/     the equivalence rung: __init__.py (orchestration), types, harness (Rust side), runner (the
+               only module that runs user Python, a sandboxed child process), procs, compare, judge
+  agent/       making Rust compile and correct without hand edits: patches (overlay and anti-cheat
+               gate), apply, loop + fixers + port (the repair loop), agents (model backends), review,
+               finish, prompts/ (the judge prompt)
+  workflow/    the agent-first front door: interview, planner, brief, state, schemas, staticscan
+  report/      what the tool says about itself and about a corpus: schemas (JSON Schema of every
+               `--json` document), explain, constructs, corpus (eval), contract (OpenAPI diff)
+  server/      the MCP server (optional `mcp` extra): mcp_server.py, mcp_workflow.py
+  skill/       the agent skill shipped in the wheel, printed by `python2rust skill`
+  data/        package data
+```
+
+Imports are lazy at the command level (the CLI starts in tens of milliseconds); the package
+`__init__.py` files are empty. The MCP package is called `server`, not `mcp`, so it can never be
+confused with the SDK it imports.
 
 Design rules: stdout carries data, stderr carries commentary; nothing prompts; ordering is stable
 (sorted files, sorted diagnostics); `schema_version` is in every document and bumps on a breaking

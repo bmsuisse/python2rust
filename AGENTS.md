@@ -103,11 +103,11 @@ enabling it.
 - This is a **public** project: no code, file names, import maps, URLs, secrets or fixtures from any
   private codebase. Tests and examples use small synthetic Python. Project-specific mappings belong in a
   user-supplied `--config` file outside the repo.
-- Layout: `src/python2rust/cli.py` (argparse CLI), `ops.py` (operations shared by CLI and MCP),
-  `check.py` (cargo scratch crate), `schemas.py` (JSON Schemas), `mcp_server.py`, `explain.py`,
-  `constructs.py`, `doctor.py`, `skill/SKILL.md`, the workflow (`interview.py`, `planner.py`, `brief.py`,
-  `finish.py`, `workflow.py`, `workflow_cli.py`), `core/` (the translator, behind the contract in
-  `docs/ARCHITECTURE.md`). `tests/_stub_core.py` is a test-only stand-in core (never shipped); the suite
+- Layout (one line per folder in `docs/ARCHITECTURE.md`): `src/python2rust/` has `cli/` (argparse
+  commands, `ops.py` shared with the MCP server), `verify/` (`check.py`, `ladder.py`, `equiv/`),
+  `agent/` (patch overlay and gate, `apply`, the repair loop, model backends), `workflow/` (init, plan,
+  next, done, status), `report/` (JSON Schemas, explain, constructs, eval, contract), `server/` (MCP),
+  `skill/`, and `core/` (the translator, behind the contract in `docs/ARCHITECTURE.md`). `tests/_stub_core.py` is a test-only stand-in core (never shipped); the suite
   runs against the real core.
 - Setup and checks: `uv sync`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`,
   `uv run ty check`, `uv build`.

@@ -3,10 +3,10 @@
 The top rung of the ladder (parse < fmt < check < clippy < test < equiv). For every function whose
 signature is JSON-able and has no I/O, the original and the Rust run on the same inputs (doctest
 examples, `assert f(...) == ...` cases of sibling test files, generated edge and random values) and
-the outputs are compared (see `equiv_compare`). Pairs that only differ in presentation go to an
-optional judge (see `equiv_judge`); without a judge they are `needs-judgement`.
+the outputs are compared (see `compare`). Pairs that only differ in presentation go to an
+optional judge (see `judge`); without a judge they are `needs-judgement`.
 
-Safety: this is the only place where user Python runs, and only through `equiv_runner` in a child
+Safety: this is the only place where user Python runs, and only through `runner` in a child
 process, only with `--run-python`. This module itself never imports, evaluates or executes the
 user's code: it reads source with `ast`, and takes inputs from `ast.literal_eval` of call arguments.
 """

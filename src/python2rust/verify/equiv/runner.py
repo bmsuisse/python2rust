@@ -1,6 +1,6 @@
 """The ONLY module that imports and runs the user's Python (`verify --level equiv --run-python`).
 
-It is a standalone script started as `python -I equiv_runner.py` in a child process, never imported
+It is a standalone script started as `python -I runner.py` in a child process, never imported
 by the CLI. The parent talks to it in JSON lines (prefix `@@P2R `) over stdin/stdout:
 
     {"op": "init", "path", "extra_path", "memory_mb", "sig": {fn: {"params": [Ty], "ret": Ty}}}
