@@ -279,3 +279,11 @@ def test_type_alias_statements_do_not_crash_the_translation() -> None:
         "type Ids = list[int]\n\n\ndef f(x: Ids) -> int:\n    return len(x)\n", "m.py"
     )
     assert all(d.code != "PY2RS002" for d in result.diagnostics)
+
+
+def test_async_code_with_rc_handles_says_so_and_arc_builds_arc_handles() -> None:
+    source = "async def f(xs: list[int]) -> int:\n    return len(xs)\n"
+    rc = translate_source(source, "m.py")
+    assert any(d.code == "PY2RS060" for d in rc.diagnostics)
+    arc = translate_source(source, "m.py", Config(shared="arc"))
+    assert not any(d.code == "PY2RS060" for d in arc.diagnostics)

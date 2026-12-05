@@ -220,6 +220,8 @@ def _translate(
         )
     ctx.load_comments()
     ctx.project = project
+    if cfg.shared == "arc":
+        ctx.features.add("arc")  # the runtime's Shared<T> is an Arc<RwLock<T>>
     build = build_module(tree, ctx, TypeMapper(ctx))
     if project is not None:
         project.index.modules[project.module] = export_symbols(ctx, build.module, project)

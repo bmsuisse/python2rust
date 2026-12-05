@@ -85,6 +85,7 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS057": "Drift: an int stored where a float is annotated stays an int in Python (prints 3, serialises 3) but is a float in Rust (3.0).",
     "PY2RS058": "Drift: statements and values computed at import time run in py2rs_module_init() (once), not when the module is loaded.",
     "PY2RS059": "Drift: a generator whose elements can raise is evaluated eagerly; a short-circuiting consumer (any/all/next) may raise where Python stops early.",
+    "PY2RS060": 'Python objects are Rc-based handles, so futures are not Send; set shared = "arc" for a multi-threaded async runtime.',
 }
 DRIFT_CODES = frozenset(
     {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)}

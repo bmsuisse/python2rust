@@ -360,6 +360,15 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if result.items:
             cfg_test = ir.Attribute("cfg", [("test", None)])
             module.items.append(ir.ModItem("tests", result.items, [cfg_test], ["use super::*;"]))
+    first_async = next((n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)), None)
+    if first_async is not None and ctx.cfg.shared == "rc":
+        ctx.col.diag(
+            "PY2RS060",
+            first_async,
+            "async code: handles are Rc; use shared = 'arc' if the runtime needs Send futures",
+            severity="info",
+            construct="shared",
+        )
     dirty = _count_clean(ctx, tree, stats, functions)
     stats["functions_clean_if_init_run"] = stats["functions_clean"]
     stats["models_clean_if_init_run"] = stats["models_clean"]
