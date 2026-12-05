@@ -8,6 +8,7 @@ caller stores the result in state.json when `missing` is empty.
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from python2rust.cli import inputs, ops
 from python2rust.errors import UsageError
 from python2rust.verify import ladder
+from python2rust.verify.check import CheckModule, map_line
 
 TIER_RUNGS = {
     "draft": ("check",),
@@ -93,6 +95,40 @@ def _blank(text: str) -> bool:
     return all(isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant) for n in body)
 
 
+_STUB_CALL = re.compile(r"\b(?:todo|unimplemented)!\s*\(")
+_STUB_ID = re.compile(r'\s*"python2rust (t[0-9a-f]+) ')
+
+
+def todo_findings(module: CheckModule) -> list[dict[str, Any]]:
+    """Every `todo!()`/`unimplemented!()` call in a unit's final Rust and every open core todo.
+
+    Nothing is attributed to a function first: a class, a module-level constant, an import-driven
+    item or a bare `py2rs_todo_*` stub counts exactly like a todo inside a function body.
+    """
+    from python2rust.agent.patches import strip_noise
+
+    by_id = {t["id"]: t for t in module.todos}
+    found: dict[str, dict[str, Any]] = {}
+    clean = strip_noise(module.rust)  # same length as the text: offsets line up
+    for m in _STUB_CALL.finditer(clean):
+        rust_line = clean.count("\n", 0, m.start()) + 1
+        sid = _STUB_ID.match(module.rust, m.end())
+        tid = sid.group(1) if sid else None
+        todo = by_id.get(tid or "")
+        line = todo["line"] if todo else None
+        if line is None and module.source_map and (e := map_line(module.source_map, rust_line)):
+            line = e["py_line"]
+        found[tid or f"rust:{rust_line}"] = {"id": tid, "line": line, "rust_line": rust_line}
+    for t in module.todos:
+        if t.get("state", "open") != "patched" and t["id"] not in found:
+            found[t["id"]] = {"id": t["id"], "line": t["line"], "rust_line": t["rust_line"]}
+    return [
+        {"rung": "todo", "file": module.name, **f,
+         "reason": "a todo!() is left" + (f" ({t['kind']})" if (t := by_id.get(f["id"] or "")) else "")}
+        for f in sorted(found.values(), key=lambda f: (f["line"] or 0, f["rust_line"]))
+    ]  # fmt: skip
+
+
 def _function_notes(fl: dict[str, Any], rung: str) -> list[str]:
     out = []
     for fn in fl["functions"]:
@@ -160,6 +196,9 @@ def verify_unit(
             for t in e["todos"]
             if t["needs_review"]
         ]
+    for mod in modules:
+        if mod.name in own:
+            missing += todo_findings(mod)
     judged_files = {f["file"] for f in result["files"]}
     texts = {s.display: s.text or "" for s in sources}
     for f in sorted(own - judged_files - {m["file"] for m in missing}):
@@ -171,15 +210,6 @@ def verify_unit(
             )
     for fl in (f for f in result["files"] if f["file"] in own):
         for fn in fl["functions"]:
-            if fn["has_todo"]:
-                missing.append(
-                    {
-                        "rung": "todo",
-                        "file": fl["file"],
-                        "function": fn["function"],
-                        "reason": "a todo!() is left",
-                    }
-                )
             if fn.get("equiv") == "passed-judged":
                 review.append({"id": None, "file": fl["file"], "line": fn["py_line"], "state": "judged",
                                "reason": f"{fn['function']} is equivalent only by the judge's verdict"})  # fmt: skip
