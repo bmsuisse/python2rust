@@ -6,6 +6,7 @@ Markers survive rustfmt, then `extract_markers` strips them and records the fina
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TypedDict
 
@@ -44,7 +45,9 @@ def _prec(e: ir.RExpr) -> int:
         case ir.Un() | ir.Ref() | ir.Deref():
             return UNARY
         case ir.Lit() if (
-            isinstance(e.value, int | float) and not isinstance(e.value, bool) and e.value < 0
+            isinstance(e.value, int | float)
+            and not isinstance(e.value, bool)
+            and math.copysign(1, e.value) < 0  # also -0.0, which `-0.0_f64.abs()` would negate
         ):
             return UNARY
         case ir.Path() if e.path.startswith("&"):
