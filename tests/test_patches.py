@@ -75,6 +75,7 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
         ('#[path = "/etc/x.rs"] mod m;', "#[path"),
         ('println!("cargo:rustc-link-lib=x");', "build.rs"),
         ('// edit build.rs\nlet a = 1;\nlet b = include_str!("x");', "include!"),
+        ("std::process::id()", "std::process"),  # host access, whatever the call
     ],
 )
 def test_gate_rejects_the_usual_cheats(snippet, token):
@@ -101,7 +102,6 @@ def test_gate_rejects_the_usual_cheats(snippet, token):
         "loop { if done() { break x; } }",
         "assert!(x > 0)",
         "while running {}",
-        "std::process::id()",
     ],
 )
 def test_gate_accepts_legitimate_code(snippet):

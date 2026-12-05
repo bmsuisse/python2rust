@@ -46,19 +46,149 @@ GATE_RULES: dict[str, str] = {
     "env!": "env!/option_env! read the host's environment at compile time",
     "#[path": "#[path] makes the compiler read a module from an arbitrary file",
     "build.rs": "build scripts run arbitrary code on the host when the crate is compiled",
+    "concat_idents": "concat_idents! builds macro names the scan cannot see",
+    "std::fs": "std::fs reads or writes files of the machine that compiles or tests the code",
+    "std::process": "std::process starts programs on the host",
+    "std::net": "std::net opens network connections from the host",
+    "std::env": "std::env reads the host's environment",
+    "std::os": "std::os reaches platform APIs (raw file descriptors, unix extensions)",
+    "macro_rules": "macro definitions (macro_rules!, macro) can rename a denied macro past the scan",
+    "extern": "extern blocks and `extern crate` reach libc or rename std past the scan",
+    "std-alias": "aliasing the std/core/alloc crate root hides host-access paths from the scan",
+    "#[cfg_attr": "#[cfg_attr] applies another attribute (path, link, ...) conditionally, past the scan",
+    "#[export_name": "#[export_name] / #[no_mangle] / #[used] place symbols the linker or loader may run",
+    "#[link": "#[link], #[link_name] and #[link_section] pull in native code",
+    "#[proc_macro": "#[proc_macro...] defines compile-time code that runs on the host",
+    "#![": "inner attributes (#![...]) change crate-wide behaviour; only the tool's own header is allowed",
 }
 
 _RAW_BUILD = re.compile(r"\bbuild\.rs\b|\bcargo:(?:rustc|rerun|warning|include)")
-_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d[\w.]*|::|\.\.=?|=>|->|[^\sA-Za-z0-9_]")
+# a raw identifier (`r#unwrap`) is one token and means the plain name
+_TOKEN = re.compile(
+    r"r#[A-Za-z_]\w*|[A-Za-z_]\w*|\d[\w.]*|::|\.\.=?|=>|->|==|!=|<=|>=|[^\sA-Za-z0-9_]"
+)
 
 # The subset that must hold even for whole modules written by a model (not only for fixes): code
-# that is merely compiled must not read the host's files or run host code.
-HOST_ACCESS = ("include!", "env!", "#[path", "build.rs", "asm!")
+# that is merely compiled must not read the host's files or run host code. It is a deny-list on
+# NAMES (not call shapes), so aliasing (`use std::include_str as i`) and macros cannot get around it;
+# the real boundary for such code is the compile sandbox (verify/sandbox.py).
+HOST_ACCESS = (
+    "include!",
+    "env!",
+    "#[path",
+    "build.rs",
+    "asm!",
+    "concat_idents",
+    "std::fs",
+    "std::process",
+    "std::net",
+    "std::env",
+    "std::os",
+    "macro_rules",
+    "extern",
+    "std-alias",
+    "#[cfg_attr",
+    "#[export_name",
+    "#[link",
+    "#[proc_macro",
+    "#![",
+)
 
 
 def host_access_violations(code: str) -> list[dict[str, Any]]:
     """Violations of the host-access rules in `code` (comments and string literals are ignored)."""
     return gate(code, allow=[t for t in GATE_RULES if t not in HOST_ACCESS])
+
+
+_STD_ROOTS = frozenset({"std", "core", "alloc"})
+_HOST_MODULES = frozenset({"fs", "process", "net", "env", "os"})
+_ALWAYS_DENIED = {
+    "include_str": "include!",
+    "include_bytes": "include!",
+    "option_env": "env!",
+    "concat_idents": "concat_idents",
+    "global_asm": "asm!",
+    "naked_asm": "asm!",
+}
+# plain words that are only denied as a macro call, a std path or inside a `use std...` statement
+_MACRO_NAMES = {"include": "include!", "env": "env!", "asm": "asm!"}
+_ATTR_NAMES = {
+    "cfg_attr": "#[cfg_attr",
+    "path": "#[path",
+    "export_name": "#[export_name",
+    "no_mangle": "#[export_name",
+    "used": "#[export_name",
+    "link": "#[link",
+    "link_name": "#[link",
+    "link_section": "#[link",
+}
+
+
+def tokenize(code: str) -> list[tuple[str, int]]:
+    """(token, line) of comment/string-free Rust; `r#name` becomes `name`."""
+    clean = strip_noise(code)
+    return [
+        (m.group().removeprefix("r#"), clean.count("\n", 0, m.start()) + 1)
+        for m in _TOKEN.finditer(clean)
+    ]
+
+
+def _host_hits(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """The HOST_ACCESS token rules: denied names anywhere, std host modules, macro/attr escapes."""
+    from python2rust.verify.check import LIB_ALLOW
+
+    header = [t for t, _ in tokenize(LIB_ALLOW)]
+    hits: list[tuple[str, int]] = []
+    n = len(toks)
+
+    def t(i: int) -> str:
+        return toks[i][0] if 0 <= i < n else ""
+
+    for i, (x, line) in enumerate(toks):
+        if x in _ALWAYS_DENIED:
+            hits.append((_ALWAYS_DENIED[x], line))
+        elif x in _HOST_MODULES and t(i - 1) == "::" and t(i - 2) in _STD_ROOTS:
+            hits.append((f"std::{x}", line))
+        elif x in _MACRO_NAMES and (
+            t(i + 1) == "!" or (t(i - 1) == "::" and t(i - 2) in _STD_ROOTS)
+        ):
+            hits.append((_MACRO_NAMES[x], line))
+        elif x == "macro_rules" or x == "macro":
+            hits.append(("macro_rules", line))
+        elif x == "extern":
+            hits.append(("extern", line))
+        elif x == "use":
+            end = next((j for j in range(i, n) if t(j) == ";"), n)
+            stmt = [toks[j][0] for j in range(i + 1, end)]
+            if _STD_ROOTS.intersection(stmt):
+                for j in range(i + 1, end):
+                    y = t(j)
+                    if y in _HOST_MODULES:
+                        hits.append((f"std::{y}", toks[j][1]))
+                    elif y in _MACRO_NAMES:
+                        hits.append((_MACRO_NAMES[y], toks[j][1]))
+                    elif y == "as" and (t(j - 1) in _STD_ROOTS or t(j - 1) == "self"):
+                        hits.append(("std-alias", toks[j][1]))
+        elif x == "#":
+            j = i + 1 + (t(i + 1) == "!")
+            if t(j) != "[":
+                continue
+            k, depth = j, 0
+            while k < n:
+                depth += (t(k) == "[") - (t(k) == "]")
+                if depth == 0:
+                    break
+                k += 1
+            body = [toks[m][0] for m in range(j, k + 1)]
+            if t(i + 1) == "!" and [toks[m][0] for m in range(i, k + 1)] != header:
+                hits.append(("#![", line))
+            idents = [y for y in body if y[:1].isalpha() or y[:1] == "_"]
+            lead = idents[1:2] if idents[:1] == ["unsafe"] else idents[:1]
+            if lead and lead[0] in _ATTR_NAMES:
+                hits.append((_ATTR_NAMES[lead[0]], line))
+            elif lead and lead[0].startswith("proc_macro"):
+                hits.append(("#[proc_macro", line))
+    return hits
 
 
 def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -104,12 +234,6 @@ def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
             hits.append(("unsafe", line))
         elif x.startswith("transmute"):
             hits.append(("transmute", line))
-        elif x in ("asm", "global_asm", "naked_asm") and bang:
-            hits.append(("asm!", line))
-        elif x in ("include", "include_str", "include_bytes") and bang:
-            hits.append(("include!", line))
-        elif x in ("env", "option_env") and bang:
-            hits.append(("env!", line))
         elif x == "Default" and nxt == "::" and t(i + 2) == "default" and prv != "..":
             hits.append(("Default::default()", line))
         elif x == "default" and prv == "::" and nxt == "(" and t(i - 2) != "Default":
@@ -202,9 +326,8 @@ def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
         raise UsageError(
             f"patch_gate.allow has unknown tokens {unknown}; known: {sorted(GATE_RULES)}"
         )
-    clean = strip_noise(patch)
-    toks = [(m.group(), clean.count("\n", 0, m.start()) + 1) for m in _TOKEN.finditer(clean)]
-    hits = _scan_tokens(toks)
+    toks = tokenize(patch)
+    hits = _scan_tokens(toks) + _host_hits(toks)
     hits += [("build.rs", patch.count("\n", 0, m.start()) + 1) for m in _RAW_BUILD.finditer(patch)]
     found = {
         (token, line): {"token": token, "line": line, "message": GATE_RULES[token]}
@@ -229,7 +352,7 @@ def constant_body_warnings(patch: str, signature: str, python_snippet: str) -> l
     used_in_python = [
         p for p in params if len(re.findall(rf"\b{re.escape(p)}\b", python_snippet)) >= 2
     ]
-    idents = {m.group() for m in _TOKEN.finditer(strip_noise(patch))}
+    idents = {tok for tok, _ in tokenize(patch)}
     if used_in_python and not any(p in idents for p in used_in_python):
         return [
             {

@@ -18,7 +18,7 @@ from python2rust.agent.patches import host_access_violations
 from python2rust.cli import inputs, ops
 from python2rust.errors import InternalError, UsageError
 from python2rust.report import explain
-from python2rust.verify import check, ladder
+from python2rust.verify import check, ladder, sandbox
 
 COMPILE_OFF = (
     "compiling is disabled on this server: cargo executes code (build scripts, proc-macros) and "
@@ -72,15 +72,20 @@ async def _run(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 
 def build_server(
-    root: str | None = None, *, allow_compile: bool = False, allow_build_scripts: bool = False
+    root: str | None = None,
+    *,
+    allow_compile: bool = False,
+    allow_build_scripts: bool = False,
+    allow_unsandboxed_compile: bool = False,
 ) -> Any:
     """Create the server. `root` limits which local paths (config files, coverage paths) may be read.
 
     Compiling is OFF unless `allow_compile`: cargo runs code on this machine (build scripts,
     proc-macros), and `check_rust` compiles Rust that the model supplies. With it on, submitted Rust
-    is first scanned for host access (include!, env!, #[path], build scripts) and `deps_from` path
-    dependencies are confined to `root` and may not have build scripts or be proc-macros unless
-    `allow_build_scripts`.
+    is first scanned for host access (include!, env!, #[path], macros, ...) and every cargo run is
+    sandboxed (no network, reads confined; verify/sandbox.py). Without a sandbox tool on the machine
+    compiling is refused unless `allow_unsandboxed_compile`. `deps_from` path dependencies are
+    confined to `root` and may not have build scripts or be proc-macros unless `allow_build_scripts`.
     """
     base = Path(root or ".").resolve()
     server = _server_class()("python2rust", instructions=INSTRUCTIONS)
@@ -88,6 +93,19 @@ def build_server(
     def need_compile() -> None:
         if not allow_compile:
             raise UsageError(COMPILE_OFF)
+        if sandbox.find() is None and not allow_unsandboxed_compile:
+            raise UsageError(sandbox.MISSING)
+
+    async def run(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """`_run`, with every cargo run inside it sandboxed (a missing tool refuses, see need_compile)."""
+
+        def confined() -> dict[str, Any]:
+            if sandbox.find() is None and allow_unsandboxed_compile:
+                return fn()
+            with sandbox.confine():
+                return fn()
+
+        return await _run(confined)
 
     def one_file(source: str, path: str, config_path: str | None) -> list[dict[str, Any]]:
         cfg = _guard(base, config_path) if config_path else None
@@ -109,7 +127,7 @@ def build_server(
         `path` is only a label for diagnostics. `config_path` is an optional TOML config file
         (import_map, library_map, type_map, review_patterns) below the server root.
         """
-        return await _run(lambda: ops.translate_doc(one_file(source, path, config_path))[0])
+        return await run(lambda: ops.translate_doc(one_file(source, path, config_path))[0])
 
     @server.tool()
     async def list_todos(
@@ -125,7 +143,7 @@ def build_server(
         Set only_review=true to see just the ones a human or stronger model must look at.
         Use translate_source instead when you also need the Rust text.
         """
-        return await _run(
+        return await run(
             lambda: ops.todos_doc(one_file(source, path, config_path), only_review=only_review)[0]
         )
 
@@ -137,7 +155,7 @@ def build_server(
         example (same JSON as `python2rust explain CODE --json`). Call it when a diagnostic or todo
         carries a code you do not recognise, before deciding how to fix the Rust.
         """
-        return await _run(lambda: explain.explain_doc(code))
+        return await run(lambda: explain.explain_doc(code))
 
     @server.tool()
     async def check_rust(
@@ -156,8 +174,9 @@ def build_server(
         `deps_from` is a Cargo.toml (below the server root) whose [dependencies] the crate should
         use; without it only std is available, so crate imports show up as unresolved-import.
         Done means cargo.status == "ok" and no `todo!()` left that you did not intend.
-        Only available when the server was started with --allow-compile; rejects Rust that reads
-        host files or runs host code (include!, env!, #[path], build scripts).
+        Only available when the server was started with --allow-compile. Rejects Rust that reads
+        host files or runs host code (include!, env!, #[path], macro_rules, std::fs/process/net/env,
+        inner attributes, ...) and compiles inside an OS sandbox (no network, reads confined).
         """
 
         def work() -> dict[str, Any]:
@@ -177,7 +196,7 @@ def build_server(
             )
             return ops.check_doc([], cargo)[0]
 
-        return await _run(work)
+        return await run(work)
 
     @server.tool()
     async def coverage(
@@ -208,7 +227,7 @@ def build_server(
                 result = ladder.verify_units(ops.modules_for(srcs, entries), chosen)
             return ops.coverage_doc(entries, result)[0]
 
-        return await _run(work)
+        return await run(work)
 
     @server.tool()
     async def apply_patch(
@@ -238,19 +257,26 @@ def build_server(
                 project=str(base), author=author,
             )[0]  # fmt: skip
 
-        return await _run(work)
+        return await run(work)
 
     from python2rust.server import mcp_workflow
 
     mcp_workflow.register(
-        server, base, _run, allow_compile, _guard
+        server, base, run, allow_compile, _guard
     )  # init, plan, next, done, status
     return server
 
 
 def serve(
-    root: str | None = None, *, allow_compile: bool = False, allow_build_scripts: bool = False
+    root: str | None = None,
+    *,
+    allow_compile: bool = False,
+    allow_build_scripts: bool = False,
+    allow_unsandboxed_compile: bool = False,
 ) -> None:
-    build_server(root, allow_compile=allow_compile, allow_build_scripts=allow_build_scripts).run(
-        "stdio"
-    )
+    build_server(
+        root,
+        allow_compile=allow_compile,
+        allow_build_scripts=allow_build_scripts,
+        allow_unsandboxed_compile=allow_unsandboxed_compile,
+    ).run("stdio")

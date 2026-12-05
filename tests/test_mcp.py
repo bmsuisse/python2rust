@@ -13,7 +13,11 @@ import pytest
 pytest.importorskip("mcp")
 
 from python2rust.server.mcp_server import build_server
+from python2rust.verify import sandbox
 from tests.conftest import CLEAN, DYNAMIC
+
+# compile with the OS sandbox where the machine has one; elsewhere the server must be told to go on
+COMPILE = {"allow_compile": True, "allow_unsandboxed_compile": sandbox.find() is None}
 
 TOOLS = {
     "translate_source",
@@ -63,7 +67,7 @@ def call(server: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.fixture
 def server(tmp_path):
-    return build_server(str(tmp_path), allow_compile=True)
+    return build_server(str(tmp_path), **COMPILE)
 
 
 def test_lists_the_tools_with_llm_facing_descriptions(server):
@@ -183,7 +187,7 @@ def test_stdio_server_starts_and_lists_tools(tmp_path):
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 def test_apply_patch_tool_gates_and_stores(tmp_path, schema_check):
     (tmp_path / "m.py").write_text(DYNAMIC, encoding="utf-8")
-    srv = build_server(str(tmp_path), allow_compile=True)
+    srv = build_server(str(tmp_path), **COMPILE)
     tid = call(srv, "list_todos", {"source": DYNAMIC})["todos"][0]["id"]
     rejected = call(srv, "apply_patch", {"todo_id": tid, "patch": "todo!()", "source_path": "m.py"})
     schema_check("apply", rejected)
@@ -238,7 +242,7 @@ def test_compile_tools_are_off_by_default(tmp_path):
     ],
 )
 def test_host_reading_rust_is_rejected_before_compiling(tmp_path, rust):
-    srv = build_server(str(tmp_path), allow_compile=True)
+    srv = build_server(str(tmp_path), **COMPILE)
     doc = call(srv, "check_rust", {"rust_source": rust})
     assert doc["ok"] is False and "rejected before compiling" in doc["error"]["message"]
 
@@ -265,7 +269,7 @@ def test_deps_from_path_dependencies_are_confined_to_the_root(tmp_path):
     root.mkdir()
     _write_crate(tmp_path / "outside")
     _manifest(root / "Cargo.toml", "../outside")
-    srv = build_server(str(root), allow_compile=True)
+    srv = build_server(str(root), **COMPILE)
     doc = call(srv, "check_rust", {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"})
     assert doc["ok"] is False and "outside the allowed root" in doc["error"]["message"]
 
@@ -275,7 +279,7 @@ def test_path_dependencies_with_build_scripts_or_proc_macros_need_an_opt_in(tmp_
     _write_crate(tmp_path / "dep", build=kind == "build", proc_macro=kind == "proc_macro")
     _manifest(tmp_path / "Cargo.toml", "dep")
     refused = call(
-        build_server(str(tmp_path), allow_compile=True),
+        build_server(str(tmp_path), **COMPILE),
         "check_rust",
         {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"},
     )
@@ -295,7 +299,7 @@ def test_plain_path_dependency_inside_the_root_still_works(tmp_path):
         tmp_path / "proj"
     ).mkdir()  # the manifest must not sit above the dependency (workspace discovery)
     _manifest(tmp_path / "proj" / "Cargo.toml", "../dep")
-    srv = build_server(str(tmp_path), allow_compile=True)
+    srv = build_server(str(tmp_path), **COMPILE)
     doc = call(
         srv,
         "check_rust",

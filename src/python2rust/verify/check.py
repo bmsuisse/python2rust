@@ -22,12 +22,14 @@ import subprocess
 import tempfile
 import tomllib
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from python2rust.errors import UsageError
+from python2rust.verify import sandbox as sandbox_mod
 
 # rustc error code -> stable category name. Anything else is "other"; parse errors are "syntax".
 CATEGORIES: dict[str, str] = {
@@ -670,8 +672,13 @@ def run_cargo(
     default_deps: bool = True,
     deps_root: str | Path | None = None,
     allow_build_scripts: bool = False,
+    sandbox: bool = False,
 ) -> CargoRun:
     """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo.
+
+    With `sandbox` (or inside `sandbox.confine()`, which the MCP server uses) the compile runs under
+    the OS sandbox of `verify/sandbox.py`: no network, reads confined; a missing sandbox tool raises
+    UsageError instead of compiling unconfined.
 
     Dependencies: `--deps-from` if given, else the default table (serde, serde_json, indexmap,
     chrono, uuid, utoipa with its features, python2rust-rt when found). If the default table cannot
@@ -696,7 +703,12 @@ def run_cargo(
     run = CargoRun("skipped")
     previous = ""
     for source, deps, notes in attempts:
-        run = _cargo_once(modules, sub, deps, offline, timeout, target_dir, keep)
+        boxed: dict[str, Any] = (
+            {"sandbox": True, "read_roots": [deps_root] if deps_root else []}
+            if sandbox or sandbox_mod.confined()
+            else {}
+        )
+        run = _cargo_once(modules, sub, deps, offline, timeout, target_dir, keep, **boxed)
         run.deps_source, run.notes = source, [*notes, *run.notes]
         if previous:
             run.notes.append(previous)
@@ -759,6 +771,28 @@ def run_in_crate(
     return run
 
 
+def _path_dependency_dirs(deps: dict[str, Any], depth: int = 0) -> list[Path]:
+    """Directories of the path dependencies in `deps` and, recursively, of theirs (read access)."""
+    out: list[Path] = []
+    for spec in deps.values():
+        if not isinstance(spec, dict) or "path" not in spec:
+            continue
+        crate = Path(str(spec["path"]))
+        out.append(crate)
+        try:
+            sub = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+        except OSError, tomllib.TOMLDecodeError:
+            continue
+        if depth < 5:
+            nested = {
+                k: {**v, "path": str((crate / str(v["path"])).resolve())}
+                for k, v in (sub.get("dependencies") or {}).items()
+                if isinstance(v, dict) and "path" in v
+            }
+            out += _path_dependency_dirs(nested, depth + 1)
+    return out
+
+
 def _cargo_once(
     modules: list[CheckModule],
     sub: str,
@@ -767,6 +801,9 @@ def _cargo_once(
     timeout: float,
     target_dir: str | None,
     keep: bool,
+    *,
+    sandbox: bool = False,
+    read_roots: Sequence[str | Path] = (),
 ) -> CargoRun:
     run = CargoRun("skipped")
     cargo = shutil.which("cargo")
@@ -791,10 +828,30 @@ def _cargo_once(
         tdir = Path(target_dir) if target_dir else _cache_dir(deps)
         tdir.mkdir(parents=True, exist_ok=True)
         cmd = [cargo, sub, "--message-format=json", "--color=never", "--target-dir", str(tdir)]
-        cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (["--offline"] if offline else [])
+        cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (
+            ["--offline"] if offline or sandbox else []
+        )
         if sub == "test":
             cmd += ["--no-fail-fast"]
-        _exec(cmd, sub, timeout, run)
+        cwd = None
+        if sandbox:
+            if sandbox_mod.find() is None:
+                raise UsageError(sandbox_mod.MISSING)
+            # the sandbox has no network: resolve and download first, compile nothing
+            if not offline:
+                fetch = [cargo, "fetch", "--manifest-path", str(crate / "Cargo.toml")]
+                try:
+                    got = subprocess.run(fetch, capture_output=True, text=True, timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    run.status, run.reason = "failed", f"cargo fetch timed out after {timeout:g}s"
+                    return run
+                if got.returncode:
+                    run.status, run.returncode, run.stderr = "ran", got.returncode, got.stderr
+                    return run
+            reads = [*read_roots, *_path_dependency_dirs(deps)]
+            cmd = sandbox_mod.wrap(cmd, tmp, allow_read=reads, allow_write=[tdir])
+            cwd = str(tmp)
+        _exec(cmd, sub, timeout, run, cwd=cwd)
         return run
     finally:
         if keep:
@@ -821,6 +878,7 @@ def run_check(
     keep: bool = False,
     deps_root: str | Path | None = None,
     allow_build_scripts: bool = False,
+    sandbox: bool = False,
 ) -> dict[str, Any]:
     """Run `cargo check` over `modules`; a missing cargo is status "skipped", never success.
 
@@ -845,7 +903,7 @@ def run_check(
         run = run_cargo(
             modules, "check", deps_from=deps_from, offline=offline, timeout=timeout,
             target_dir=target_dir, keep=keep, deps_root=deps_root,
-            allow_build_scripts=allow_build_scripts,
+            allow_build_scripts=allow_build_scripts, sandbox=sandbox,
         )  # fmt: skip
     else:
         run = CargoRun(

@@ -542,6 +542,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --allow-compile: let deps_from path dependencies have build scripts or be proc-macros",
     )
+    p.add_argument(
+        "--allow-unsandboxed-compile",
+        action="store_true",
+        help="with --allow-compile: compile model-submitted Rust even when no OS sandbox (sandbox-exec, "
+        "bwrap) exists; without a sandbox such Rust can read host files through the compiler",
+    )
 
     add("skill", cmd_skill, "print the bundled agent skill (SKILL.md)")
 
@@ -932,7 +938,12 @@ def cmd_mcp(args: argparse.Namespace) -> Outcome:
         )
     from python2rust.server.mcp_server import serve
 
-    serve(args.root, allow_compile=args.allow_compile, allow_build_scripts=args.allow_build_scripts)
+    serve(
+        args.root,
+        allow_compile=args.allow_compile,
+        allow_build_scripts=args.allow_build_scripts,
+        allow_unsandboxed_compile=args.allow_unsandboxed_compile,
+    )
     return Outcome({}, EXIT_OK)
 
 

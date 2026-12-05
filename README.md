@@ -206,7 +206,10 @@ holds the rules (never edit generated files blindly, always verify, escalate rev
 `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`, `apply_patch` and the workflow tools, each returning the
 same JSON as the CLI. Files the tools read are limited to `--root` (default: the working directory). The tools that
 run cargo (`check_rust`, `apply_patch`, coverage levels check and above) are off unless the server is started with
-`--allow-compile`: cargo executes code, and these tools compile Rust that a model supplied.
+`--allow-compile`: cargo executes code, and these tools compile Rust that a model supplied. That compile runs in an OS
+sandbox (no network, file reads confined to the scratch crate, the cargo/rustup homes and the toolchain): `sandbox-exec`
+on macOS, `bwrap` on Linux. Without one the server refuses to compile unless it is started with
+`--allow-unsandboxed-compile`.
 
 <details>
 <summary><b>Start a port: a prompt to give your agent</b></summary>
