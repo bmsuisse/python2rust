@@ -328,5 +328,5 @@ def test_bigint_mode_is_reported_as_checked() -> None:
     r = translate_source(src, "b.py", Config(int_overflow="bigint"))
     assert "rt::mul(a, a)" in r.rust
     assert any(
-        d.construct == "int_overflow" and "behaves as 'checked'" in d.message for d in r.drift
+        d["construct"] == "int_overflow" and "behaves as 'checked'" in d["message"] for d in r.drift
     )
