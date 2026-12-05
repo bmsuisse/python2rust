@@ -8,8 +8,6 @@ pub struct Job {
     #[serde(default = "default_job_status")]
     pub status: JobStatus,
     pub kind: JobKind,
-    #[serde(default = "default_job_retries")]
-    pub retries: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -32,10 +30,6 @@ pub enum JobKind {
 
 pub fn default_job_status() -> JobStatus {
     JobStatus::Queued
-}
-
-pub fn default_job_retries() -> i64 {
-    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

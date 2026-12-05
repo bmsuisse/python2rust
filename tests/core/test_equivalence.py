@@ -269,6 +269,41 @@ TRIAL_CASES: list[tuple[str, list[Any], Any]] = [
     ("branch_prebound", [True], 2), ("branch_prebound", [False], 100),
     ("optional_object", [None], [True, False]), ("optional_object", [{"a": None}], [False, True]),
 ]  # fmt: skip
+VALIDATION_CASES: list[tuple[str, list[Any], Any]] = [
+    ("row", ['{"name": "  n  "}'], None),
+    ("row", ['{"name": "n", "title": " t ", "code": " ab "}'], None),
+    ("row", ['{"name": "n", "code": "a1"}'], None),
+    ("row", ['{"name": "n", "extra": 1}'], None),
+    ("row", ["{}"], None),
+    ("req", ['{"content": "c", "maybe": 1}'], None),
+    ("req", ['{"content": "", "maybe": null}'], None),
+    ("req", ['{"content": "  ", "maybe": null}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "timeout": 999}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "timeout": "45"}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "timeout": 45.0}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "timeout": 45.5}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "timeout": null}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "timeout": true}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "ratio": "0.25"}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "ratio": 1}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "step": 7}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "step": "1_0"}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "tags": ["a", "b", "c"]}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "tags": ["a"]}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "flag": "yes"}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "flag": 0}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "flag": "maybe"}'], None),
+    ("req", ['{"content": "c"}'], None),
+    ("req", ['{"content": "c", "maybe": 10}'], None),
+    ("req", ['{"content": "c", "maybe": "3"}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "label": "   "}'], None),
+    ("req", ['{"content": "c", "maybe": 1, "label": "  hi "}'], None),
+    ("req", ['{"content": 5, "maybe": 1}'], None),
+    ("shown", ["{}"], None),
+    ("shown", ['{"Shown": "y", "camelIn": 3}'], None),
+    ("shown", ['{"shown": "z"}'], None),
+    ("shown", ['{"camelIn": 9}'], None),
+]
 MODULES = {
     "equiv_semantics": CASES,
     "exc_flow": EXC_CASES,
@@ -283,7 +318,7 @@ def test_rust_agrees_with_python(
     stem: str, release: bool, tmp_path: Path, target_dir: Path
 ) -> None:
     """Checked integers must behave identically in debug and release (no silent wrapping)."""
-    if stem == "equiv_models":
+    if stem in ("equiv_models", "equiv_validation"):
         pytest.importorskip("pydantic")  # the reference module needs it
     cases = MODULES[stem]
     ref = _load_reference(stem)
@@ -319,7 +354,7 @@ def test_rust_agrees_with_python(
 
 @pytest.mark.parametrize("stem", list(MODULES))
 def test_every_reference_function_has_cases(stem: str) -> None:
-    if stem == "equiv_models":
+    if stem in ("equiv_models", "equiv_validation"):
         pytest.importorskip("pydantic")
     ref = _load_reference(stem)
     funcs = {

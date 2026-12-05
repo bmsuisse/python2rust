@@ -96,6 +96,8 @@ def bring_in(ctx: Ctx, sym: Symbol, local: str) -> None:
         _use(ctx, sym.module, const_name(sym.name))
     elif sym.kind == "alias":
         ctx.aliases[local] = obj
+        if sym.name in home.alias_meta:
+            ctx.alias_meta[local] = home.alias_meta[sym.name]
     for ty in sorted(_signature_types(sym) & home.types):  # types the signature mentions
         _use(ctx, sym.module, ty)
     _merge_enums(ctx, home)

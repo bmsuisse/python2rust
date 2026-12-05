@@ -330,13 +330,18 @@ def _value(v: ir.AttrValue) -> str:
         return f'"{rust_escape(v)}"'
     if isinstance(v, ir.Ident):
         return v.name
+    if isinstance(v, tuple):
+        return "(" + ", ".join(f"{k} = {_value(x)}" for k, x in v) + ")"
     if isinstance(v, int | float):
         return repr(v)
     return v.rust()
 
 
 def attr_line(a: ir.Attribute) -> str:
-    args = ", ".join(k if v is None else f"{k} = {_value(v)}" for k, v in a.args)
+    args = ", ".join(
+        k if v is None else f"{k}{_value(v)}" if isinstance(v, tuple) else f"{k} = {_value(v)}"
+        for k, v in a.args
+    )
     return f"#[{a.name}({args})]" if a.args else f"#[{a.name}]"
 
 
@@ -387,6 +392,21 @@ def _mod(m: ir.ModItem) -> list[str]:
     ]
 
 
+def _rule(name: str, value: int | float | str | None) -> str:
+    if value is None:
+        return f"rt::pydantic::Rule::{name}"
+    if isinstance(value, str):
+        return f'rt::pydantic::Rule::{name}("{rust_escape(value)}")'
+    text = repr(float(value)) if name not in ("MinLength", "MaxLength") else str(int(value))
+    return f"rt::pydantic::Rule::{name}({text})"
+
+
+def _validator(v: ir.Validator) -> list[str]:
+    head_line = f"pub fn {v.name}<'de, D: serde::Deserializer<'de>>(d: D) -> Result<{v.ty.rust()}, D::Error> {{"
+    rules = ", ".join(_rule(n, x) for n, x in v.rules)
+    return [head_line, f"    rt::pydantic::field(d, &[{rules}])", "}"]
+
+
 def _function(f: ir.Function) -> list[str]:
     params = ", ".join(f"{'mut ' if p.mut else ''}{p.name}: {p.ty.rust()}" for p in f.params)
     ret = f" -> {f.ret.rust()}" if f.ret.name != "()" else ""
@@ -426,6 +446,8 @@ def item_lines(item: ir.Item) -> list[str]:
             body = [f'fn py2rs_todo_{ident}() {{ todo!("{rust_escape(item.marker)}") }}']
         case ir.CommentItem():
             body = list(item.lines)
+        case ir.Validator():
+            body = _validator(item)
         case ir.ModItem():
             body = _mod(item)
         case ir.ClassDef():

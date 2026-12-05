@@ -19,6 +19,7 @@ from .raises import analyze_raises
 from .rtypes import BOOL, FLOAT, INT, STR, T, peel
 from .tests import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
 from .types import TypeMapper, dotted
+from .validation import enforceable_meta
 
 TYPE_HEADS = {
     "Optional", "Union", "Literal", "Annotated", "List", "Dict", "Set", "Tuple", "FrozenSet", "Sequence",
@@ -248,7 +249,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         prev = stmt.end_lineno or stmt.lineno
         if comments:
             slots.append(ir.CommentItem(comments))
-        start = len(ctx.col.todos)
+        start = ctx.col.mark()
         name = getattr(stmt, "name", "<module>")
         deep = ast_depth(stmt)
         if deep > ctx.cfg.max_depth:
@@ -274,11 +275,11 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if not isinstance(slot, Deferred):
             module.items.append(slot)
             continue
-        before = len(ctx.col.todos)
+        before = ctx.col.mark()
         with ctx.col.enclosing(slot.node.name):
             lowered = lower_function(ctx, mapper, slot.node, slot.sig, slot.ana)
         module.items += [*mapper.flush(), *lowered]
-        if len(ctx.col.todos) == before and slot.todos_sig == 0:
+        if ctx.col.clean_since(before) and slot.todos_sig == 0:
             stats["functions_clean"] += 1
     if ctx.cfg.tests:
         with ctx.col.enclosing("tests"):
@@ -295,7 +296,7 @@ def _is_fixture(stmt: ast.stmt) -> bool:
 
 
 def _top(
-    ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: int
+    ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: tuple[int, int]
 ) -> list[ir.Item | Deferred]:
     if isinstance(stmt, (ast.Import, ast.ImportFrom)):
         return [*lower_import(ctx, stmt)]
@@ -304,7 +305,7 @@ def _top(
         stats["functions_total"] += res.methods
         if res.is_model:
             stats["models_total"] += 1
-            stats["models_clean"] += len(ctx.col.todos) == start
+            stats["models_clean"] += ctx.col.clean_since(start)
         return [*res.items]
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         stats["functions_total"] += 1
@@ -318,7 +319,10 @@ def _top(
         except Unsupported as exc:
             return [todo_item(ctx, exc.code, exc.node or stmt, exc.construct)]
         ctx.sigs[stmt.name] = sig
-        return [*mapper.flush(), Deferred(stmt, sig, ana, start, len(ctx.col.todos) - start)]
+        return [
+            *mapper.flush(),
+            Deferred(stmt, sig, ana, start[0], int(not ctx.col.clean_since(start))),
+        ]
     if isinstance(stmt, ast.TypeAlias):
         return _alias(ctx, mapper, stmt.name.id, stmt.value, stmt)
     if (
@@ -361,7 +365,7 @@ def _assign(
     value: ast.expr,
     stmt: ast.stmt,
     stats: Counter[str],
-    start: int,
+    start: tuple[int, int],
 ) -> list[ir.Item | Deferred]:
     if name == "__all__":
         return []
@@ -374,7 +378,7 @@ def _assign(
         assert isinstance(stmt, ast.Assign)
         items = lower_newtype(ctx, mapper, stmt)
         stats["models_total"] += 1
-        stats["models_clean"] += len(ctx.col.todos) == start
+        stats["models_clean"] += ctx.col.clean_since(start)
         return [*items]
     if ann is None and looks_like_type(ctx, value):
         return _alias(ctx, mapper, name, value, stmt)
@@ -386,9 +390,13 @@ def _alias(
 ) -> list[ir.Item | Deferred]:
     ty, meta = mapper.map_meta(value, name)
     ctx.aliases[name] = ty
+    items: list[ir.Item | Deferred] = [*mapper.flush()]
     if meta:
         ctx.alias_meta[name] = meta
-    items: list[ir.Item | Deferred] = [*mapper.flush()]
+        for m in meta:
+            if not enforceable_meta(m):
+                what = f"{name}: annotation metadata {ast.unparse(m)} is not translated"
+                items.append(todo_item(ctx, "PY2RS018", stmt, what, "config"))
     if ty.name != camel(name):  # `Mode = Literal[...]` already generated an enum called Mode
         items.append(ir.TypeAlias(camel(name), ty, span=ir.span_of(stmt, ctx.col.file)))
     return items

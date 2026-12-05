@@ -327,8 +327,12 @@ class CallLowerer(ExprLowerer):
         return self.coerce(e, p.ty)
 
     def _construct(self, node: ast.Call, model: ModelInfo) -> ir.RExpr:
-        if model.unchecked:
-            self.drift("PY2RS049", node, f"{model.rust}(..) does not validate constraints")
+        if model.unchecked or model.validated:  # Pydantic validates on construction too
+            raise Unsupported(
+                "PY2RS017",
+                f"{model.rust}(..) would skip the model's validation: parse it instead",
+                node,
+            )
         fields = list(model.fields.values())
         if len(node.args) > len(fields):
             raise Unsupported("PY2RS019", f"too many arguments to {model.rust}()", node)

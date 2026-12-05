@@ -19,6 +19,7 @@ pub fn default_item_qty() -> i64 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Order {
+    #[serde(deserialize_with = "check_order_ident")]
     pub ident: i64,
     #[serde(default = "default_order_status")]
     pub status: OrderStatus,
@@ -32,6 +33,10 @@ pub enum OrderStatus {
     New,
     #[serde(rename = "paid")]
     Paid,
+}
+
+pub fn check_order_ident<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(d, &[])
 }
 
 pub fn default_order_status() -> OrderStatus {

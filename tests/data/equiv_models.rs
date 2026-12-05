@@ -7,13 +7,22 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Point {
+    #[serde(deserialize_with = "check_point_x")]
     pub x: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "check_point_y")]
     pub y: i64,
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+pub fn check_point_x<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(d, &[])
+}
+
+pub fn check_point_y<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(d, &[])
 }
 
 pub fn dumps(x: i64) -> String {

@@ -30,6 +30,7 @@ NEGATIVE = {
     "neg_loop_leak": {"PY2RS039"},
     "neg_format_hex": {"PY2RS022"},
     "neg_mutable_default": {"PY2RS033"},
+    "neg_literal_int": {"PY2RS017"},
     "neg_module_state": {"PY2RS032", "PY2RS004"},
     "pytest_dropped": {"PY2RS052", "PY2RS053"},
     "doctest_dropped": {"PY2RS052", "PY2RS053"},

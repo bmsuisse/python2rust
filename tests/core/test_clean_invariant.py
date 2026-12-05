@@ -1,0 +1,103 @@
+"""`functions_clean` / `models_clean` never include anything with dropped or unenforced behaviour."""
+
+from __future__ import annotations
+
+import pytest
+from conftest import DATA, config_for
+
+from python2rust.core import Config, translate_source
+from python2rust.core.diagnostics import UNENFORCED
+
+MODEL = (
+    "from pydantic import BaseModel, ConfigDict, Field, field_validator\n\n\nclass A(BaseModel):\n"
+)
+
+# source, expected (models_clean, models_total)
+CASES = {
+    "plain": (MODEL + "    name: str\n    note: str | None = None\n", (1, 1)),
+    "enforced_constraints": (MODEL + "    n: int = Field(1, ge=0, le=9)\n", (1, 1)),
+    "unbounded_int": (MODEL + "    n: int = 1\n", (0, 1)),
+    "any_field": (
+        "from typing import Any\n" + MODEL + "    extra: Any = None\n",
+        (0, 1),
+    ),
+    "unknown_config": (
+        MODEL + "    model_config = ConfigDict(validate_assignment=True)\n    s: str\n",
+        (0, 1),
+    ),
+    "unknown_field_option": (MODEL + "    s: str = Field('x', discriminator='k')\n", (0, 1)),
+    "validator": (
+        MODEL
+        + "    s: str\n\n    @field_validator('s')\n    def check(cls, v: str) -> str:\n        return v\n",
+        (0, 1),
+    ),
+    "annotated_validator": (
+        "from typing import Annotated\nfrom pydantic import AfterValidator\n"
+        + MODEL
+        + "    s: Annotated[str, AfterValidator(str.upper)]\n",
+        (0, 1),
+    ),
+    "dict_constraint": (
+        MODEL + "    d: dict[str, str] = Field(default_factory=dict, max_length=2)\n",
+        (0, 1),
+    ),
+    "int_or_float": (MODEL + "    v: int | float = 1\n", (0, 1)),
+    "int_map": (MODEL + "    d: dict[str, int]\n", (0, 1)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+def test_model_cleanliness(name: str) -> None:
+    source, (clean, total) = CASES[name]
+    result = translate_source(source, "m.py")
+    assert (result.stats["models_clean"], result.stats["models_total"]) == (clean, total), [
+        (d.code, d.message) for d in result.diagnostics
+    ]
+    if clean < total:  # never silent: there is a TODO or a drift entry saying why
+        assert result.todos or any(d.code in UNENFORCED for d in result.diagnostics)
+
+
+def test_i64_waiver_counts_unbounded_ints_as_clean() -> None:
+    source = CASES["unbounded_int"][0]
+    result = translate_source(source, "m.py", Config(i64_models=True))
+    assert result.stats["models_clean"] == 1 and "PY2RS056" not in {
+        d.code for d in result.diagnostics
+    }
+
+
+def test_annotated_validator_alias_is_a_todo_where_it_is_defined() -> None:
+    source = (
+        "from typing import Annotated\nfrom pydantic import AfterValidator\n\n\n"
+        "def _check(v: str) -> str:\n    return v\n\n\nUrl = Annotated[str, AfterValidator(_check)]\n"
+    )
+    result = translate_source(source, "m.py")
+    assert [t.code for t in result.todos] == ["PY2RS018"]
+
+
+def test_constructing_a_constrained_model_is_not_translated_silently() -> None:
+    source = (
+        MODEL + "    n: int = Field(1, ge=0, le=9)\n\n\ndef f() -> int:\n    return A(n=50).n\n"
+    )
+    result = translate_source(source, "m.py")
+    assert [t.code for t in result.todos] == ["PY2RS017"] and result.stats["functions_clean"] == 0
+
+
+def test_corpus_never_counts_unenforced_items_as_clean() -> None:
+    for path in sorted(DATA.glob("*.py")):
+        result = translate_source(
+            path.read_text(encoding="utf-8"), path.name, config_for(path.stem)
+        )
+        if any(d.code in UNENFORCED for d in result.diagnostics):
+            clean = result.stats["models_clean"] + result.stats["functions_clean"]
+            total = result.stats["models_total"] + result.stats["functions_total"]
+            assert clean < total, path.name
+
+
+def test_aliases_serialise_by_field_name_unless_the_profile_is_fastapi() -> None:
+    source = MODEL + "    shown: str = Field('x', alias='Shown')\n"
+    default = translate_source(source, "m.py").rust
+    assert 'rename(deserialize = "Shown")' in default
+    assert (
+        'rename = "Shown"'
+        in translate_source(source, "m.py", Config(profile="fastapi", schema="none")).rust
+    )

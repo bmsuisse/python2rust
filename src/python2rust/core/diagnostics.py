@@ -81,8 +81,13 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS053": "Drift: a test, or part of an assertion, was not translated (test.dropped): the Rust oracle is weaker.",
     "PY2RS054": "Python modules import each other in a cycle; the Rust modules reference each other too.",
     "PY2RS055": "A project import could not be resolved (missing module, unknown name or star import).",
+    "PY2RS056": "Drift: Pydantic accepts integers beyond i64 and the Rust model rejects them; add ge/le bounds or set i64_models.",
 }
-DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053"})
+DRIFT_CODES = frozenset(
+    {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053", "PY2RS056"}
+)
+# Behaviour that is dropped or not enforced: an item with one of these is never counted as clean.
+UNENFORCED = frozenset({"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056"})
 
 
 @dataclass(frozen=True)
@@ -152,6 +157,7 @@ class Collector:
     _scope: list[str] = field(default_factory=list)
     _seen_drift: set[tuple[str, str]] = field(default_factory=set)
     _duplicates: dict[str, int] = field(default_factory=dict)
+    unenforced: int = 0  # diagnostics from UNENFORCED so far
 
     @contextmanager
     def enclosing(self, name: str) -> Generator[None]:
@@ -161,6 +167,13 @@ class Collector:
             yield
         finally:
             self._scope.pop()
+
+    def mark(self) -> tuple[int, int]:
+        return len(self.todos), self.unenforced
+
+    def clean_since(self, mark: tuple[int, int]) -> bool:
+        """No TODO and nothing dropped or unenforced since `mark`: only then is an item clean."""
+        return self.mark() == mark
 
     def diag(
         self,
@@ -175,6 +188,7 @@ class Collector:
         if code not in DIAGNOSTIC_CODES:
             raise KeyError(f"unregistered diagnostic code {code}")
         line, col = getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
+        self.unenforced += code in UNENFORCED
         self.diagnostics.append(
             Diagnostic(
                 code,
