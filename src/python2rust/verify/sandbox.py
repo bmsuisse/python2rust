@@ -344,6 +344,25 @@ def wrap(
             darwin_profile(scratch_p, read, write),
             *argv,
         ]
+    # The rustup shim may initialize state even when the toolchain is already installed.
+    # Enter through that toolchain's real binaries, keeping rustup's host state read-only.
+    if (
+        Path(argv[0]).name == "cargo"
+        and (rustc := shutil.which("rustc"))
+        and (root := _sysroot(rustc))
+    ):
+        bin_dir = Path(root) / "bin"
+        cargo = bin_dir / "cargo"
+        if cargo.is_file():
+            argv = [str(cargo), *argv[1:]]
+            read.append(bin_dir.parent)
+            path = os.defpath
+            for entry in env:
+                if entry.startswith("PATH="):
+                    path = entry.removeprefix("PATH=")
+                    break
+            env = [entry for entry in env if not entry.startswith("PATH=")]
+            env.append(f"PATH={bin_dir}{os.pathsep}{path}")
     # The tool executables can live outside the cargo home used for registry storage.
     for name in (argv[0], "rustc", "rustdoc", "cargo-clippy", "clippy-driver"):
         if executable := shutil.which(name):
