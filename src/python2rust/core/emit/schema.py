@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 
 from ..diagnostics import rust_escape
 from ..ir import nodes as ir
-from ..ir.rtypes import MAP, SET, STR, RType, option, peel
+from ..ir.rtypes import MAP, SET, SHARED, STR, RType, option, peel
 
 # Python constraint keyword -> utoipa attribute (min/max_length become *_items on collections).
 CONSTRAINT_ATTRS = {
@@ -65,7 +65,7 @@ def _object(ty: RType) -> RType:
 
 
 def _unshared(ty: RType) -> RType:
-    while ty.name == "Shared":
+    while ty.name == SHARED:
         ty = ty.args[0]
     return RType(ty.name, tuple(_unshared(a) for a in ty.args))
 

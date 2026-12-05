@@ -17,8 +17,6 @@ class RType:
             return f"&{self.args[0].rust()}"
         if self.name == "&mut":
             return f"&mut {self.args[0].rust()}"
-        if self.name == "Shared":
-            return f"rt::Shared<{self.args[0].rust()}>"
         if self.name == "[]":
             return f"[{self.args[0].rust()}]"
         if self.name == "tuple":
@@ -54,7 +52,7 @@ def option(inner: RType) -> RType:
     return inner if inner.name == "Option" else T("Option", inner)
 
 
-SHARED = "Shared"
+SHARED = "rt::Shared"  # a user class called Shared must not collide: the name carries the path
 
 
 def peel(ty: RType) -> RType:

@@ -266,3 +266,16 @@ def test_clean_if_init_run_is_reported_beside_clean() -> None:
     assert (stats["functions_clean"], stats["functions_clean_if_init_run"]) == (0, 1)
     plain = translate_source("def f() -> int:\n    return 1\n", "m.py").stats
     assert (plain["functions_clean"], plain["functions_clean_if_init_run"]) == (1, 1)
+
+
+def test_a_user_class_called_shared_does_not_collide_with_the_handle_type() -> None:
+    source = "from pydantic import BaseModel\n\n\nclass Shared(BaseModel):\n    n: int = 0\n\n\ndef f(s: Shared, xs: list[Shared]) -> int:\n    return s.n + len(xs)\n"
+    result = translate_source(source, "m.py")
+    assert not result.todos and "rt::Shared<Shared>" in result.rust
+
+
+def test_type_alias_statements_do_not_crash_the_translation() -> None:
+    result = translate_source(
+        "type Ids = list[int]\n\n\ndef f(x: Ids) -> int:\n    return len(x)\n", "m.py"
+    )
+    assert all(d.code != "PY2RS002" for d in result.diagnostics)

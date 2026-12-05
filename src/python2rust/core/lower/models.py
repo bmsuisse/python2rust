@@ -265,6 +265,10 @@ def _enum_value(node: ast.expr, member: str, is_str: bool, counter: int) -> str 
 
 # -- structs ------------------------------------------------------------------------------
 def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list[ir.Item]:
+    if node.name not in ctx.models:  # a base class imported from another module made it a model
+        register = ModelInfo(camel(node.name))
+        register.frozen = _frozen_dataclass(node) or _frozen_config(node)
+        ctx.models[node.name] = register
     info = ctx.models[node.name]
     parents = [ctx.models[b] for b in _bases(node) if b in ctx.models and ctx.models[b] is not info]
     inherited = next((p.config for p in parents if isinstance(p.config, ModelFlags)), None)

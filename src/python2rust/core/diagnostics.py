@@ -187,6 +187,19 @@ class Collector:
         del self.todos[todos:], self.diagnostics[diags:]
         self._seen_drift, self._duplicates = seen, dups
 
+    def _snippet(self, node: ast.AST | None) -> str:
+        """The source text of `node` (a generated node has none: its unparse stands in)."""
+        if node is None:
+            return ""
+        try:
+            text = ast.get_source_segment(self.source, node) or ""
+        except IndexError, TypeError:
+            try:
+                text = ast.unparse(node)
+            except Exception:  # a node the generator made up
+                text = ""
+        return text[:600]
+
     def mark(self) -> tuple[int, int, int]:
         return len(self.todos), self.unenforced, self.int_range
 
@@ -250,9 +263,7 @@ class Collector:
         self.diag(
             code, node, f"{DIAGNOSTIC_CODES[code]} ({construct})", construct=construct, hint=hint
         )
-        snippet = ((ast.get_source_segment(self.source, node) or "") if node is not None else "")[
-            :600
-        ]
+        snippet = self._snippet(node)
         enclosing = ".".join(self._scope)
         digest = "\0".join((code, construct, " ".join(snippet.split()), enclosing))
         base = "t" + hashlib.sha256(digest.encode()).hexdigest()[:8]

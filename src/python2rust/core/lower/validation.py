@@ -16,7 +16,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field, replace
 
-from ..ir.rtypes import RType
+from ..ir.rtypes import SHARED, RType
 from ..ir.types import dotted
 
 Rule = tuple[str, int | float | str | None]
@@ -145,7 +145,7 @@ class FieldPlan:
 def _deshare(ty: RType) -> RType:
     """The value type of a field: the `Shared` handle around lists, dicts and models is not part of
     what the validation rules talk about."""
-    while ty.name == "Shared":
+    while ty.name == SHARED:
         ty = ty.args[0]
     return RType(ty.name, tuple(_deshare(a) for a in ty.args))
 

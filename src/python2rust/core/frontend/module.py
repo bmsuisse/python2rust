@@ -302,6 +302,8 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             slots.append(ir.CommentItem(comments))
         start = ctx.col.mark()
         name = getattr(stmt, "name", "<module>")
+        if not isinstance(name, str):  # `type X = ...` keeps its name in a Name node
+            name = getattr(name, "id", "<module>")
         deep = ast_depth(stmt)
         if deep > ctx.cfg.max_depth:
             slots.append(

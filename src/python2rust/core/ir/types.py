@@ -15,6 +15,7 @@ from .rtypes import (
     INT,
     MAP,
     SET,
+    SHARED,
     STR,
     UNIT,
     UNKNOWN,
@@ -97,7 +98,7 @@ class TypeMapper:
 
     def shared(self, ty: RType) -> RType:
         """A Python list/dict/set/instance is a handle (`Shared<T>`), unless shared = "off"."""
-        return T("Shared", ty) if self.ctx.cfg.shared != "off" else ty
+        return T(SHARED, ty) if self.ctx.cfg.shared != "off" else ty
 
     def shared_model(self, info: ModelInfo) -> RType:
         ty = T(info.rust)

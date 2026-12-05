@@ -12,6 +12,7 @@ from ..ir.rtypes import (
     INT,
     MAP,
     SET,
+    SHARED,
     STR,
     UNIT,
     UNKNOWN,
@@ -71,7 +72,7 @@ class ExprLowerer(Lowerer):
         if isinstance(out, ir.Borrow):
             return out
         ty = out.ty
-        if ty.name == "Shared":
+        if ty.name == SHARED:
             return ir.Borrow(operand=out, ty=ty.args[0], span=out.span)
         if ty.name in ("&", "&mut") or not self.mutable_ty(ty):
             return out
@@ -86,10 +87,10 @@ class ExprLowerer(Lowerer):
             else []
         )
         if leaves and all(isinstance(x, ir.Borrow) for x in leaves):
-            out.ty = T("Shared", inner)  # the branches yield handles when moved
+            out.ty = T(SHARED, inner)  # the branches yield handles when moved
             return ir.Borrow(operand=out, ty=inner, span=out.span)
         handle = ir.Call(
-            func=ir.Path(path="rt::Shared::new"), args=[out], ty=T("Shared", inner), span=out.span
+            func=ir.Path(path="rt::Shared::new"), args=[out], ty=T(SHARED, inner), span=out.span
         )
         return ir.Borrow(operand=handle, ty=inner, span=out.span)
 

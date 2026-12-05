@@ -20,6 +20,7 @@ from ..ir.rtypes import (
     INT,
     MAP,
     SET,
+    SHARED,
     STR,
     UNIT,
     UNKNOWN,
@@ -169,10 +170,10 @@ class Lowerer:
 
     def elem_ty(self, ty: RType) -> RType:
         """Storage form of a type held inside a container, tuple or Option: objects are handles."""
-        if ty.name == "Shared":
-            return T("Shared", self.inner_ty(ty.args[0]))
+        if ty.name == SHARED:
+            return T(SHARED, self.inner_ty(ty.args[0]))
         if self.mutable_ty(ty) and ty.name not in ("&", "&mut"):
-            return T("Shared", self.inner_ty(ty))
+            return T(SHARED, self.inner_ty(ty))
         if ty.name in ("tuple", "Option", "Result") and ty.args:
             return T(ty.name, *(self.elem_ty(a) for a in ty.args))
         return ty
@@ -187,7 +188,7 @@ class Lowerer:
         """The type of a variable or field holding a value of type `ty`."""
         if not self.shared or ty.name in ("&", "&mut", "Iter", "Fn", "?"):
             return ty
-        if ty.name == "Shared":
+        if ty.name == SHARED:
             return self.elem_ty(ty)
         return self.elem_ty(ty)
 
@@ -209,10 +210,10 @@ class Lowerer:
 
         `promote=True` is arithmetic promotion (the result is a float in Python too); otherwise an
         int that becomes a float is a stored value that Python would keep as an int (PY2RS057)."""
-        if target.name == "Shared" and isinstance(e, ir.Var) and e.name in self.plain:
+        if target.name == SHARED and isinstance(e, ir.Var) and e.name in self.plain:
             # a devirtualised local leaves the function (or is stored): wrap it into a handle
             return ir.Call(func=ir.Path(path="rt::Shared::new"), args=[e], ty=target, span=e.span)
-        if target.name == "Shared":  # the dispatcher makes the handles; coerce the value
+        if target.name == SHARED:  # the dispatcher makes the handles; coerce the value
             target = target.args[0]
         if (
             target.name in ("Vec", MAP, SET)
