@@ -60,3 +60,23 @@ def test_a_function_that_reads_module_state_is_equivalent(tmp_path, target_dir):
     fns = {f["function"]: f for f in doc["files"][0]["functions"] if f["kind"] == "function"}
     assert fns["bump"]["equiv"] == "passed", fns["bump"]
     assert fns["bump"]["equiv_inputs"] >= 15
+
+
+def test_the_harness_crate_gets_the_runtime_with_the_reported_features_even_without_defaults(
+    monkeypatch,
+):
+    """The std-only table (PYTHON2RUST_NO_DEFAULT_DEPS) must still carry what the translation needs."""
+    from python2rust.verify import check
+    from python2rust.verify.equiv.harness import harness_dependencies
+
+    monkeypatch.setenv(check.NO_DEFAULT_DEPS_ENV, "1")
+    mods = [
+        check.CheckModule(
+            "a.rs",
+            "",
+            required_crates={"python2rust-rt": {"version": "0.1", "features": ["regex"]}},
+        )
+    ]
+    deps = harness_dependencies(None, mods)
+    assert "path" in deps["python2rust-rt"] and deps["python2rust-rt"]["features"] == ["regex"]
+    assert "serde_json" in deps and "indexmap" in deps  # what the harness itself needs

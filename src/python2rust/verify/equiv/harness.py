@@ -407,11 +407,11 @@ def harness_dependencies(
     """The dependency table: the project's (or the default crate table) plus what the harness needs."""
     if deps_from:
         deps = chk.read_dependencies(deps_from)
-    elif os.environ.get(chk.NO_DEFAULT_DEPS_ENV) == "1":
-        deps = {}
     else:
-        deps, _ = chk.default_dependencies()
-        deps = chk.with_required_crates(deps, modules or [])
+        deps = (
+            {} if os.environ.get(chk.NO_DEFAULT_DEPS_ENV) == "1" else chk.default_dependencies()[0]
+        )
+        deps = chk.with_required_crates(deps, modules or [])  # python2rust-rt and its features, ...
     for name, spec in _MIN_DEPS.items():
         have = deps.get(name)
         if have is None:
