@@ -15,6 +15,13 @@ import anyio.to_thread
 
 from python2rust import apply, check, explain, inputs, ladder, ops
 from python2rust.errors import InternalError, UsageError
+from python2rust.patches import host_access_violations
+
+COMPILE_OFF = (
+    "compiling is disabled on this server: cargo executes code (build scripts, proc-macros) and "
+    "this tool would compile Rust supplied through MCP. Start the server with --allow-compile "
+    "to enable check_rust, apply_patch and coverage levels check/clippy/test"
+)
 
 INSTRUCTIONS = (
     "python2rust translates typed Python to Rust. Loop: translate_source -> read `todos` "
@@ -58,10 +65,23 @@ async def _run(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return ops.error_doc("internal", f"{type(exc).__name__}: {exc}")
 
 
-def build_server(root: str | None = None) -> Any:
-    """Create the server. `root` limits which local paths (config files, coverage paths) may be read."""
+def build_server(
+    root: str | None = None, *, allow_compile: bool = False, allow_build_scripts: bool = False
+) -> Any:
+    """Create the server. `root` limits which local paths (config files, coverage paths) may be read.
+
+    Compiling is OFF unless `allow_compile`: cargo runs code on this machine (build scripts,
+    proc-macros), and `check_rust` compiles Rust that the model supplies. With it on, submitted Rust
+    is first scanned for host access (include!, env!, #[path], build scripts) and `deps_from` path
+    dependencies are confined to `root` and may not have build scripts or be proc-macros unless
+    `allow_build_scripts`.
+    """
     base = Path(root or ".").resolve()
     server = _server_class()("python2rust", instructions=INSTRUCTIONS)
+
+    def need_compile() -> None:
+        if not allow_compile:
+            raise UsageError(COMPILE_OFF)
 
     def one_file(source: str, path: str, config_path: str | None) -> list[dict[str, Any]]:
         cfg = _guard(base, config_path) if config_path else None
@@ -130,14 +150,24 @@ def build_server(root: str | None = None) -> Any:
         `deps_from` is a Cargo.toml (below the server root) whose [dependencies] the crate should
         use; without it only std is available, so crate imports show up as unresolved-import.
         Done means cargo.status == "ok" and no `todo!()` left that you did not intend.
+        Only available when the server was started with --allow-compile; rejects Rust that reads
+        host files or runs host code (include!, env!, #[path], build scripts).
         """
 
         def work() -> dict[str, Any]:
+            need_compile()
+            if found := host_access_violations(rust_source):
+                v = found[0]
+                raise UsageError(
+                    f"rejected before compiling: {v['token']} at line {v['line']}: {v['message']}"
+                )
             deps = _guard(base, deps_from) if deps_from else None
             cargo = check.run_check(
                 [check.CheckModule("<rust>", rust_source, [], python_source)],
                 deps_from=deps,
                 offline=offline,
+                deps_root=base,
+                allow_build_scripts=allow_build_scripts,
             )
             return ops.check_doc([], cargo)[0]
 
@@ -145,7 +175,7 @@ def build_server(root: str | None = None) -> Any:
 
     @server.tool()
     async def coverage(
-        paths: list[str], config_path: str | None = None, level: str = "check"
+        paths: list[str], config_path: str | None = None, level: str | None = None
     ) -> dict[str, Any]:
         """Measure how much of a Python corpus translates cleanly.
 
@@ -154,18 +184,22 @@ def build_server(root: str | None = None) -> Any:
         `totals.functions_check_clean`: functions with Rust output, no todo!() left, that pass
         `cargo check` (null when cargo is missing: nothing was compiled, so no claim is made).
         `level` is the ladder rung to run (parse, fmt, check, clippy, test) or `none` to skip
-        compiling. It translates everything but writes nothing.
+        compiling; the default is `check` when the server allows compiling (--allow-compile) and
+        `none` otherwise. It translates everything but writes nothing.
         """
 
         def work() -> dict[str, Any]:
             cfg = _guard(base, config_path) if config_path else None
             srcs = inputs.collect([_guard(base, p) for p in paths])
             entries = ops.run_translate(srcs, cfg)
-            if level != "none" and level not in ladder.LEVELS:
+            chosen = level or ("check" if allow_compile else "none")
+            if chosen != "none" and chosen not in ladder.LEVELS:
                 raise UsageError(f"level must be none or one of {', '.join(ladder.LEVELS)}")
+            if chosen not in ("none", "parse", "fmt"):
+                need_compile()  # check, clippy and test run cargo
             result = None
-            if level != "none":
-                result = ladder.verify_units(ops.modules_for(srcs, entries), level)
+            if chosen != "none":
+                result = ladder.verify_units(ops.modules_for(srcs, entries), chosen)
             return ops.coverage_doc(entries, result)[0]
 
         return await _run(work)
@@ -191,6 +225,7 @@ def build_server(root: str | None = None) -> Any:
         """
 
         def work() -> dict[str, Any]:
+            need_compile()  # a fix is only accepted after cargo check
             cfg = _guard(base, config_path) if config_path else None
             return apply.apply_patch(
                 todo_id, patch, paths=[_guard(base, source_path)], config_path=cfg,
@@ -202,5 +237,9 @@ def build_server(root: str | None = None) -> Any:
     return server
 
 
-def serve(root: str | None = None) -> None:
-    build_server(root).run("stdio")
+def serve(
+    root: str | None = None, *, allow_compile: bool = False, allow_build_scripts: bool = False
+) -> None:
+    build_server(root, allow_compile=allow_compile, allow_build_scripts=allow_build_scripts).run(
+        "stdio"
+    )

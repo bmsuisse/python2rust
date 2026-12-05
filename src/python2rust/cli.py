@@ -384,6 +384,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--root", metavar="DIR", default=None, help="paths the tools may read (default: cwd)"
     )
+    p.add_argument(
+        "--allow-compile",
+        action="store_true",
+        help="enable the tools that run cargo (check_rust, apply_patch, coverage check+); "
+        "cargo executes code, so this is off by default",
+    )
+    p.add_argument(
+        "--allow-build-scripts",
+        action="store_true",
+        help="with --allow-compile: let deps_from path dependencies have build scripts or be proc-macros",
+    )
 
     add("skill", cmd_skill, "print the bundled agent skill (SKILL.md)")
 
@@ -721,7 +732,7 @@ def cmd_mcp(args: argparse.Namespace) -> Outcome:
         )
     from python2rust.mcp_server import serve
 
-    serve(args.root)
+    serve(args.root, allow_compile=args.allow_compile, allow_build_scripts=args.allow_build_scripts)
     return Outcome({}, EXIT_OK)
 
 

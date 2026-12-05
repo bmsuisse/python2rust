@@ -103,11 +103,49 @@ def _toml_key(k: str) -> str:
     return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
 
 
-def read_dependencies(cargo_toml: str) -> dict[str, Any]:
+def _vet_path_dependency(
+    crate: Path, root: Path, allow_build_scripts: bool, depth: int = 0
+) -> None:
+    """A path dependency of a confined (MCP) check must live under `root` and must not run code
+    at build time (build script, proc-macro), unless that was explicitly allowed. Cargo executes
+    both on the host, so an unvetted path dependency is code execution."""
+    crate = crate.resolve()
+    if not crate.is_relative_to(root):
+        raise UsageError(f"path dependency {crate} is outside the allowed root {root}")
+    manifest = crate / "Cargo.toml"
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise UsageError(f"cannot read the manifest of path dependency {crate}: {exc}") from exc
+    pkg_build = data.get("package", {}).get("build")
+    runs_code = (
+        (crate / "build.rs").exists()
+        or (pkg_build not in (None, False))
+        or data.get("lib", {}).get("proc-macro") is True
+        or data.get("lib", {}).get("proc_macro") is True
+    )
+    if runs_code and not allow_build_scripts:
+        raise UsageError(
+            f"path dependency {crate.name} has a build script or is a proc-macro: cargo would run "
+            "code on this machine. Start the server with --allow-build-scripts to permit it"
+        )
+    if depth < 5:
+        for spec in (data.get("dependencies") or {}).values():
+            if isinstance(spec, dict) and "path" in spec:
+                _vet_path_dependency(
+                    crate / str(spec["path"]), root, allow_build_scripts, depth + 1
+                )
+
+
+def read_dependencies(
+    cargo_toml: str, *, root: str | Path | None = None, allow_build_scripts: bool = False
+) -> dict[str, Any]:
     """Return the `[dependencies]` table of a Cargo.toml (or `[workspace.dependencies]` for a root).
 
     `workspace = true` entries are resolved against the workspace table, and relative `path`
-    dependencies are made absolute so they still resolve from the scratch crate.
+    dependencies are made absolute so they still resolve from the scratch crate. With `root`
+    (confined mode, used by the MCP server) every path dependency must live below `root` and may
+    not have a build script or be a proc-macro unless `allow_build_scripts`.
     """
     path = Path(cargo_toml)
     try:
@@ -129,6 +167,8 @@ def read_dependencies(cargo_toml: str) -> dict[str, Any]:
             spec = {**base, **extra, **({"features": feats} if feats else {})}
         if isinstance(spec, dict) and "path" in spec and not os.path.isabs(str(spec["path"])):
             spec = {**spec, "path": str((path.parent / str(spec["path"])).resolve())}
+        if root is not None and isinstance(spec, dict) and "path" in spec:
+            _vet_path_dependency(Path(str(spec["path"])), Path(root).resolve(), allow_build_scripts)
         deps[name] = spec
     return deps
 
@@ -387,6 +427,8 @@ def run_cargo(
     target_dir: str | None = None,
     keep: bool = False,
     default_deps: bool = True,
+    deps_root: str | Path | None = None,
+    allow_build_scripts: bool = False,
 ) -> CargoRun:
     """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo.
 
@@ -396,7 +438,15 @@ def run_cargo(
     """
     attempts: list[tuple[str, dict[str, Any], list[str]]]
     if deps_from:
-        attempts = [("custom", read_dependencies(deps_from), [])]
+        attempts = [
+            (
+                "custom",
+                read_dependencies(
+                    deps_from, root=deps_root, allow_build_scripts=allow_build_scripts
+                ),
+                [],
+            )
+        ]
     elif default_deps and os.environ.get(NO_DEFAULT_DEPS_ENV) != "1":
         deps, notes = default_dependencies()
         attempts = [("default", deps, notes), ("none", {}, [])]
@@ -518,8 +568,14 @@ def run_check(
     timeout: float = 300,
     target_dir: str | None = None,
     keep: bool = False,
+    deps_root: str | Path | None = None,
+    allow_build_scripts: bool = False,
 ) -> dict[str, Any]:
-    """Run `cargo check` over `modules`; a missing cargo is status "skipped", never success."""
+    """Run `cargo check` over `modules`; a missing cargo is status "skipped", never success.
+
+    `deps_root` confines `--deps-from` path dependencies (see `read_dependencies`); the MCP server
+    sets it.
+    """
     result: dict[str, Any] = {
         "available": False,
         "version": None,
@@ -537,7 +593,8 @@ def run_check(
     if modules:
         run = run_cargo(
             modules, "check", deps_from=deps_from, offline=offline, timeout=timeout,
-            target_dir=target_dir, keep=keep,
+            target_dir=target_dir, keep=keep, deps_root=deps_root,
+            allow_build_scripts=allow_build_scripts,
         )  # fmt: skip
     else:
         run = CargoRun(

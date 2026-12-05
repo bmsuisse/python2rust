@@ -56,7 +56,7 @@ def call(server: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 @pytest.fixture
 def server(tmp_path):
-    return build_server(str(tmp_path))
+    return build_server(str(tmp_path), allow_compile=True)
 
 
 def test_lists_the_tools_with_llm_facing_descriptions(server):
@@ -176,7 +176,7 @@ def test_stdio_server_starts_and_lists_tools(tmp_path):
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 def test_apply_patch_tool_gates_and_stores(tmp_path, schema_check):
     (tmp_path / "m.py").write_text(DYNAMIC, encoding="utf-8")
-    srv = build_server(str(tmp_path))
+    srv = build_server(str(tmp_path), allow_compile=True)
     tid = call(srv, "list_todos", {"source": DYNAMIC})["todos"][0]["id"]
     rejected = call(srv, "apply_patch", {"todo_id": tid, "patch": "todo!()", "source_path": "m.py"})
     schema_check("apply", rejected)
@@ -194,3 +194,105 @@ def test_coverage_tool_makes_no_check_clean_claim_without_compiling(tmp_path):
     (tmp_path / "a.py").write_text(CLEAN, encoding="utf-8")
     doc = call(build_server(str(tmp_path)), "coverage", {"paths": ["a.py"], "level": "none"})
     assert doc["totals"]["functions_check_clean"] is None
+
+
+def test_compile_tools_are_off_by_default(tmp_path):
+    (tmp_path / "m.py").write_text(DYNAMIC, encoding="utf-8")
+    srv = build_server(str(tmp_path))  # default: cargo never runs
+    off = call(srv, "check_rust", {"rust_source": "pub fn f() {}"})
+    assert off["ok"] is False and "--allow-compile" in off["error"]["message"]
+    assert (
+        "--allow-compile"
+        in call(srv, "apply_patch", {"todo_id": "abc", "patch": "()", "source_path": "m.py"})[
+            "error"
+        ]["message"]
+    )
+    assert (
+        "--allow-compile"
+        in call(srv, "coverage", {"paths": ["m.py"], "level": "check"})["error"]["message"]
+    )
+    plain = call(
+        srv, "coverage", {"paths": ["m.py"]}
+    )  # the default level is none without --allow-compile
+    assert plain["totals"]["functions_check_clean"] is None and plain["level"] is None
+    assert (
+        call(srv, "translate_source", {"source": DYNAMIC})["ok"] is False
+    )  # translating still works (todo present)
+
+
+@pytest.mark.parametrize(
+    "rust",
+    [
+        'pub fn f() -> String { include_str!("/etc/hostname").to_string() }',
+        'pub const X: &[u8] = include_bytes!("../../secret");',
+        'include!("/tmp/x.rs");',
+        'pub const H: &str = env!("HOME");',
+        '#[path = "/etc/passwd"]\nmod m;',
+    ],
+)
+def test_host_reading_rust_is_rejected_before_compiling(tmp_path, rust):
+    srv = build_server(str(tmp_path), allow_compile=True)
+    doc = call(srv, "check_rust", {"rust_source": rust})
+    assert doc["ok"] is False and "rejected before compiling" in doc["error"]["message"]
+
+
+def _write_crate(path, *, build=False, proc_macro=False):
+    (path / "src").mkdir(parents=True)
+    extra = "\n[lib]\nproc-macro = true" if proc_macro else ""
+    (path / "Cargo.toml").write_text(
+        f'[package]\nname = "{path.name}"\nversion = "0.1.0"\nedition = "2021"{extra}\n'
+    )
+    (path / "src" / "lib.rs").write_text("pub fn one() -> i64 { 1 }\n")
+    if build:
+        (path / "build.rs").write_text("fn main() {}\n")
+
+
+def _manifest(path, dep_path):
+    path.write_text(
+        f'[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ndep = {{ path = "{dep_path}" }}\n'
+    )
+
+
+def test_deps_from_path_dependencies_are_confined_to_the_root(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    _write_crate(tmp_path / "outside")
+    _manifest(root / "Cargo.toml", "../outside")
+    srv = build_server(str(root), allow_compile=True)
+    doc = call(srv, "check_rust", {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"})
+    assert doc["ok"] is False and "outside the allowed root" in doc["error"]["message"]
+
+
+@pytest.mark.parametrize("kind", ["build", "proc_macro"])
+def test_path_dependencies_with_build_scripts_or_proc_macros_need_an_opt_in(tmp_path, kind):
+    _write_crate(tmp_path / "dep", build=kind == "build", proc_macro=kind == "proc_macro")
+    _manifest(tmp_path / "Cargo.toml", "dep")
+    refused = call(
+        build_server(str(tmp_path), allow_compile=True),
+        "check_rust",
+        {"rust_source": "pub fn f() {}", "deps_from": "Cargo.toml"},
+    )
+    assert refused["ok"] is False and "--allow-build-scripts" in refused["error"]["message"]
+    from python2rust import check
+
+    deps = check.read_dependencies(
+        str(tmp_path / "Cargo.toml"), root=tmp_path, allow_build_scripts=True
+    )
+    assert deps["dep"]["path"].endswith("dep")
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+def test_plain_path_dependency_inside_the_root_still_works(tmp_path):
+    _write_crate(tmp_path / "dep")
+    _manifest(tmp_path / "Cargo.toml", "dep")
+    srv = build_server(str(tmp_path), allow_compile=True)
+    doc = call(
+        srv,
+        "check_rust",
+        {
+            "rust_source": "pub fn f() -> i64 { dep::one() }",
+            "deps_from": "Cargo.toml",
+            "offline": True,
+        },
+    )
+    assert doc["cargo"]["status"] == "ok", doc
