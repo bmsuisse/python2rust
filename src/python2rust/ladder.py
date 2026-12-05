@@ -119,8 +119,22 @@ def rustfmt_run(rust: str) -> dict[str, Any]:
             [exe, "--edition", "2024", "--emit", "stdout"],
             input=rust, capture_output=True, text=True, timeout=60,
         )  # fmt: skip
-    except OSError, subprocess.SubprocessError:
-        return {"available": False, "ok": False, "formatted": None, "error_lines": []}
+    except subprocess.TimeoutExpired:  # present but unusable: reported as such, not as "missing"
+        return {
+            "available": True,
+            "ok": False,
+            "formatted": None,
+            "error_lines": [],
+            "error": "rustfmt timed out after 60s",
+        }
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "available": True,
+            "ok": False,
+            "formatted": None,
+            "error_lines": [],
+            "error": f"rustfmt could not be run: {exc}",
+        }
     lines = [int(m.group(1)) for m in _RUSTFMT_LOC.finditer(p.stderr)]
     return {"available": True, "ok": p.returncode == 0, "formatted": p.stdout, "error_lines": lines}
 
@@ -141,6 +155,13 @@ def _rung(status: str, **extra: Any) -> dict[str, Any]:
     return {"status": status, "errors": 0, "detail": None, **extra}
 
 
+def _clippy_available() -> bool:
+    try:
+        return chk.clippy_version() is not None
+    except chk.ToolError:
+        return True  # installed but failing: the clippy rung itself will report why
+
+
 def verify_units(
     modules: list[CheckModule],
     level: str = "check",
@@ -158,7 +179,7 @@ def verify_units(
     tools = {
         "rustfmt": shutil.which("rustfmt") is not None,
         "cargo": shutil.which("cargo") is not None,
-        "clippy": chk.clippy_version() is not None if "clippy" in wanted else None,
+        "clippy": _clippy_available() if "clippy" in wanted else None,
     }
 
     def record(
@@ -177,10 +198,11 @@ def verify_units(
     if "parse" in wanted or "fmt" in wanted:
         for i, u in enumerate(units):
             fmt = rustfmt_run(u.module.rust)
-            if not fmt["available"]:
+            if not fmt["available"] or fmt.get("error"):
+                why = fmt.get("error") or "rustfmt not found on PATH"
                 for rung in ("parse", "fmt"):
                     if rung in wanted:
-                        record(i, rung, "unverified", {}, "rustfmt not found on PATH")
+                        record(i, rung, "unverified", {}, why)
                 continue
             parse_fails: dict[str, list[str]] = {}
             if not fmt["ok"]:

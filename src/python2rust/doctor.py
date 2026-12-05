@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from python2rust._core import core_name
-from python2rust.check import tool_version
+from python2rust.check import ToolError, tool_version
 from python2rust.errors import EXIT_FINDINGS, EXIT_OK, InternalError
 from python2rust.ops import envelope, load_config
 
@@ -46,7 +46,11 @@ def doctor_doc(config_path: str | None = None) -> tuple[dict[str, Any], int]:
         ("rustfmt", "formats and parse-checks the Rust"),
         ("cargo", "needed by `check` and `verify`"),
     ):
-        version = tool_version(tool)
+        try:
+            version = tool_version(tool)
+        except ToolError as exc:
+            checks.append(_check(tool, "warn", f"found on PATH but failed to run: {exc}"))
+            continue
         checks.append(
             _check(tool, "ok" if version else "warn", version or f"not found on PATH ({why})")
         )

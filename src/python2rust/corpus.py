@@ -150,7 +150,12 @@ def run_py2many(sources: list[inputs.Source], timeout: float = 60) -> dict[str, 
                 reason = (
                     None
                     if usable
-                    else ("rustfmt not found" if not fmt["available"] else "output does not parse")
+                    else (
+                        fmt.get("error")
+                        or (
+                            "rustfmt not found" if not fmt["available"] else "output does not parse"
+                        )
+                    )
                 )
             base["files"].append({"file": src.display, "usable": usable, "reason": reason})
     usable_n = sum(f["usable"] for f in base["files"])

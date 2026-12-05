@@ -291,14 +291,20 @@ class PatchStore:
     def load(self, todo_id: str) -> tuple[str, dict[str, Any]] | None:
         check_id(todo_id)
         rs, js = self.dir / f"{todo_id}.rs", self.dir / f"{todo_id}.json"
-        if not (rs.is_file() and js.is_file()):
+        if rs.is_file() != js.is_file():
+            raise UsageError(
+                f"stored patch {todo_id} is incomplete: {rs.name} and {js.name} must both exist"
+            )
+        if not rs.is_file():
             return None
         try:
             return rs.read_text(encoding="utf-8").strip(), json.loads(
                 js.read_text(encoding="utf-8")
             )
-        except OSError, ValueError:
-            return None
+        except (OSError, ValueError) as exc:
+            raise UsageError(
+                f"stored patch {todo_id} is unreadable or corrupt ({exc}); fix or delete {rs} and {js}"
+            ) from exc
 
     def ids(self) -> list[str]:
         return sorted(p.stem for p in self.dir.glob("*.json")) if self.dir.is_dir() else []
@@ -308,13 +314,25 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _read_index(path: Path) -> dict[str, str]:
+    """The TODO index; a missing file is empty, a corrupt one is an error (never silently reset)."""
+    if not path.exists():
+        return {}
+    try:
+        todos = json.loads(path.read_text(encoding="utf-8"))["todos"]
+        if not isinstance(todos, dict):
+            raise TypeError("`todos` is not an object")
+        return todos
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise UsageError(
+            f"the TODO index {path} is unreadable or corrupt ({exc}); delete it and re-run translate"
+        ) from exc
+
+
 def update_index(root: Path, entries: list[dict[str, Any]]) -> None:
     """Remember which Python file each TODO id lives in, so `apply ID` needs no path."""
     path = root / STATE_DIR / "cache" / "index.json"
-    try:
-        known = json.loads(path.read_text(encoding="utf-8"))["todos"]
-    except OSError, ValueError, KeyError:
-        known = {}
+    known = _read_index(path)
     for e in entries:
         known.update({t["id"]: e["file"] for t in e["todos"]})
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -324,12 +342,7 @@ def update_index(root: Path, entries: list[dict[str, Any]]) -> None:
 
 
 def index_lookup(root: Path, todo_id: str) -> str | None:
-    try:
-        return json.loads((root / STATE_DIR / "cache" / "index.json").read_text())["todos"].get(
-            todo_id
-        )
-    except OSError, ValueError, KeyError:
-        return None
+    return _read_index(root / STATE_DIR / "cache" / "index.json").get(todo_id)
 
 
 # --- splicing a patch into generated Rust -------------------------------------------------------

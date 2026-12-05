@@ -328,18 +328,26 @@ def diagnostics_from(
     return out
 
 
+class ToolError(Exception):
+    """A tool that exists on PATH could not be run (timeout, OS error); not the same as missing."""
+
+
 def tool_version(tool: str) -> str | None:
+    """The tool's `--version`; None only when the binary is not on PATH. Raises ToolError otherwise."""
     exe = shutil.which(tool)
     if exe is None:
         return None
     try:
         out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
-    except OSError, subprocess.SubprocessError:
-        return None
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"{tool} --version timed out after 20s") from None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ToolError(f"{tool} could not be run: {exc}") from exc
     return out.stdout.strip() or None
 
 
 def clippy_version() -> str | None:
+    """`cargo clippy --version`; None when clippy is not installed. Raises ToolError on a failure to run."""
     cargo = shutil.which("cargo")
     if cargo is None:
         return None
@@ -347,8 +355,10 @@ def clippy_version() -> str | None:
         out = subprocess.run(
             [cargo, "clippy", "--version"], capture_output=True, text=True, timeout=30
         )
-    except OSError, subprocess.SubprocessError:
-        return None
+    except subprocess.TimeoutExpired:
+        raise ToolError("cargo clippy --version timed out after 30s") from None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ToolError(f"cargo clippy could not be run: {exc}") from exc
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
@@ -505,7 +515,12 @@ def run_in_crate(
             "cargo was not found on PATH; install Rust (https://rustup.rs) to compile-check"
         )
         return run
-    run.available, run.version = True, tool_version("cargo")
+    run.available = True
+    try:
+        run.version = tool_version("cargo")
+    except ToolError as exc:
+        run.status, run.reason = "failed", str(exc)
+        return run
     cmd = [cargo, sub, "--message-format=json", "--color=never"]
     cmd += ["--manifest-path", str(Path(crate_dir) / "Cargo.toml")]
     cmd += (["--target-dir", target_dir] if target_dir else []) + (["--offline"] if offline else [])
@@ -529,9 +544,14 @@ def _cargo_once(
             "cargo was not found on PATH; install Rust (https://rustup.rs) to compile-check"
         )
         return run
-    run.available, run.version = True, tool_version("cargo")
-    if sub == "clippy" and clippy_version() is None:
-        run.reason = "clippy is not installed (rustup component add clippy)"
+    run.available = True
+    try:
+        run.version = tool_version("cargo")
+        if sub == "clippy" and clippy_version() is None:
+            run.reason = "clippy is not installed (rustup component add clippy)"
+            return run
+    except ToolError as exc:
+        run.status, run.reason = "failed", str(exc)
         return run
     tmp = Path(tempfile.mkdtemp(prefix="python2rust-check-"))
     try:
