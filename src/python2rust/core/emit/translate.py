@@ -100,12 +100,22 @@ def _locate(todo_id: str, lines: list[str]) -> int:
     return -1
 
 
+def _context(lines: list[str], i: int) -> str:
+    """The item that holds line `i` (rustfmt separates items by blank lines) plus 3 lines each side."""
+    start, end = i, i
+    while start > 0 and lines[start - 1].strip():
+        start -= 1
+    while end + 1 < len(lines) and lines[end + 1].strip():
+        end += 1
+    return "\n".join(lines[max(0, start - 3) : end + 4])
+
+
 def _finish_todos(col: Collector, text: str) -> tuple[Todo, ...]:
     lines = text.splitlines()
     out: list[Todo] = []
     for p in col.todos:
         i = _locate(p.id, lines)
-        context = "\n".join(lines[max(0, i - 5) : i + 6]) if i >= 0 else ""
+        context = _context(lines, i) if i >= 0 else ""
         out.append(
             Todo(
                 p.id,

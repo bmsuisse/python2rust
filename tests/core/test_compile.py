@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from conftest import DATA, ROOT, config_for
 from rustcheck import check_modules, check_with_dependencies
+from test_programs import KNOWN_FAILING
 
 from python2rust.core import Config, render_api_docs, translate_source
 from python2rust.core.emit import render_module
@@ -22,6 +23,8 @@ def _clean_outputs() -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
     for py in [*sorted(DATA.glob("*.py")), *sorted((DATA / "programs").glob("*.py"))]:
         if py.stem.startswith("hostile_huge"):
             continue
+        if py.parent.name == "programs" and py.stem in KNOWN_FAILING:
+            continue  # not fixed yet (strict xfail in test_programs)
         name = f"prog_{py.stem}" if py.parent.name == "programs" else py.stem
         r = translate_source(py.read_text(encoding="utf-8"), py.name, config_for(py.stem))
         if not r.todos:

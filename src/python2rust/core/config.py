@@ -214,10 +214,17 @@ def _library_entry(value: object) -> dict[str, str]:
 
 
 def load_config(path: str | None) -> Config:
-    """Load a TOML config; `None` gives the defaults. Maps extend the built-in ones."""
+    """Load a TOML config; `None` gives the defaults. Maps extend the built-in ones.
+
+    The file is shared with the CLI. The core reads the top-level keys listed in `Config` (profile,
+    schema, import_map, library_map, type_map, exception_map, model_bases, review_patterns, ...)
+    and the same keys inside an optional `[core]` table. Every other table (`[agent]`, `[judge]`,
+    the equivalence profile, `[patch_gate]`, ...) belongs to the CLI and is ignored here.
+    """
     if path is None:
         return Config()
     data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    data = {**data, **data.get("core", {})}  # keys of an explicit [core] table win
     library = dict(DEFAULT_LIBRARY_MAP)
     library.update({k: _library_entry(v) for k, v in data.get("library_map", {}).items()})
     patterns = tuple(data.get("review_patterns", DEFAULT_REVIEW_PATTERNS))

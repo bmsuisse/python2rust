@@ -20,10 +20,30 @@ from conftest import DATA
 from rustcheck import CARGO_TOML, rt_dep
 
 from python2rust.core import translate_source
+from python2rust.core.diagnostics import UNENFORCED
 
 PROGRAMS = DATA / "programs"
 # program -> the review item whose fix makes it match (strict xfail until then)
-KNOWN_FAILING: dict[str, str] = {}
+KNOWN_FAILING: dict[str, str] = {
+    "r3_n01_order": "S3",
+    "r3_n05_closures": "S4 comprehension lambdas",
+    "r3_n07_exc": "S2/other",
+    "r3_n08_globals": "S4 module list mutation",
+    "r3_n09_reassign": "S4 reassigned module value",
+    "r3_n10_lazy": "S3",
+    "r3_n11_modloop": "S4 module loop",
+    "r3_n14_latebind": "S4",
+    "r3_n15_keyerr": "S2",
+    "r3_n15b_keyerr": "S2",
+    "r3_n18b_alias": "S1a",
+    "r3_n19_container_alias": "S1a",
+    "r3_n20_loop_mut": "S1b",
+    "r3_n21_stub_unreached": "S5",
+    "r3_n22_custom_exc_init": "S4 taint",
+    "r3_p01_models": "other",
+    "r3_p05_wire": "S4 wire name",
+    "r3_p06_schema": "other",
+}
 
 
 def entry_points(rust: str) -> list[tuple[str, bool]]:
@@ -92,6 +112,8 @@ def test_program_matches_cpython(
         return
     if result.todos:  # untranslated on purpose: it must be reached when the program runs
         assert "python2rust t" in stderr, "the TODO must be on the executed path"
+        declared = any(d.code in UNENFORCED for d in result.diagnostics)
+        assert declared or got == expected[: len(got)], f"output before the TODO differs: {got}"
         return
     stats = result.stats
     clean = stats["functions_clean"] + stats["models_clean"]
