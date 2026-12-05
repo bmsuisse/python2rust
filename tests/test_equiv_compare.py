@@ -81,10 +81,11 @@ def test_none_vs_value_is_hard():
     assert r.kind == "hard" and r.diffs[0]["kind"] == "null"
 
 
-def test_length_and_keys_are_hard_order_is_soft():
+def test_length_and_keys_and_list_order_are_hard_dict_key_order_is_soft():
     ty = ("list", INT)
     assert cmp(ok([1, 2]), ok([1, 2, 3]), ty).diffs[0]["kind"] == "length"
-    assert cmp(ok([1, 2]), ok([2, 1]), ty).kind == "soft"  # same elements, other order
+    r = cmp(ok([1, 2]), ok([2, 1]), ty)  # same elements, other order: observable, so hard
+    assert r.kind == "hard" and r.diffs[0]["kind"] == "order"
     d = ("dict", INT)
     assert cmp(ok({"a": 1}), ok({"b": 1}), d).kind == "hard"
     r = cmp(ok({"b": 1, "a": 2}), ok({"a": 2, "b": 1}), d)
@@ -130,7 +131,9 @@ def test_error_text_ignored_by_default_compared_on_request_and_in_strict():
     py = {"err": "ValueError", "mro": ["ValueError"], "msg": "bad value"}
     rs = {"err": "InvalidInput", "msg": '"something else"'}
     assert cmp(py, rs).kind == "same"
-    assert cmp(py, rs, profile=Profile(error_text_ignore=False)).kind == "soft"
+    assert cmp(py, rs, profile=Profile(error_text_ignore=False)).kind == "hard"  # another text
+    spaced = {"err": "InvalidInput", "msg": '" bad   value "'}
+    assert cmp(py, spaced, profile=Profile(error_text_ignore=False)).kind == "soft"  # layout only
     assert cmp(py, rs, strict=True).kind == "hard"
     same_text = {"err": "InvalidInput", "msg": '"bad value"'}
     assert cmp(py, same_text, profile=Profile(error_text_ignore=False)).kind == "same"
@@ -173,7 +176,7 @@ def test_regex_normalisers_blank_out_time_and_uuid_noise():
     )
     py = ok("at 2024-01-02T03:04:05Z id 123e4567-e89b-12d3-a456-426614174000")
     rs = ok("at 2030-09-09T10:11:12.5Z id 00000000-0000-0000-0000-000000000000")
-    assert cmp(py, rs, STR).kind == "soft"
+    assert cmp(py, rs, STR).kind == "hard"  # other digits are a value, not presentation
     assert cmp(py, rs, STR, profile=prof).kind == "same"
 
 
@@ -184,11 +187,11 @@ def test_whitespace_normaliser_collapses_runs():
 def test_set_order_compares_lists_as_multisets_for_listed_functions():
     ty = ("list", STR)
     py, rs = ok(["b", "a", "c"]), ok(["a", "b", "c"])
-    assert cmp(py, rs, ty).kind == "soft"
+    assert cmp(py, rs, ty).kind == "hard"
     assert cmp(py, rs, ty, profile=Profile(set_order=True)).kind == "same"
     assert cmp(py, rs, ty, profile=Profile(set_order=frozenset({"f"}))).kind == "same"
-    assert cmp(py, rs, ty, profile=Profile(set_order=frozenset({"other"}))).kind == "soft"
-    assert cmp(ok(["a", "a"]), ok(["a", "b"]), ty, profile=Profile(set_order=True)).kind == "soft"
+    assert cmp(py, rs, ty, profile=Profile(set_order=frozenset({"other"}))).kind == "hard"
+    assert cmp(ok(["a", "a"]), ok(["a", "b"]), ty, profile=Profile(set_order=True)).kind == "hard"
     assert (
         cmp(ok([1, 1]), ok([1, 2]), ("list", INT), profile=Profile(set_order=True)).kind == "hard"
     )
@@ -315,3 +318,49 @@ def test_an_output_flood_is_a_hard_rust_failure_and_a_python_skip():
     assert rust.kind == "hard" and "output limit exceeded" in rust.reason
     py = cmp(flood, ok(1))
     assert py.kind == "skip" and "output limit exceeded" in py.reason
+
+
+# --- only layout is soft: a value difference never reaches a judge ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("py", "rs"),
+    [
+        ("a  b\n", "a b"),  # whitespace
+        ("  ok ", "ok"),
+        ("caf\u00e9", "cafe\u0301"),  # NFC vs NFD
+        ("\uff46\uff55\uff4c\uff4c", "full"),  # full-width forms (NFKC)
+        ('{"a": 1, "b": [1, 2]}', '{"b":[1,2],"a":1}'),  # JSON layout and key order
+    ],
+)
+def test_layout_only_string_differences_are_soft(py, rs):
+    r = cmp(ok(py), ok(rs), STR)
+    assert r.kind == "soft" and r.diffs[0]["kind"] == "text"
+
+
+@pytest.mark.parametrize(
+    ("py", "rs"),
+    [
+        ("abc", "abd"),  # a letter
+        ("total: 10", "total: 11"),  # a digit
+        ("-5", "5"),  # a sign
+        ("1.50", "1.5"),  # a point and a digit
+        ("1,000", "1000"),
+        ("Hello", "hello"),  # case
+        ("a, b", "b, a"),  # order inside the text
+        ('{"a": 1}', '{"a": 2}'),  # JSON with another value
+        ('{"a": 1}', '{"a": 1.0}'),
+        ("yes", "no"),
+    ],
+)
+def test_a_value_difference_in_a_string_is_hard_and_never_a_judge_candidate(py, rs):
+    r = cmp(ok(py), ok(rs), STR)
+    assert r.kind == "hard" and r.diffs[0]["kind"] == "text" and not r.diffs[0]["soft"]
+
+
+def test_presentation_only_is_symmetric_and_total():
+    from python2rust.verify.equiv.compare import presentation_only
+
+    assert presentation_only("a b", "ab") and presentation_only("ab", "a b")
+    assert not presentation_only("", "x") and not presentation_only("[1]", "[ 2 ]")
+    assert not presentation_only("not json {", "{ not json")

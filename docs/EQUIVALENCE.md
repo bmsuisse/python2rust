@@ -79,9 +79,12 @@ The headline has two numbers that are never mixed: `equivalent_by_rules` (passed
   result against an exception is always a difference.
 - `canonical`: `functional` without the judge.
 
-A difference is **hard** (value, length, key set, null, type, result-vs-exception: the functions
-differ, `failed`, no judge asked) or **soft** (only text, key order or element order differs: judge
-candidate or `needs-judgement`). A Python int outside `i64` that makes the outputs differ is reported
+A difference is **hard** (value, length, key set, null, type, result-vs-exception, a reordered list,
+a string that differs by a letter, digit, sign, point or punctuation mark: the functions differ,
+`failed`, no judge asked) or **soft** (a string that differs only in whitespace, Unicode form or JSON
+layout, or a dict whose keys come in another order: judge candidate or `needs-judgement`). Anything a
+judge could be talked into calling "presentation" is therefore decided by the rules first; use the
+profile's `regex` / `whitespace` / `ignore_keys` normalisers for noise such as timestamps. A Python int outside `i64` that makes the outputs differ is reported
 as overflow **drift** (`equiv_drift`, counted in `equiv_drift_findings`), not as noise and not as
 silently equal. `bigint` in the profile chooses how it counts: `"fail"` (the default) fails a function
 whose outputs differ because of an int outside `i64` and only lists inputs Rust cannot represent at all;
@@ -125,8 +128,13 @@ those pairs are `needs-judgement`, and the document lists exactly what *would* b
 Guard rails:
 
 - the judge sees the function's Python source, optionally its Rust source, the input case, both outputs
-  and the diff, nothing else; temperature 0; the prompt is versioned in `prompts/judge_v1.md`
+  and the diff, nothing else; temperature 0; the prompt is versioned in `prompts/judge_v2.md`
   (`PROMPT_VERSION`);
+- everything it is shown is untrusted text and is treated that way: Rust comments and doc comments
+  (found with a strict Rust lexer, so a `//` inside a string survives) are removed before anything
+  is sent, and Rust that cannot be tokenised is withheld; code fences in any field are neutralised;
+  every field sits between `<<<TOKEN:name>>>` and `<<<END TOKEN:name>>>` markers whose random
+  per-call token occurs nowhere in the data, so a value cannot forge or close a block;
 - a conservative rubric: any numeric, sign, length, element-set, element-type or nullability difference
   or an exception-vs-result mismatch is `different`; only presentation differences can be `same`;
   `unsure`, ill-formed or non-JSON answers count as `different`;

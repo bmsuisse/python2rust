@@ -4,8 +4,10 @@
 (ints exact, floats exact unless a tolerance is set, NaN/inf explicit, strings exact, dict key order
 checked, exceptions compared by kind), then the rule normalisers of the project's `[equivalence]`
 profile. A difference is either *hard* (a value, shape, null, result-vs-exception difference: the
-functions differ, no judge is asked) or *soft* (only text, key order or element order differ: a
-judge may rule on it, otherwise `needs-judgement`). Ints outside i64 turn a difference into an
+functions differ, no judge is asked) or *soft* (only text layout or dict key order differ: a
+judge may rule on it, otherwise `needs-judgement`). Soft is narrow: a string differing only in
+whitespace, Unicode form or JSON layout, a dict's key order. A different letter, digit, sign or
+point, or a reordered list, is hard. Ints outside i64 turn a difference into an
 overflow *drift* finding instead of a plain failure.
 """
 
@@ -15,6 +17,7 @@ import json
 import math
 import re
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -172,6 +175,30 @@ def _float_eq(a: float, b: float, p: Profile) -> bool:
     return (p.rel > 0 and d <= p.rel * max(abs(a), abs(b))) or (p.abs > 0 and d <= p.abs)
 
 
+def presentation_only(a: str, b: str) -> bool:
+    """Do two different strings differ only in layout? (NFKC form, whitespace, or JSON layout.)
+
+    Anything else (a letter, digit, sign, point or punctuation mark) is a different value and must
+    never reach a judge as "presentation": a judge can be talked into `same`.
+    """
+
+    def squashed(x: str) -> str:
+        return "".join(unicodedata.normalize("NFKC", x).split())
+
+    if squashed(a) == squashed(b):
+        return True
+    if not all(x.lstrip()[:1] in ("{", "[") for x in (a, b)):
+        return False  # a bare number such as 1.50 vs 1.5 is a numeric difference, not layout
+    try:
+        return _json_canon(a) == _json_canon(b)
+    except ValueError:
+        return False
+
+
+def _json_canon(text: str) -> str:
+    return json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False)
+
+
 def _text(s: str, p: Profile) -> str:
     for pattern, repl in p.regex:
         s = re.sub(pattern, repl, s)
@@ -243,7 +270,8 @@ def diff_values(py: Any, rs: Any, ty: Any, path: str, fn: str, p: Profile) -> li
     if k == "str":
         if not (isinstance(py, str) and isinstance(rs, str)):
             return [_d(path, "type", py, rs)]
-        return [] if _text(py, p) == _text(rs, p) else [_d(path, "text", py, rs, soft=True)]
+        a, b = _text(py, p), _text(rs, p)
+        return [] if a == b else [_d(path, "text", py, rs, soft=presentation_only(a, b))]
     if k in ("list", "tuple", "tuplev"):
         if not (isinstance(py, list) and isinstance(rs, list)):
             return [_d(path, "type", py, rs)]
@@ -262,7 +290,7 @@ def diff_values(py: Any, rs: Any, ty: Any, path: str, fn: str, p: Profile) -> li
             sa = sorted(py, key=lambda x: _canon(x, p))
             sb = sorted(rs, key=lambda x: _canon(x, p))
             if [_canon(x, p) for x in sa] == [_canon(x, p) for x in sb]:
-                return [_d(path, "order", py, rs, soft=True)]
+                return [_d(path, "order", py, rs)]  # a list's order is observable: hard
         return out
     if k == "dict":
         if not (isinstance(py, dict) and isinstance(rs, dict)):
@@ -384,7 +412,18 @@ def compare_case(
             return settle([_d("", "error-kind", py["err"], rs["err"])])
         compare_text = strict or not profile.error_text_ignore
         if compare_text and _unquote(str(rs.get("msg", ""))) != str(py.get("msg", "")):
-            return settle([_d("", "error-text", py.get("msg"), rs.get("msg"), soft=not strict)])
+            a, b = _unquote(str(rs.get("msg", ""))), str(py.get("msg", ""))
+            return settle(
+                [
+                    _d(
+                        "",
+                        "error-text",
+                        py.get("msg"),
+                        rs.get("msg"),
+                        soft=presentation_only(a, b) and not strict,
+                    )
+                ]
+            )
         return CaseResult("same")
     if strict:
         a, b = _ser(py["ok"]), _ser(rs["ok"])
