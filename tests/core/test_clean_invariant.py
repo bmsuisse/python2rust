@@ -147,3 +147,20 @@ def test_decorated_function_reaches_its_todo_when_called() -> None:
     rust = translate_source(source, "m.py").rust
     body = rust[rust.index("pub fn f(") :]
     assert body.index("todo!(") < body.index("n\n") and "PY2RS014" in body
+
+
+def test_subclass_of_a_model_with_a_validator_is_not_clean() -> None:
+    source = (
+        MODEL
+        + "    s: str = 'a'\n\n    @field_validator('s')\n    @classmethod\n    def up(cls, v: str) -> str:\n        return v\n\n\n"
+        + "class Sub(A):\n    extra: str = 'e'\n"
+    )
+    result = translate_source(source, "m.py")
+    assert result.stats["models_total"] == 2 and result.stats["models_clean"] == 0
+    assert any(d.code == "PY2RS018" and "inherits" in d.message for d in result.diagnostics)
+
+
+def test_subclass_of_a_drifting_model_is_not_clean() -> None:
+    source = MODEL + "    n: int = 1\n\n\nclass Sub(A):\n    extra: str = 'e'\n"
+    assert translate_source(source, "m.py").stats["models_clean"] == 0
+    assert translate_source(source, "m.py", Config(i64_models=True)).stats["models_clean"] == 2

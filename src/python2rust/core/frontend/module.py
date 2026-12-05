@@ -436,7 +436,10 @@ def _top(
         stats["functions_total"] += res.methods
         if res.is_model:
             stats["models_total"] += 1
-            stats["models_clean"] += ctx.col.clean_since(start)
+            clean = ctx.col.clean_since(start)
+            stats["models_clean"] += clean
+            if stmt.name in ctx.models:
+                ctx.models[stmt.name].dirty = not clean
         return [*res.items]
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         stats["functions_total"] += 1

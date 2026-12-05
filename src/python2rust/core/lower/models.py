@@ -285,6 +285,14 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         extra += [
             todo_item(ctx, "PY2RS018", node, f"{node.name}: {p}", "config") for p in flags.problems
         ]
+    for p in parents:  # what a base class does not do, the subclass does not do either
+        if p.dirty or p.unchecked:
+            ctx.col.diag(
+                "PY2RS018",
+                node,
+                f"{node.name} inherits untranslated or unenforced behaviour from {p.rust}",
+                construct=node.name,
+            )
     info.unchecked = info.unchecked or any(p.unchecked for p in parents)
     info.validated = info.validated or any(p.validated for p in parents)
     info.inexact = info.inexact or any(p.inexact for p in parents)
