@@ -12,8 +12,6 @@ CASES = sorted(p.stem for p in DATA.glob("*.py"))
 # Constructs that must produce a TODO, and the codes that must be reported.
 NEGATIVE = {
     "neg_async": {"PY2RS011"},
-    "neg_try": {"PY2RS012"},
-    "neg_raise": {"PY2RS024"},
     "neg_with": {"PY2RS025"},
     "neg_class": {"PY2RS013"},
     "neg_model_methods": {"PY2RS013", "PY2RS018"},
@@ -33,7 +31,7 @@ NEGATIVE = {
     "neg_loop_leak": {"PY2RS039"},
     "neg_format_hex": {"PY2RS022"},
     "neg_mutable_default": {"PY2RS033"},
-    "pytest_dropped": {"PY2RS052", "PY2RS024", "PY2RS053"},
+    "pytest_dropped": {"PY2RS052", "PY2RS053"},
     "doctest_dropped": {"PY2RS052", "PY2RS053"},
     "neg_optional_narrowing": {"PY2RS019"},
     "schema_recursive": {"PY2RS048"},

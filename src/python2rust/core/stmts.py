@@ -5,8 +5,9 @@ from __future__ import annotations
 import ast
 
 from . import fstrings, ir
-from .calls import CallLowerer, expect
+from .calls import expect
 from .emit import expr as expr_text
+from .exceptions import ExceptionLowerer
 from .lowerer import Unsupported, Var, local_name
 from .names import camel
 from .rtypes import (
@@ -30,10 +31,7 @@ from .walrus import hoist_walrus
 ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 # Statements that map to a dedicated TODO code instead of the generic "unsupported statement".
 STMT_CODES = {
-    "Raise": ("PY2RS024", "raise"),
-    "Try": ("PY2RS012", "try/except"),
     "TryStar": ("PY2RS012", "try/except*"),
-    "With": ("PY2RS025", "with"),
     "AsyncWith": ("PY2RS025", "async with"),
     "AsyncFor": ("PY2RS011", "async for"),
     "FunctionDef": ("PY2RS026", "nested function"),
@@ -41,8 +39,6 @@ STMT_CODES = {
     "ClassDef": ("PY2RS026", "nested class"),
     "Global": ("PY2RS028", "global"),
     "Nonlocal": ("PY2RS028", "nonlocal"),
-    "Import": ("PY2RS010", "import inside a function"),
-    "ImportFrom": ("PY2RS010", "import inside a function"),
 }
 MUTABLE_TYPES = ("Vec", MAP, SET)
 
@@ -53,7 +49,7 @@ def _root(node: ast.expr) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 
-class StmtLowerer(CallLowerer):
+class StmtLowerer(ExceptionLowerer):
     def __init__(self, *a, **kw) -> None:
         super().__init__(*a, **kw)
         self.hoisted: dict[str, Var] = {}
@@ -127,6 +123,24 @@ class StmtLowerer(CallLowerer):
         return f"tmp{self._tmp}"
 
     # -- simple statements ----------------------------------------------------------------
+    def _import(self, s: ast.Import | ast.ImportFrom) -> list[ir.RStmt]:
+        """A function-local import is fine when the type system or the library map consumes it."""
+        module = getattr(s, "module", None) or ""
+        for a in s.names:
+            full = f"{module}.{a.name}" if isinstance(s, ast.ImportFrom) else a.name
+            mod, name = (module, a.name) if isinstance(s, ast.ImportFrom) else (a.name, "")
+            if not self.ctx.import_consumed(mod, name):
+                raise Unsupported("PY2RS010", f"import {full} inside a function", s)
+            local = a.asname or (a.name if name else a.name.split(".")[0])
+            self.ctx.imports.setdefault(local, full if name else mod)
+        return []
+
+    def st_Import(self, s: ast.Import) -> list[ir.RStmt]:
+        return self._import(s)
+
+    def st_ImportFrom(self, s: ast.ImportFrom) -> list[ir.RStmt]:
+        return self._import(s)
+
     def st_Pass(self, s: ast.Pass) -> list[ir.RStmt]:
         return []
 
@@ -145,10 +159,16 @@ class StmtLowerer(CallLowerer):
         if s.value is None or (
             isinstance(s.value, ast.Constant) and s.value.value is None and self.ret == UNIT
         ):
+            if self.fallible:
+                return [ir.Return(self._ok(ir.Lit(kind="unit")), tail)]
             return [] if tail else [ir.Return(None)]
         if self.ret == UNIT:
             raise Unsupported("PY2RS038", "return with a value in a function returning None", s)
-        return [ir.Return(self.coerce(self.expr(s.value), self.ret), tail)]
+        value = self.coerce(self.expr(s.value), self.ret)
+        return [ir.Return(self._ok(value) if self.fallible else value, tail)]
+
+    def _ok(self, value: ir.RExpr) -> ir.RExpr:
+        return ir.Call(func=ir.Path(path="Ok"), args=[value])
 
     def st_Assert(self, s: ast.Assert) -> list[ir.RStmt]:
         args = [self.cond(s.test)]

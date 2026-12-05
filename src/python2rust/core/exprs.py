@@ -155,10 +155,13 @@ class ExprLowerer(Lowerer):
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS036", "arithmetic on operands of unknown type", node)
         if op is ast.Div:
+            fa, fb = self.coerce(a, FLOAT), self.coerce(b, FLOAT)
+            if self.catches("ZeroDivisionError"):
+                return self.question(ir.rt("try_div", fa, fb), FLOAT, node)
             self.drift("PY2RS046", node, "float division")
-            return bin_("/", self.coerce(a, FLOAT), self.coerce(b, FLOAT), FLOAT)
+            return bin_("/", fa, fb, FLOAT)
         if op in (ast.FloorDiv, ast.Mod):
-            return self._floor_op(op, a, b, ty)
+            return self._floor_op(op, a, b, ty, node)
         if op is ast.Pow:
             return self._pow(node, a, b, ty)
         if op in BITS and ty == INT:
@@ -176,12 +179,16 @@ class ExprLowerer(Lowerer):
             return ir.method(a, f"wrapping_{name}", b, ty=INT)
         return ir.rt(name, a, b, ty=INT)
 
-    def _floor_op(self, op: type, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.RExpr:
+    def _floor_op(self, op: type, a: ir.RExpr, b: ir.RExpr, ty: RType, node: ast.AST) -> ir.RExpr:
         floor = op is ast.FloorDiv
         if ty == FLOAT:
             return ir.rt("floordiv_f" if floor else "floormod_f", a, b, ty=FLOAT)
         if nonneg(a) and (ir.lit_int(b) or 0) > 0:
             return bin_("/" if floor else "%", a, b, INT)
+        if self.catches("ZeroDivisionError"):
+            return self.question(
+                ir.rt("try_floordiv" if floor else "try_floormod", a, b), INT, node
+            )
         return ir.rt("floordiv" if floor else "floormod", a, b, ty=INT)
 
     def _pow(self, node: ast.AST, a: ir.RExpr, b: ir.RExpr, ty: RType) -> ir.RExpr:
@@ -408,11 +415,18 @@ class ExprLowerer(Lowerer):
             return self._slice(node, base, node.slice)
         index = self.expr(node.slice)
         tb, ti = peel(base.ty), peel(index.ty)
+        if tb.name == MAP and self.catches("KeyError"):
+            found = ir.method(ir.method(base, "get", self.ref_of(index)), "cloned")
+            absent = ir.Closure(params=[], body=ir.rt("key_error", ir.Ref(operand=ir.dup(index))))
+            return self.question(ir.method(found, "ok_or_else", absent), arg(tb, 1), node)
         if tb.name == MAP:
             return ir.Index(base=base, index=self.ref_of(index), ty=arg(tb, 1))
         if ti != INT and not ti.unknown:
             raise Unsupported("PY2RS038", f"subscript with a {ti.rust()} index", node)
         self.drift("PY2RS045", node, "indexing panics instead of raising IndexError/KeyError")
+        if tb.name == "Vec" and self.catches("IndexError"):
+            checked = ir.rt("try_idx", index, ir.method(ir.dup(base), "len", ty=USIZE))
+            return ir.Index(base=base, index=self.question(checked, USIZE, node), ty=arg(tb))
         if tb.name == "Vec":
             lit = ir.lit_int(index)
             direct = lit is not None and lit >= 0
@@ -465,7 +479,11 @@ class ExprLowerer(Lowerer):
             for i, p in enumerate(a.posonlyargs + a.args):
                 ty = param_types[i] if param_types and i < len(param_types) else UNKNOWN
                 params.append(ir.PVar(self.declare(p.arg, ty).rust))
-            body = self.expr(node.body)
+            self.closure_depth += 1
+            try:
+                body = self.expr(node.body)
+            finally:
+                self.closure_depth -= 1
         finally:
             self.pop()
         return ir.Closure(params=params, body=body, ty=T("Fn"))
@@ -527,8 +545,12 @@ class ExprLowerer(Lowerer):
         gen = node.generators[0]
         it = self.as_iter(self.expr(gen.iter), gen.iter)
         pat = self.bind_target(gen.target, arg(it.ty))
-        conds = [self.cond(c) for c in gen.ifs]
-        elt, ety = self._comp_elt(node)
+        self.closure_depth += 1  # the filter/map bodies below are closures
+        try:
+            conds = [self.cond(c) for c in gen.ifs]
+            elt, ety = self._comp_elt(node)
+        finally:
+            self.closure_depth -= 1
         if conds:
             test = conds[0]
             for c in conds[1:]:

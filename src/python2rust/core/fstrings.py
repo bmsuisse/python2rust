@@ -15,6 +15,8 @@ SPEC = re.compile(r"^(?:(.)?([<>^]))?([+-])?(0)?(\d+)?(?:\.(\d+))?([dfFsxXbo])?$
 def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
     """An expression that yields `str(e)` as a format! argument."""
     ty = peel(e.ty)
+    if ty.name == "rt::PyError":
+        return ir.Attr(base=e, name="message", ty=STR)
     if ty in (STR, INT):
         return e
     if ty == FLOAT:

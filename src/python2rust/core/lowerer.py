@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from . import ir
 from .context import Ctx
 from .names import mangle, snake
+from .raises import is_a, parents
 from .rtypes import (
     BOOL,
     FLOAT,
@@ -89,6 +90,35 @@ class Lowerer:
         self.mutated: set[str] = set()
         self.hoist: set[str] = set()
         self.container_mut: set[str] = set()
+        # exception lowering state (see exceptions.py)
+        self.fallible = False  # the function returns Result<T, rt::PyError>
+        self.try_labels: list[str] = []  # labeled blocks that an error currently breaks out of
+        self.catch_stack: list[set[str]] = []  # exception classes caught by enclosing handlers
+        self.handlers: list[tuple[str, set[str]]] = []  # (variable, kinds) of the enclosing except
+        self.closure_depth = (
+            0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
+        )
+        self._labels = 0
+
+    def catches(self, kind: str) -> bool:
+        """Is `kind` caught by an enclosing `except` (so the operation may be a Result here)?"""
+        table = parents(self.ctx)
+        return not self.closure_depth and any(
+            is_a(kind, c, table) for caught in self.catch_stack for c in caught
+        )
+
+    def question(self, call: ir.RExpr, ty: RType, node: ast.AST) -> ir.RExpr:
+        """Propagate the error of a Result-valued `call`: `?`, or a break to the enclosing try."""
+        if self.closure_depth:
+            raise Unsupported(
+                "PY2RS012", "fallible operation inside a closure or comprehension", node
+            )
+        label = self.try_labels[-1] if self.try_labels else None
+        if label is None and not self.fallible:
+            raise Unsupported(
+                "PY2RS012", "fallible call in a function that cannot return Result", node
+            )
+        return ir.Question(operand=call, label=label, ty=ty, span=call.span)
 
     def sp(self, node: ast.AST | None) -> ir.Span | None:
         return ir.span_of(node, self.ctx.col.file)

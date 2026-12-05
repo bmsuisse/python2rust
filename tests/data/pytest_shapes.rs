@@ -108,11 +108,16 @@ mod tests {
 
     #[test]
     fn test_raises() {
-        rt::assert_raises("IndexError", || {
+        rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try1: {
             first(Vec::new());
+            Ok(())
         });
-        rt::assert_raises("ZeroDivisionError", || {
-            rt::floordiv(add(1, 1), 0);
+        rt::assert_raises(&rt::kinds::ZERO_DIVISION_ERROR, || 'try2: {
+            match rt::try_floordiv(add(1, 1), 0) {
+                Ok(v) => v,
+                Err(e) => break 'try2 Err(e),
+            };
+            Ok(())
         });
     }
 

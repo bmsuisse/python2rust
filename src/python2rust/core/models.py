@@ -14,8 +14,9 @@ from .context import Ctx, EnumInfo, FieldInfo, ModelInfo
 from .exprs import ExprLowerer
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
-from .names import camel, snake, wire_name
-from .rtypes import MAP, SET, RType, option
+from .names import camel, const_name, snake, wire_name
+from .raises import BUILTIN_PARENTS, kind_ref
+from .rtypes import MAP, SET, STR, RType, T, option
 from .schema import ANNOTATED_TYPES, field_items
 from .types import ENUM_DERIVES, TypeMapper, dotted
 
@@ -73,6 +74,8 @@ def classify(ctx: Ctx, node: ast.ClassDef) -> str:
         return "namedtuple"
     if "BaseModel" in bases or any(b in ctx.models for b in bases):
         return "model"
+    if any(b in BUILTIN_PARENTS or b in ctx.exceptions for b in bases):
+        return "exception"
     return "dataclass" if _is_dataclass(node) else "plain"
 
 
@@ -81,6 +84,8 @@ def register_class(ctx: Ctx, node: ast.ClassDef) -> None:
     kind = classify(ctx, node)
     if kind == "enum":
         ctx.enums[node.name] = EnumInfo(camel(node.name))
+    elif kind == "exception":
+        ctx.exceptions[node.name] = _bases(node)[0]
     elif kind != "plain":
         ctx.models[node.name] = ModelInfo(camel(node.name))
 
@@ -95,7 +100,11 @@ def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult
             )
     methods = [s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
     out.methods = len(methods)
-    if kind == "plain":
+    if kind == "exception" and not methods and _only_docstring(node):
+        out.is_model = True
+        out.items.append(_exception_kind(ctx, node))
+        return out
+    if kind in ("plain", "exception"):
         out.items.append(todo_item(ctx, "PY2RS013", node, f"class {node.name}", "class"))
         return out
     out.is_model = True
@@ -104,6 +113,30 @@ def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult
         code = "PY2RS018" if any(_tail(d) in VALIDATORS for d in m.decorator_list) else "PY2RS013"
         out.items.append(todo_item(ctx, code, m, f"method {node.name}.{m.name}", "method"))
     return out
+
+
+def _only_docstring(node: ast.ClassDef) -> bool:
+    return all(
+        isinstance(s, ast.Pass) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+        for s in node.body
+    )
+
+
+def _exception_kind(ctx: Ctx, node: ast.ClassDef) -> ir.Item:
+    """`class E(Base): pass` -> a node of the static exception-kind tree (see python2rust-rt)."""
+    parent = kind_ref(ctx, _bases(node)[0])
+    parent_ref = ir.Ref(operand=ir.Path(path=str(parent)))
+    value = ir.StructLit(
+        name="rt::ExcKind",
+        fields=[
+            ("name", ir.lit("str", node.name, STR)),
+            ("parent", ir.Call(func=ir.Path(path="Some"), args=[parent_ref])),
+        ],
+    )
+    return ir.Const(
+        const_name(node.name), T("rt::ExcKind"), value, "static_plain", "pub ",
+        docstring(node.body)[0], span=ir.span_of(node, ctx.col.file),
+    )  # fmt: skip
 
 
 def lower_newtype(ctx: Ctx, mapper: TypeMapper, node: ast.Assign) -> list[ir.Item]:

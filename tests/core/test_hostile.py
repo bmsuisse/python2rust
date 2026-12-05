@@ -26,9 +26,8 @@ def test_empty_and_odd_files(source: str) -> None:
 def test_pep758_except_without_parentheses_parses() -> None:
     src = "def f(s: str) -> int:\n    try:\n        return int(s)\n    except ValueError, TypeError:\n        return 0\n"
     r = translate_source(src, "p.py")
-    assert not any(d.code == "PY2RS001" for d in r.diagnostics) and {t.code for t in r.todos} == {
-        "PY2RS012"
-    }
+    assert not any(d.code == "PY2RS001" for d in r.diagnostics) and not r.todos
+    assert "is_a(&rt::kinds::VALUE_ERROR) || " in r.rust
 
 
 def test_deep_nesting_does_not_raise() -> None:

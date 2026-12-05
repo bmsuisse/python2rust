@@ -19,4 +19,5 @@ pub fn root(x: f64) -> f64 {
 
 pub fn dump(x: i64) -> String {
     todo!("python2rust t78b2a10d PY2RS004: unresolved name json at neg_imports.py:14");
+    unreachable!("dump: the body ended without a return");
 }

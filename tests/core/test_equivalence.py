@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import types
 import typing
 from pathlib import Path
@@ -22,6 +23,7 @@ from python2rust.core.diagnostics import rust_escape
 
 pytestmark = pytest.mark.rustc
 PANIC = "PANIC"  # Python raises, Rust panics
+ERR = "ERR:"  # Python raised / Rust returned Err of this exception class
 OVERFLOW = "OVERFLOW"  # Python returns a bigint, Rust (checked ints) panics: divergence is detected
 BIG = 2**62
 WORDS = ["pear", "fig", "apple", "kiwi", "plum", "date", "lime"]
@@ -94,10 +96,30 @@ CASES: list[tuple[str, list[Any], Any]] = [  # (function, python args, expected 
 ]  # fmt: skip
 
 
-def _load_reference() -> types.ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "equiv_semantics_ref", DATA / "equiv_semantics.py"
-    )
+EXC_CASES: list[tuple[str, list[Any], Any]] = [
+    ("first", [[1, 2]], 1), ("first", [[]], -1),
+    ("by_key", [{"a": 1}, "a"], 1), ("by_key", [{"a": 1}, "z"], -2),
+    ("divide", [7, 2], 3), ("divide", [7, 0], 0), ("divide", [-7, 2], -4),
+    ("ratio", [1.0, 2.0], 0.5), ("ratio", [1.0, 0.0], -1.0),
+    ("number", ["1.5"], 1.5), ("number", ["x"], -1.0),
+    ("with_else", ["5"], "int 5"), ("with_else", ["x"], "bad"),
+    ("boom", [0], "ERR:AppError"), ("boom", [1], "ERR:Timeout"), ("boom", [2], "ERR:KeyError"), ("boom", [3], 3),
+    ("classify", [0], "app:zero"), ("classify", [1], "timeout"), ("classify", [2], "lookup-or-value"),
+    ("classify", [3], "fine"),
+    ("chained", [0], "ERR:ValueError"), ("chained", [3], 3), ("chained", [2], "ERR:KeyError"),
+    ("wrapped_cause", [2], "ERR:RuntimeError"), ("wrapped_cause", [0], "ERR:AppError"), ("wrapped_cause", [5], 5),
+    ("reraise", [1], "ERR:Timeout"), ("reraise", [0], -1), ("reraise", [2], "ERR:KeyError"), ("reraise", [4], 4),
+    ("nested", [6, 3], "2!"), ("nested", [1, 0], "zcaught"),
+    ("cleanup", [0], "handler finally"), ("cleanup", [3], "body else finally"), ("cleanup", [2], "ERR:KeyError"),
+    ("finally_propagates", [3], 1), ("finally_propagates", [0], "ERR:AppError"),
+    ("suppressed", [{"a": 1, "b": 2}], 3), ("suppressed", [{"a": 1}], 1), ("suppressed", [{}], 0),
+    ("is_instance", [0], True), ("is_instance", [2], False), ("is_instance", [3], False),
+    ("no_return", [5], 5), ("no_return", [-1], None),
+]  # fmt: skip
+
+
+def _load_reference(stem: str = "equiv_semantics") -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(f"{stem}_ref", DATA / f"{stem}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -131,56 +153,91 @@ def rust_value(value: Any, ann: Any) -> str:
 def expected(ref: types.ModuleType, name: str, args: list[Any]) -> str:
     try:
         return json.dumps(getattr(ref, name)(*args), ensure_ascii=False)
-    except Exception:
-        return PANIC
+    except Exception as exc:
+        return f"{ERR}{type(exc).__name__}"
 
 
 def canonical(text: str) -> str:
-    return text if text == PANIC else json.dumps(json.loads(text), ensure_ascii=False)
+    return (
+        text
+        if text == PANIC or text.startswith(ERR)
+        else json.dumps(json.loads(text), ensure_ascii=False)
+    )
 
 
-def _harness() -> str:
-    ref = _load_reference()
-    lines = ["use indexmap::IndexMap;", "mod equiv_semantics;", "fn main() {"]
-    for name, args, _ in CASES:
+def agrees(got: str, want: str) -> bool:
+    """A Rust Err must name Python's exception class; a panic stands for builtin-operation errors."""
+    if want.startswith(ERR) and got == PANIC:
+        return True
+    return canonical(got) == canonical(want)
+
+
+def _harness(stem: str, cases: list[tuple[str, list[Any], Any]], fallible: set[str]) -> str:
+    ref = _load_reference(stem)
+    lines = ["use indexmap::IndexMap;", f"mod {stem};", "fn main() {"]
+    for name, args, _ in cases:
         hints = typing.get_type_hints(getattr(ref, name))
         params = [p for p in hints if p != "return"]
         call = ", ".join(rust_value(a, hints[p]) for a, p in zip(args, params, strict=False))
+        invoke = f"{stem}::{name}({call})"
+        if name in fallible:
+            body = f'match {invoke} {{ Ok(v) => serde_json::to_string(&v).unwrap(), Err(e) => format!("{ERR}{{}}", e.kind.name) }}'
+        else:
+            body = f"serde_json::to_string(&{invoke}).unwrap()"
         lines.append(
-            f'    println!("{{}}", std::panic::catch_unwind(|| serde_json::to_string(&equiv_semantics::{name}({call})).unwrap())'
-            f'.unwrap_or_else(|_| "{PANIC}".to_string()));'
+            f'    println!("{{}}", std::panic::catch_unwind(|| {body}).unwrap_or_else(|_| "{PANIC}".to_string()));'
         )
     return "\n".join(lines) + "\n}\n"
 
 
+MODULES = {"equiv_semantics": CASES, "exc_flow": EXC_CASES}
+
+
 @pytest.mark.parametrize("release", [False, True], ids=["debug", "release"])
-def test_rust_agrees_with_python(release: bool, tmp_path: Path, target_dir: Path) -> None:
+@pytest.mark.parametrize("stem", list(MODULES))
+def test_rust_agrees_with_python(
+    stem: str, release: bool, tmp_path: Path, target_dir: Path
+) -> None:
     """Checked integers must behave identically in debug and release (no silent wrapping)."""
-    ref = _load_reference()
-    source = (DATA / "equiv_semantics.py").read_text(encoding="utf-8")
-    result = translate_source(source, "equiv_semantics.py", Config())
+    cases = MODULES[stem]
+    ref = _load_reference(stem)
+    source = (DATA / f"{stem}.py").read_text(encoding="utf-8")
+    result = translate_source(source, f"{stem}.py", Config())
     assert not result.todos, [(t.code, t.line, t.python_snippet) for t in result.todos]
-    out = run_binary({"equiv_semantics": result.rust}, _harness(), tmp_path, target_dir, release)
-    assert len(out) == len(CASES), out
+    fallible = set(re.findall(r"pub fn (\w+)\([^)]*\) -> Result<", result.rust))
+    out = run_binary(
+        {stem: result.rust}, _harness(stem, cases, fallible), tmp_path, target_dir, release
+    )
+    assert len(out) == len(cases), out
     mismatches = []
-    for (name, args, hand), got in zip(CASES, out, strict=True):
+    for (name, args, hand), got in zip(cases, out, strict=True):
         want = expected(ref, name, args)
         if hand == OVERFLOW:  # Python succeeds; the Rust side must refuse instead of wrapping
-            assert want != PANIC, (name, args)
+            assert not want.startswith(ERR), (name, args)
             want = PANIC
+        elif hand == PANIC:
+            assert want.startswith(ERR), (name, args, want)
+        elif isinstance(hand, str) and hand.startswith(ERR):
+            assert want == hand, (name, args, hand, want)
         elif hand is not None:  # hand-computed value must equal what Python itself says
-            hand_json = json.dumps(hand, ensure_ascii=False) if hand != PANIC else PANIC
-            assert canonical(hand_json) == canonical(want), (name, args, hand, want)
-        if canonical(got) != canonical(want):
+            assert canonical(json.dumps(hand, ensure_ascii=False)) == canonical(want), (
+                name,
+                args,
+                hand,
+                want,
+            )
+        if not agrees(got, want):
             mismatches.append((name, args, got, want))
     assert not mismatches, "\n".join(map(str, mismatches[:15]))
 
 
-def test_every_reference_function_has_cases() -> None:
-    ref = _load_reference()
+@pytest.mark.parametrize("stem", list(MODULES))
+def test_every_reference_function_has_cases(stem: str) -> None:
+    ref = _load_reference(stem)
     funcs = {
         n
         for n, f in vars(ref).items()
         if isinstance(f, types.FunctionType) and f.__module__ == ref.__name__
     }
-    assert funcs <= {c[0] for c in CASES}, funcs - {c[0] for c in CASES}
+    covered = {c[0] for c in MODULES[stem]}
+    assert funcs <= covered, funcs - covered

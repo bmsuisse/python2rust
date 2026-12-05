@@ -5,4 +5,5 @@ pub fn shape(p: (i64, i64)) -> i64 {
     todo!(
         "python2rust tb24242a1 PY2RS020: match on a value of type (i64, i64) at neg_match_class.py:2"
     );
+    unreachable!("shape: the body ended without a return");
 }

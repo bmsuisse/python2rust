@@ -8,6 +8,7 @@ from . import fstrings, ir
 from .context import FuncSig, ModelInfo, ParamSig
 from .exprs import ExprLowerer
 from .lowerer import Unsupported, bin_, int_lit, not_
+from .raises import kind_ref
 from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel
 from .types import dotted
 
@@ -67,6 +68,8 @@ class CallLowerer(ExprLowerer):
                 if isinstance(a, ir.Lit) and a.kind in ("int", "float"):
                     a.suffixed = True
             return ir.Call(func=self.var(var), args=args)
+        if name == "isinstance" and len(node.args) == 2 and not node.keywords:
+            return self._isinstance(node)
         if name in self.ctx.sigs:
             return self._call_local(node, self.ctx.sigs[name])
         model = self.ctx.models.get(name)
@@ -90,6 +93,31 @@ class CallLowerer(ExprLowerer):
             return self._library(node, entry)
         raise Unsupported("PY2RS019", f"call to unknown function {name}()", node)
 
+    def _isinstance(self, node: ast.Call) -> ir.RExpr:
+        """`isinstance(e, ValueError)` for a caught exception: an `is_a` test on the kind tree."""
+        subject = self.expr(node.args[0])
+        classes = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
+        names = [dotted(c).split(".")[-1] for c in classes]
+        if peel(subject.ty).name != "rt::PyError" or any(
+            kind_ref(self.ctx, n) is None for n in names
+        ):
+            raise Unsupported("PY2RS019", "isinstance() on this value", node)
+        tests: list[ir.RExpr] = [
+            ir.method(
+                subject if i == 0 else ir.dup(subject),
+                "is_a",
+                ir.Ref(
+                    operand=ir.Path(path=str(kind_ref(self.ctx, n))), ty=T("&", T("rt::ExcKind"))
+                ),
+                ty=BOOL,
+            )
+            for i, n in enumerate(names)
+        ]
+        out = tests[0]
+        for t in tests[1:]:
+            out = bin_("||", out, t, BOOL)
+        return out
+
     def _library(self, node: ast.Call, entry: dict[str, str]) -> ir.RExpr:
         if node.keywords:
             raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
@@ -99,11 +127,12 @@ class CallLowerer(ExprLowerer):
 
     def _call_local(self, node: ast.Call, sig: FuncSig) -> ir.RExpr:
         bound = self._bind(node, sig)
-        return ir.Call(
+        call = ir.Call(
             func=ir.Path(path=sig.rust),
             args=[self._pass(p, bound[p.name]) for p in sig.params],
             ty=sig.ret,
         )
+        return self.question(call, sig.ret, node) if sig.fallible else call
 
     def _bind(self, node: ast.Call, sig: FuncSig) -> dict[str, ir.RExpr]:
         plain = [p for p in sig.params if p.kind in ("pos", "kwonly")]
@@ -367,6 +396,8 @@ class CallLowerer(ExprLowerer):
     def b_int(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         x = self._argc(node, args, 1)[0]
         ty = peel(x.ty)
+        if ty == STR and self.catches("ValueError"):
+            return self.question(ir.rt("try_int", self.as_str(x)), INT, node)
         if ty == STR:
             self.drift("PY2RS045", node, "int(str) panics instead of raising ValueError")
             parsed = ir.method(ir.method(x, "trim"), "parse", ty=UNKNOWN, turbofish=INT)
@@ -383,6 +414,8 @@ class CallLowerer(ExprLowerer):
     def b_float(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         x = self._argc(node, args, 1)[0]
         ty = peel(x.ty)
+        if ty == STR and self.catches("ValueError"):
+            return self.question(ir.rt("try_float", self.as_str(x)), FLOAT, node)
         if ty == STR:
             self.drift("PY2RS045", node, "float(str) panics instead of raising ValueError")
             parsed = ir.method(ir.method(x, "trim"), "parse", ty=UNKNOWN, turbofish=FLOAT)

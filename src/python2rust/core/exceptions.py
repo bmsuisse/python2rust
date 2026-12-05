@@ -1,0 +1,245 @@
+"""raise / try / except / else / finally / `with suppress` -> Result values and labeled blocks.
+
+A `try` body is a labeled block `'tryN: { ... Ok(()) }` yielding `Result<(), rt::PyError>`; a raise,
+or a fallible call inside it, is `break 'tryN Err(..)`, so `return`/`break`/`continue` in the body
+keep working natively. After the block a `match` runs the handlers (`Err(e) if e.is_a(&K)`), the
+`else` clause (the `Ok` arm) and propagates anything else (`return Err(e)`, or a break to the next
+enclosing try). `finally` runs after the handler `match` and before the error propagates; it is
+unsupported (a TODO) when the try, its handlers or its else contain `return`/`break`/`continue`,
+and, like all drop-style cleanup, it does not run on a panic. Exception kinds form the static tree
+in `python2rust-rt` (`ExcKind`); `except A, B` is `is_a` guards, so base classes catch subclasses.
+"""
+
+from __future__ import annotations
+
+import ast
+
+from . import ir
+from .calls import CallLowerer
+from .lowerer import Unsupported, local_name
+from .raises import class_name, handler_kinds, kind_ref, parents
+from .rtypes import BOOL, UNIT, RType, T
+from .types import dotted
+
+PYERR = T("rt::PyError")
+RESULT_UNIT = T("Result", UNIT, PYERR)
+
+
+def _ok(value: ir.RExpr) -> ir.RExpr:
+    return ir.Call(func=ir.Path(path="Ok"), args=[value], ty=T("Result", value.ty, PYERR))
+
+
+def _err(value: ir.RExpr) -> ir.RExpr:
+    return ir.Call(func=ir.Path(path="Err"), args=[value])
+
+
+def _has_exit(stmts: list[ast.stmt], in_loop: bool = False) -> bool:
+    """Does `stmts` contain a return, or a break/continue that leaves them?"""
+    for st in stmts:
+        for node in ast.walk(st):
+            if isinstance(node, ast.Return):
+                return True
+        if isinstance(st, ast.Break | ast.Continue) and not in_loop:
+            return True
+        loop = isinstance(st, ast.For | ast.While | ast.AsyncFor)
+        for fld in ("body", "orelse", "finalbody"):
+            inner = getattr(st, fld, None)
+            if isinstance(inner, list) and _has_exit(inner, in_loop or (loop and fld == "body")):
+                return True
+        for h in getattr(st, "handlers", []):
+            if _has_exit(h.body, in_loop):
+                return True
+    return False
+
+
+class ExceptionLowerer(CallLowerer):
+    def scoped(self, stmts: list[ast.stmt], after: int) -> list[ir.RStmt]:
+        raise NotImplementedError
+
+    def block(self, stmts: list[ast.stmt], tail: bool = False, after: int = 0) -> list[ir.RStmt]:
+        raise NotImplementedError
+
+    # -- helpers ----------------------------------------------------------------------------
+    def kind_expr(self, name: str | None, node: ast.AST) -> ir.RExpr:
+        path = kind_ref(self.ctx, name) if name else None
+        if path is None:
+            raise Unsupported(
+                "PY2RS024", f"unknown exception class {name}: add it to exception_map", node
+            )
+        return ir.Ref(operand=ir.Path(path=path), ty=T("&", T("rt::ExcKind")))
+
+    def propagate(self, err: ir.RExpr, node: ast.AST) -> ir.RStmt:
+        if self.try_labels:
+            return ir.Break(label=self.try_labels[-1], value=_err(err))
+        if not self.fallible:
+            raise Unsupported(
+                "PY2RS024", "an exception escapes a function that is not fallible", node
+            )
+        return ir.Return(_err(err))
+
+    def unhandled(self, err: ir.RExpr, node: ast.AST) -> ir.RStmt:
+        """Propagate `err`; in a function that cannot fail it is unreachable, so it is a panic."""
+        if self.try_labels or self.fallible:
+            return self.propagate(err, node)
+        macro = ir.Macro(name="panic", args=[err], template="unhandled exception: {}")
+        return ir.ExprS(macro)
+
+    def _message(self, exc: ast.expr) -> ir.RExpr:
+        if not isinstance(exc, ast.Call) or not exc.args:
+            return ir.lit("str", "", ir.UNKNOWN)
+        if len(exc.args) > 1 or exc.keywords:
+            raise Unsupported("PY2RS024", "exception with several arguments or keywords", exc)
+        arg0 = self.expr(exc.args[0])
+        shown = self._shown(arg0, exc)
+        return shown
+
+    def _shown(self, e: ir.RExpr, node: ast.AST) -> ir.RExpr:
+        from .fstrings import display
+        from .rtypes import INT, peel
+
+        shown = display(self, e, node)
+        return ir.method(shown, "to_string", ty=ir.UNKNOWN) if peel(e.ty) == INT else shown
+
+    # -- raise -------------------------------------------------------------------------------
+    def st_Raise(self, s: ast.Raise) -> list[ir.RStmt]:
+        if s.exc is None:
+            if not self.handlers:
+                raise Unsupported("PY2RS024", "bare raise outside an except block", s)
+            return [self.propagate(ir.Var(name=self.handlers[-1][0], ty=PYERR), s)]
+        if isinstance(s.exc, ast.Name) and (var := self.lookup(s.exc.id)) and var.ty == PYERR:
+            return [self.propagate(self.var(var), s)]  # `raise e` re-raises the caught error
+        name = class_name(s.exc)
+        err: ir.RExpr = ir.Call(
+            func=ir.Path(path="rt::PyError::new"),
+            args=[self.kind_expr(name, s), self._message(s.exc)],
+            ty=PYERR,
+        )
+        if s.cause is not None and not (
+            isinstance(s.cause, ast.Constant) and s.cause.value is None
+        ):
+            cause = self.expr(s.cause)
+            if cause.ty != PYERR:
+                raise Unsupported("PY2RS024", "`raise ... from` needs a caught exception", s)
+            err = ir.method(err, "with_cause", cause, ty=PYERR)
+        return [self.propagate(err, s)]
+
+    # -- try ---------------------------------------------------------------------------------
+    def _next_label(self) -> int:
+        self._labels += 1
+        return self._labels
+
+    def _handler_guard(self, var: str, kinds: list[str] | None, node: ast.AST) -> ir.RExpr | None:
+        if kinds is None:
+            return None
+        tests = [
+            ir.method(ir.Var(name=var, ty=PYERR), "is_a", self.kind_expr(k, node), ty=BOOL)
+            for k in kinds
+        ]
+        out = tests[0]
+        for t in tests[1:]:
+            out = ir.Bin(op="||", left=out, right=t, ty=BOOL)
+        return out
+
+    def st_Try(self, s: ast.Try) -> list[ir.RStmt]:
+        n = self._next_label()
+        label, rname = f"try{n}", f"res{n}"
+        table = parents(self.ctx)
+        pairs = [(h, handler_kinds(h)) for h in s.handlers]
+        guarded: set[str] = set()
+        for h, kinds in pairs:
+            for k in kinds if kinds is not None else ["BaseException"]:
+                if k not in table and k not in self.ctx.cfg.exception_map:
+                    raise Unsupported("PY2RS012", f"unknown exception class {k} in except", h)
+                guarded.add(k)
+        if s.finalbody and _has_exit(
+            [*s.body, *s.orelse, *(b for h in s.handlers for b in h.body)]
+        ):
+            raise Unsupported(
+                "PY2RS012", "try/finally containing return, break or continue", s,
+                hint="the finally block would be skipped on that exit; restructure or port by hand",
+            )  # fmt: skip
+        self.try_labels.append(label)
+        self.catch_stack.append(guarded)
+        try:
+            body = self.scoped(s.body, s.lineno)
+        finally:
+            self.try_labels.pop()
+            self.catch_stack.pop()
+        block = ir.BlockX(stmts=body, tail=_ok(ir.Lit(kind="unit")), label=label, ty=RESULT_UNIT)
+        stmts: list[ir.RStmt] = [ir.Let(ir.PVar(rname), RESULT_UNIT, block)]
+        hlabel = f"hdl{n}"
+        if s.finalbody:
+            self.try_labels.append(hlabel)  # errors in handlers/else must still run `finally`
+        try:
+            arms = self._arms(s, n, pairs)
+        finally:
+            if s.finalbody:
+                self.try_labels.pop()
+        match = ir.MatchS(ir.Var(name=rname, ty=RESULT_UNIT), arms)
+        if not s.finalbody:
+            return [*stmts, match]
+        hblock = ir.BlockX(
+            stmts=[match], tail=_ok(ir.Lit(kind="unit")), label=hlabel, ty=RESULT_UNIT
+        )
+        out = f"out{n}"
+        fin = self.scoped(s.finalbody, s.body[-1].end_lineno or s.lineno)
+        rethrow = ir.MatchS(
+            ir.Var(name=out, ty=RESULT_UNIT),
+            [
+                ir.Arm(
+                    ir.PExpr(_err(ir.Var(name="e"))),
+                    [self.unhandled(ir.Var(name="e", ty=PYERR), s)],
+                ),
+                ir.Arm(ir.PWild(), []),
+            ],
+        )
+        return [*stmts, ir.Let(ir.PVar(out), RESULT_UNIT, hblock), *fin, rethrow]
+
+    def _arms(
+        self, s: ast.Try, n: int, pairs: list[tuple[ast.ExceptHandler, list[str] | None]]
+    ) -> list[ir.Arm]:
+        ok_body = self.scoped(s.orelse, s.body[-1].end_lineno or s.lineno) if s.orelse else []
+        arms = [ir.Arm(ir.PExpr(_ok(ir.Lit(kind="unit"))), ok_body)]
+        for i, (h, kinds) in enumerate(pairs):
+            var = local_name(h.name) if h.name else f"err{n}_{i}"
+            self.push()
+            try:
+                if h.name:
+                    self.declare(h.name, PYERR)
+                self.handlers.append((var, set(kinds or ["BaseException"])))
+                body = self.block(h.body, after=h.lineno)
+            finally:
+                self.handlers.pop()
+                self.pop()
+            guard = self._handler_guard(var, kinds, h)
+            arms.append(ir.Arm(ir.PExpr(_err(ir.Var(name=var))), body, guard))
+        last = f"e{n}"
+        tail = self.unhandled(ir.Var(name=last, ty=PYERR), s)
+        arms.append(ir.Arm(ir.PExpr(_err(ir.Var(name=last))), [tail]))
+        return arms
+
+    # -- with --------------------------------------------------------------------------------
+    def st_With(self, s: ast.With) -> list[ir.RStmt]:
+        item = s.items[0].context_expr if len(s.items) == 1 else None
+        if (
+            isinstance(item, ast.Call)
+            and dotted(item.func).split(".")[-1] == "suppress"
+            and item.args
+        ):
+            handler = ast.ExceptHandler(
+                type=item.args[0]
+                if len(item.args) == 1
+                else ast.Tuple(elts=list(item.args), ctx=ast.Load()),
+                name=None,
+                body=[ast.Pass()],
+            )
+            node = ast.Try(body=s.body, handlers=[handler], orelse=[], finalbody=[])
+            ast.copy_location(node, s)
+            ast.copy_location(handler, s)
+            ast.fix_missing_locations(node)
+            return self.st_Try(node)
+        raise Unsupported("PY2RS025", "with (only contextlib.suppress is lowered)", s)
+
+
+def result_of(ty: RType) -> RType:
+    return T("Result", ty, PYERR)

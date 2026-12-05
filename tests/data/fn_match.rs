@@ -13,6 +13,7 @@ pub fn command(cmd: String) -> i64 {
             return 0;
         }
     }
+    unreachable!("command: the body ended without a return");
 }
 
 pub fn code(n: i64) -> String {
@@ -30,6 +31,7 @@ pub fn code(n: i64) -> String {
             return format!("big {}", other);
         }
     }
+    unreachable!("code: the body ended without a return");
 }
 
 pub fn flag(b: bool) -> i64 {
@@ -41,4 +43,5 @@ pub fn flag(b: bool) -> i64 {
             return 0;
         }
     }
+    unreachable!("flag: the body ended without a return");
 }

@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import doctest
 import itertools
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypedDict
 
@@ -55,20 +56,6 @@ BUILTIN_FIXTURES = frozenset(
     ]
 )
 DROPPING_MARKS = frozenset({"skip", "skipif", "xfail", "asyncio", "anyio", "usefixtures"})
-RAISABLE = frozenset(
-    [
-        "Exception",
-        "BaseException",
-        "LookupError",
-        "ArithmeticError",
-        "IndexError",
-        "KeyError",
-        "ValueError",
-        "ZeroDivisionError",
-        "OverflowError",
-        "TypeError",
-    ]
-)
 UNITTEST_ASSERTS = {
     "assertEqual": "{0} == {1}", "assertEquals": "{0} == {1}", "assertNotEqual": "{0} != {1}",
     "assertTrue": "{0}", "assertFalse": "not {0}", "assertIsNone": "{0} is None",
@@ -126,9 +113,8 @@ def is_test_class(node: ast.stmt) -> bool:
     return node.name.startswith("Test") or "TestCase" in bases
 
 
-def _static(text: str) -> ir.RExpr:
-    """A `&'static str` argument (not a String)."""
-    return ir.Ref(operand=ir.lit("str", text, ir.UNKNOWN), elide=True)
+def _ok_unit() -> ir.RExpr:
+    return ir.Call(func=ir.Path(path="Ok"), args=[ir.Lit(kind="unit")])
 
 
 class TestLowerer(StmtLowerer):
@@ -208,23 +194,27 @@ class TestLowerer(StmtLowerer):
         if s.items[0].optional_vars is not None or not ctx_expr.args:
             raise Unsupported("PY2RS052", "pytest.raises(...) as excinfo / without an exception", s)
         kind = dotted(ctx_expr.args[0]).split(".")[-1]
-        if kind not in RAISABLE:
-            raise Unsupported(
-                "PY2RS024",
-                f"pytest.raises({kind}): user exception classes need exception lowering",
-                s,
-            )
         if any(k.arg == "match" for k in ctx_expr.keywords):
             self.ctx.col.drift(
                 "PY2RS053", s, "pytest.raises(match=...): the message is not checked"
             )
-        self.push()
+        return [ir.ExprS(self._raises_call(kind, s, lambda: self.scoped(s.body, s.lineno)))]
+
+    def _raises_call(
+        self, kind: str, node: ast.AST, body: Callable[[], list[ir.RStmt]]
+    ) -> ir.RExpr:
+        """`rt::assert_raises(&KIND, || 'try: { body; Ok(()) })`: the body is lowered like a try body."""
+        kind_ref = self.kind_expr(kind, node)
+        label = f"try{self._next_label()}"
+        self.try_labels.append(label)
+        self.catch_stack.append({kind})
         try:
-            body = self.block(s.body, after=s.lineno)
+            stmts = body()
         finally:
-            self.pop()
-        closure = ir.Closure(params=[], body=ir.BlockX(stmts=body, tail=None))
-        return [ir.ExprS(ir.rt("assert_raises", _static(kind), closure, ty=UNIT))]
+            self.try_labels.pop()
+            self.catch_stack.pop()
+        done = ir.BlockX(stmts=stmts, tail=_ok_unit(), label=label)
+        return ir.rt("assert_raises", kind_ref, ir.Closure(params=[], body=done), ty=UNIT)
 
     # -- unittest.TestCase methods -----------------------------------------------------------
     def expr_Call(self, node: ast.Call) -> ir.RExpr:
@@ -262,21 +252,9 @@ class TestLowerer(StmtLowerer):
             return self._lower_assert(node, cmp)
         if name in ("assertRaises", "assertRaisesRegex") and len(node.args) >= 2:
             kind = dotted(node.args[0]).split(".")[-1]
-            if kind not in RAISABLE:
-                raise Unsupported(
-                    "PY2RS024",
-                    f"assertRaises({kind}): user exception classes need exception lowering",
-                    node,
-                )
             call = ast.Call(func=node.args[1], args=node.args[2:], keywords=[])
             ast.copy_location(call, node)
-            body = ir.BlockX(stmts=[ir.ExprS(self.expr(call))], tail=None)
-            return ir.rt(
-                "assert_raises",
-                _static(kind),
-                ir.Closure(params=[], body=body),
-                ty=UNIT,
-            )
+            return self._raises_call(kind, node, lambda: [ir.ExprS(self.expr(call))])
         raise Unsupported("PY2RS052", f"unittest method self.{name}()", node)
 
     def _synth_assert(self, node: ast.Call, template: str, args: list[ast.expr]) -> ir.RExpr:

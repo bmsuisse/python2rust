@@ -7,9 +7,10 @@ pub fn add(a: i64, b: i64) -> i64 {
     rt::add(a, b)
 }
 
-fn py2rs_todo_t045aace5() {
-    todo!("python2rust t045aace5 PY2RS013: class Boom at pytest_dropped.py:8")
-}
+pub static BOOM: rt::ExcKind = rt::ExcKind {
+    name: "Boom",
+    parent: Some(&rt::kinds::EXCEPTION),
+};
 
 #[cfg(test)]
 mod tests {
@@ -41,15 +42,20 @@ mod tests {
 
     #[test]
     fn test_user_exception() {
-        todo!(
-            "python2rust tbd18d9a3 PY2RS024: pytest.raises(Boom): user exception classes need exception lowering at pytest_dropped.py:30"
-        );
+        rt::assert_raises(&BOOM, || 'try1: {
+            add(1, 1);
+            Ok(())
+        });
     }
 
     #[test]
     fn test_match_is_weaker() {
-        rt::assert_raises("ZeroDivisionError", || {
-            rt::floordiv(add(1, 1), 0);
+        rt::assert_raises(&rt::kinds::ZERO_DIVISION_ERROR, || 'try1: {
+            match rt::try_floordiv(add(1, 1), 0) {
+                Ok(v) => v,
+                Err(e) => break 'try1 Err(e),
+            };
+            Ok(())
         });
     }
 

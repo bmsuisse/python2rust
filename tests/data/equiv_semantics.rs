@@ -358,6 +358,7 @@ pub fn match_cmd(cmd: String) -> i64 {
             return 0;
         }
     }
+    unreachable!("match_cmd: the body ended without a return");
 }
 
 pub fn first_word_len(s: String) -> i64 {

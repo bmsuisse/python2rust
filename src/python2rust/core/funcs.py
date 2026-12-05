@@ -14,6 +14,7 @@ from .rtypes import MAP, SET, STR, UNIT, RType, T
 from .stmts import StmtLowerer
 from .types import TypeMapper
 
+DEFAULTABLE = {"String", "i64", "f64", "bool", "Vec", "IndexMap", "IndexSet", "Option"}
 MUTABLE_DEFAULTS = (ast.List, ast.Dict, ast.Set)
 Func = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -169,8 +170,9 @@ def lower_function(
         ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable)
         for p in sig.params
     ]
+    ret = T("Result", sig.ret, T("rt::PyError")) if sig.fallible else sig.ret
     fn = ir.Function(
-        sig.rust, params, sig.ret, body, doc, "pub ",
+        sig.rust, params, ret, body, doc, "pub ",
         isinstance(node, ast.AsyncFunctionDef), span=ir.span_of(node, ctx.col.file),
     )  # fmt: skip
     ownership.apply(fn)
@@ -191,10 +193,31 @@ def _body(
     lw = StmtLowerer(ctx, mapper, sig.ret)
     lw.mutated, lw.hoist, lw.leaky = ana.mutated, ana.hoist, ana.leaky_for
     lw.container_mut = ana.method_mut | ana.attr_mut
+    lw.fallible = sig.fallible
     for p in sig.params:
         lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)
     stmts = lw.block(body, tail=True, after=body[0].lineno - 1 if body else node.lineno)
     decls: list[ir.RStmt] = []
-    for var in lw.hoisted.values():
-        decls.append(ir.Let(ir.PVar(var.rust, True), var.ty if var.ty.name != "?" else None, None))
-    return decls + stmts
+    for py_name, var in lw.hoisted.items():
+        ty = var.ty if var.ty.name != "?" else None
+        init = None
+        if py_name in ana.hoist_default and var.ty.name in DEFAULTABLE:
+            init = ir.Call(func=ir.Path(path="Default::default"), ty=var.ty)
+        decls.append(ir.Let(ir.PVar(var.rust, True), ty, init))
+    done: list[ir.RStmt] = []
+    if sig.ret == UNIT:
+        if sig.fallible:  # falling off the end of a fallible function is `Ok(())`
+            ok_unit = ir.Call(func=ir.Path(path="Ok"), args=[ir.Lit(kind="unit")])
+            done.append(ir.Return(ok_unit, tail=True))
+    elif not (stmts and isinstance(stmts[-1], ir.Return)):
+        done.append(_fall_off_end(lw, sig, node))
+    return decls + stmts + done
+
+
+def _fall_off_end(lw: StmtLowerer, sig: FuncSig, node: Func) -> ir.RStmt:
+    """Python returns None when a function body ends without `return`."""
+    if sig.ret.name == "Option":
+        none = ir.Lit(kind="none", ty=sig.ret)
+        return ir.Return(lw._ok(none) if sig.fallible else none, tail=True)
+    text = f"{node.name}: the body ended without a return"
+    return ir.ExprS(ir.Macro(name="unreachable", template=text))

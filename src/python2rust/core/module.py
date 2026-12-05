@@ -14,6 +14,7 @@ from .funcs import build_sig, convention, docstring, lower_function, todo_item
 from .lowerer import Unsupported
 from .models import lower_class, lower_newtype, register_class
 from .names import camel, const_name
+from .raises import analyze_raises
 from .rtypes import BOOL, FLOAT, INT, STR, T, peel
 from .tests import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
 from .types import TypeMapper, dotted
@@ -245,6 +246,10 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         except Exception as exc:
             slots.append(todo_item(ctx, "PY2RS002", stmt, f"{type(exc).__name__}: {exc}"[:120]))
     propagate_mut(ctx, [s for s in slots if isinstance(s, Deferred)])
+    escapes = analyze_raises(tree, ctx)  # which functions return Result<_, PyError>
+    for slot in slots:
+        if isinstance(slot, Deferred) and isinstance(slot.node, ast.FunctionDef):
+            slot.sig.fallible = bool(escapes.get(slot.node.name))
     for slot in slots:
         if not isinstance(slot, Deferred):
             module.items.append(slot)

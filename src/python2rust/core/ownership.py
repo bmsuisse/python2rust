@@ -35,7 +35,7 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             e.base = expr(e.base, False)
         case ir.Index():
             e.base, e.index = expr(e.base, False), expr(e.index, False)
-        case ir.Deref() | ir.Cast() | ir.Un() | ir.Ref() | ir.CloneX():
+        case ir.Deref() | ir.Cast() | ir.Un() | ir.Ref() | ir.CloneX() | ir.Question():
             e.operand = expr(e.operand, False)
         case ir.Template():
             e.args = [expr(a, True) for a in e.args]
@@ -81,6 +81,8 @@ def block(stmts: list[ir.RStmt]) -> None:
                 s.lhs, s.rhs = expr(s.lhs, False), expr(s.rhs, True)
             case ir.ExprS():
                 s.expr = expr(s.expr, False)
+            case ir.Break():
+                s.value = _opt(s.value, True)
             case ir.Return():
                 keep = isinstance(s.value, ir.Var) and not is_ref(
                     s.value.ty

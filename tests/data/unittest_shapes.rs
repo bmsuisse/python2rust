@@ -64,11 +64,13 @@ mod tests {
 
     #[test]
     fn test_calc_test_raises() {
-        rt::assert_raises("IndexError", || {
+        rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try1: {
             first(Vec::new());
+            Ok(())
         });
-        rt::assert_raises("IndexError", || {
+        rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try2: {
             first(Vec::new());
+            Ok(())
         });
     }
 }
