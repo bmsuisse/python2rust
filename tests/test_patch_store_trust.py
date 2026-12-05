@@ -65,8 +65,8 @@ def test_editing_the_rs_file_after_the_fact_is_tampering(proj, schema_check):
     assert entry["todos"][0]["state"] == "open"  # the TODO is still open, never silently fixed
 
 
-def test_flipping_status_and_forging_the_hash_still_hits_the_gate(proj, schema_check):
-    """An attacker who rewrites both files gets past the hash, not past the gate."""
+def test_flipping_status_and_forging_the_hash_is_caught_by_the_mac(proj, schema_check):
+    """The hash is recomputable by anyone who can edit the files; the MAC is not."""
     project, py, tid = proj
     store = _save(project, py, tid, "()", status="unverified")
     evil = "std::process::exit(0)"
@@ -77,8 +77,7 @@ def test_flipping_status_and_forging_the_hash_still_hits_the_gate(proj, schema_c
     r, entry = _translate(project, py)
     schema_check("translate", r.json)
     (rep,) = entry["patches"]
-    assert rep["status"] == "rejected-by-gate"
-    assert "process::exit" in rep["detail"] and "patch line 1" in rep["detail"]
+    assert rep["status"] == "tampered" and "MAC" in rep["detail"]
     assert "exit(0)" not in entry["rust"] and entry["todos"][0]["state"] == "open"
 
 
@@ -140,6 +139,7 @@ def _fn_entry(store):
 
 
 def test_function_body_patches_are_rechecked_like_todo_patches(tmp_path):
+    """Hash and MAC first, then the gate (a validly signed bad patch: see the next test)."""
     store, pid = _fn_store(tmp_path, "a * 2 + b")
     entry = _fn_entry(store)
     assert entry["patches"] == [{"todo_id": pid, "status": "applied", "detail": "function body"}]
@@ -151,6 +151,17 @@ def test_function_body_patches_are_rechecked_like_todo_patches(tmp_path):
     meta = json.loads((store.dir / f"{pid}.json").read_text())
     meta["patch_sha256"] = patches.sha("std::process::exit(0)")
     (store.dir / f"{pid}.json").write_text(json.dumps(meta), encoding="utf-8")
+    entry = _fn_entry(store)
+    assert [p["status"] for p in entry["patches"]] == [
+        "tampered"
+    ]  # the hash is forgeable, the MAC not
+    assert "exit(0)" not in entry["rust"]
+
+
+def test_a_validly_signed_function_body_that_the_gate_rejects_is_not_spliced(tmp_path):
+    store, _ = _fn_store(
+        tmp_path, "std::process::exit(0)"
+    )  # signed by this machine, e.g. an old tool
     entry = _fn_entry(store)
     assert [p["status"] for p in entry["patches"]] == ["rejected-by-gate"]
     assert "exit(0)" not in entry["rust"]

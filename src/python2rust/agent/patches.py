@@ -23,6 +23,7 @@ from typing import Any
 from python2rust import __version__
 from python2rust.agent import rustlex
 from python2rust.errors import UsageError
+from python2rust.verify import keystore
 from python2rust.verify.check import map_line
 
 STATE_DIR = ".python2rust"
@@ -611,6 +612,25 @@ class PatchStore:
     def exists(self) -> bool:
         return self.dir.is_dir()
 
+    @staticmethod
+    def _signed(todo_id: str, record: dict[str, Any], patch: str) -> bytes:
+        """What the MAC covers: the whole record (status, verified level, snippet and function
+        hashes, author, ...) except the tag itself, the TODO id and the patch body."""
+        body = {k: v for k, v in record.items() if k != "mac"}
+        canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return json.dumps([todo_id, canonical, patch.strip()]).encode()
+
+    def authentic(self, todo_id: str, patch: str, meta: dict[str, Any]) -> bool:
+        """True when the record carries a valid MAC of this machine's secret for exactly this
+        id, body and metadata. Editing any of them, deleting the tag, or copying the store from
+        another machine (another secret) makes it False."""
+        if meta.get("todo_id") != todo_id:
+            return False
+        try:
+            return keystore.verify_mac("patch", self._signed(todo_id, meta, patch), meta.get("mac"))
+        except TypeError, ValueError:
+            return False
+
     def save(self, todo_id: str, patch: str, meta: dict[str, Any]) -> Path:
         check_id(todo_id)
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -623,10 +643,43 @@ class PatchStore:
             **meta,
             "patch_sha256": sha(patch),  # a later edit of the .rs is detected, never spliced
         }
+        record = json.loads(json.dumps(record))  # exactly what `load` will read back
+        record["mac"] = keystore.mac("patch", self._signed(todo_id, record, patch))
         (self.dir / f"{todo_id}.json").write_text(
             json.dumps(record, indent=2) + "\n", encoding="utf-8"
         )
         return path
+
+    def trusted(self, todo_id: str) -> dict[str, Any] | None:
+        """The metadata of a stored patch if (and only if) its MAC verifies; else None."""
+        found = self.load(todo_id)
+        return found[1] if found and self.authentic(todo_id, *found) else None
+
+    def verify_all(self) -> list[dict[str, Any]]:
+        """One entry per stored patch: `ok` says whether its MAC verifies. `done` calls this (via
+        `patches.verify_all(root)`) before it trusts any `status` or `verified_level`; an entry
+        that is not `ok` carries no status and no level, whatever the file claims."""
+        out: list[dict[str, Any]] = []
+        for pid in self.ids():
+            try:
+                found = self.load(pid)
+            except UsageError as exc:
+                out.append(_unverified(pid, str(exc)))
+                continue
+            if found is None or not self.authentic(pid, *found):
+                out.append(_unverified(pid, _MAC_REFUSAL))
+                continue
+            meta = found[1]
+            out.append(
+                {
+                    "todo_id": pid,
+                    "ok": True,
+                    "status": meta.get("status"),
+                    "verified_level": meta.get("verified_level"),
+                    "reason": None,
+                }
+            )
+        return out
 
     def load(self, todo_id: str) -> tuple[str, dict[str, Any]] | None:
         check_id(todo_id)
@@ -648,6 +701,27 @@ class PatchStore:
 
     def ids(self) -> list[str]:
         return sorted(p.stem for p in self.dir.glob("*.json")) if self.dir.is_dir() else []
+
+
+_MAC_REFUSAL = (
+    "the stored patch has no valid MAC (edited by hand, copied from another machine, or written "
+    "by a version without MACs): re-run `apply`"
+)
+
+
+def _unverified(todo_id: str, reason: str) -> dict[str, Any]:
+    return {
+        "todo_id": todo_id,
+        "ok": False,
+        "status": None,
+        "verified_level": None,
+        "reason": reason,
+    }
+
+
+def verify_all(root: str | Path = ".") -> list[dict[str, Any]]:
+    """`PatchStore(root).verify_all()`: the MAC check of every stored patch below `root`."""
+    return PatchStore(root).verify_all()
 
 
 def _now() -> str:
@@ -976,6 +1050,9 @@ def apply_overlay(
         if found is None:
             continue
         patch, meta = found
+        if not store.authentic(todo["id"], patch, meta):  # before anything in `meta` is believed
+            report.append({"todo_id": todo["id"], "status": "tampered", "detail": _MAC_REFUSAL})
+            continue
         if meta.get("python_snippet_sha256") != sha(todo["python_snippet"]):
             report.append(
                 {"todo_id": todo["id"], "status": "stale", "detail": "python snippet changed"}
@@ -1002,6 +1079,11 @@ def apply_overlay(
         if not found or found[1].get("file") != file or pid in skip:
             continue
         patch, meta = found
+        if meta.get("kind") != "function-body" and pid in present:
+            continue  # a TODO patch: reported above
+        if not store.authentic(pid, patch, meta):
+            report.append({"todo_id": pid, "status": "tampered", "detail": _MAC_REFUSAL})
+            continue
         if meta.get("kind") == "function-body":
             info = fn_ids.get(pid)
             if info is None:

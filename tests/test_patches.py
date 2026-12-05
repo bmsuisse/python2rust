@@ -351,7 +351,12 @@ def test_apply_without_cargo_is_unverified_not_accepted(proj, tmp_path):
     tid = todo_id(py, project)
     empty = tmp_path / "nopath"
     empty.mkdir()
-    env = {"PATH": str(empty), "HOME": str(tmp_path)}
+    # the patch store's MAC secret lives in the cache dir: keep it the one `translate` below uses
+    env = {
+        "PATH": str(empty),
+        "HOME": str(tmp_path),
+        "XDG_CACHE_HOME": os.environ["XDG_CACHE_HOME"],
+    }
     p = subprocess.run(
         [sys.executable, "-m", "python2rust", "apply", tid, "--patch", "-", "--source", str(py),
          "--project", str(project), "--json"],
