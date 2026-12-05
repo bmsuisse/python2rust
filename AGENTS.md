@@ -27,7 +27,9 @@ To port a project, follow this flow from the project root. Every command takes `
 
 Never answer an `ask_human` question on the human's behalf. Use `--defaults` only when the human told you to take
 the defaults, never pass `--force` or `--reviewed` yourself (a human confirms reviews with `done UNIT --reviewed`),
-and never run `--run-python` unless the human answered `run_python: yes` (it executes their code).
+and never run `--run-python` unless the human answered `run_python: yes` (it executes their code). The
+equivalence tier needs `done UNIT --run-python` on that run; without it `done` records the unit at the tier that
+actually ran (`compiled` or `tested`, never `verified`) and prints the command to add the flag.
 
 ## Using python2rust in an agent loop
 

@@ -65,8 +65,12 @@ Repeat 4 and 5 until `status` says `complete`.
 - **`next`** hands over the next unit as a self-contained brief (JSON, or markdown without `--json`) and keeps
   `PORTING.md` current: decisions from your answers, type and crate mapping notes, open questions.
 - **`done UNIT`** runs the checks your output tier needs (`draft`: compiles; `verified`: plus the same output as
-  the Python when you allowed running it; `production`: plus clippy and tests) and records the unit only if
-  they pass. Otherwise it exits 1 with the exact list of what is missing, and it states what it could not verify.
+  the Python, which executes your code and so needs `done UNIT --run-python` on that run, after you answered
+  `run_python: yes`; `production`: plus clippy and tests) and records the unit only if they pass. The recorded
+  tier says what actually ran (`compiled`, `tested`, `verified`, `production`): without `--run-python` a
+  `verified` unit is recorded as `compiled`, and `done` says equivalence was not verified and prints the
+  command to run. Otherwise it exits 1 with the exact list of what is missing (every `todo!()` left, wherever
+  it is).
   Work flagged for human review stays in the review queue until a human runs `done UNIT --reviewed`.
 - **`status`** always answers: phase (`init needed`, `plan needed`, `porting`, `verifying`, `complete`), current
   unit, blockers, the exact next command, open questions and the review queue.
@@ -130,7 +134,7 @@ of *your* code translates) over this README.
 - A file that compiles is not a proven-equivalent file. `check` proves the Rust type-checks; behaviour needs tests
   on both sides (`verify --level equiv` compares outputs, see [docs/EQUIVALENCE.md](docs/EQUIVALENCE.md)).
 - **Security.** `translate`, `todos`, `check`, `coverage`, `eval`, `explain`, `contract` and `port` never import,
-  execute or `eval` your code: they only parse it with `ast`. Only `verify --level equiv --run-python` runs your
+  execute or `eval` your code: they only parse it with `ast`. Only `verify --level equiv --run-python` and `done UNIT --run-python` run your
   Python, in a sandboxed subprocess, and only when you pass that flag. `cargo` does execute code (build scripts,
   proc-macros), so the MCP server's compiling tools are off unless started with `--allow-compile`.
 
@@ -294,15 +298,15 @@ silences it). Nothing is ever interactive; `-` reads stdin; output order is stab
 
 // python2rust todos shop.py -o out --json  (the agent hand-off contract, abridged)
 {"count": 1, "todos": [{
-  "id": "T1", "code": "PY2RS005", "kind": "function-body", "file": "shop.py", "line": 6,
+  "id": "t3f9a1c2e", "code": "PY2RS005", "kind": "function-body", "file": "shop.py", "line": 6,
   "python_snippet": "def get(o, name: str):\n    return getattr(o, name)",
   "rust_context": "pub fn get(o: (), name: String) -> () {", "rust_line": 8, "rust_file": "out/shop.rs",
   "needs_review": false, "review_reason": null,
-  "instruction": "Replace the todo!() for T1 ... at out/shop.rs:8 with Rust that does what the Python at shop.py:6 does. ..."}]}
+  "instruction": "Replace the todo!() for t3f9a1c2e ... at out/shop.rs:8 with Rust that does what the Python at shop.py:6 does. ..."}]}
 ```
 
-The task ids and the exact fields are being finalised with the translator core (stable content-hash ids, source
-maps); `python2rust schema` is the contract to rely on.
+Task ids are stable content hashes (`t` plus eight hex digits, like `t3f9a1c2e`); `python2rust schema` is the
+contract to rely on for the exact fields.
 
 </details>
 

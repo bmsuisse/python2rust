@@ -35,8 +35,10 @@ Run this flow from the project root; every command takes `--json`, nothing is in
      `open_questions`, `commands`, `acceptance`, `markdown`); it also refreshes `PORTING.md`.
    - Port the unit with the commands in the brief (`port`, `todos`, `apply`, `verify`).
    - `python2rust done UNIT --json`: records the unit only if the rungs of the chosen output tier pass
-     (`draft` compiles; `verified` adds equivalence when the human allowed running Python; `production`
-     adds clippy and tests). Exit 1 lists what is `missing`; `not_verified` says what could not be checked.
+     (`draft` compiles; `verified` adds equivalence, which needs `done UNIT --run-python` once the human
+     answered `run_python: yes`; `production` adds clippy and tests). The recorded `tier` is what ran
+     (`compiled`, `tested`, `verified`, `production`). Exit 1 lists what is `missing`; `not_verified` says
+     what could not be checked, with the command to run.
 6. Report units done, what `done` could not verify, and `review_queue` from `status`.
 
 `status --json`: `{"phase": "init needed|plan needed|porting|verifying|complete", "current_unit": ...,
