@@ -28,7 +28,11 @@ pub fn reverse(s: String) -> String {
 }
 
 pub fn window(xs: rt::Shared<Vec<i64>>, i: i64, n: i64) -> rt::Shared<Vec<i64>> {
-    rt::Shared::new(rt::list_slice(&*xs.borrow(), Some(i), Some(rt::add(i, n))))
+    rt::Shared::new(rt::list_slice(
+        &*xs.borrow(),
+        Some(i),
+        Some(i.saturating_add(n)),
+    ))
 }
 
 pub fn rest(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {

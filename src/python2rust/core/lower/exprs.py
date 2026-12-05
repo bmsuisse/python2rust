@@ -542,10 +542,14 @@ class ExprLowerer(Lowerer):
             return ir.Index(base=base, index=self.ref_of(index), ty=arg(tb, 1))
         if ti != INT and not ti.unknown:
             raise Unsupported("PY2RS038", f"subscript with a {ti.rust()} index", node)
+        if self.catches("IndexError"):
+            if tb.name == "Vec":
+                checked = ir.rt("try_idx", index, ir.method(ir.dup(base), "len", ty=USIZE))
+                return ir.Index(base=base, index=self.question(checked, USIZE, node), ty=arg(tb))
+            if tb == STR:
+                checked = ir.rt("try_str_item", self.ref_of(base), index, ty=STR)
+                return self.question(checked, STR, node)
         self.drift("PY2RS045", node, "indexing panics instead of raising IndexError/KeyError")
-        if tb.name == "Vec" and self.catches("IndexError"):
-            checked = ir.rt("try_idx", index, ir.method(ir.dup(base), "len", ty=USIZE))
-            return ir.Index(base=base, index=self.question(checked, USIZE, node), ty=arg(tb))
         if tb.name == "Vec":
             lit = ir.lit_int(index)
             direct = lit is not None and lit >= 0
@@ -579,7 +583,14 @@ class ExprLowerer(Lowerer):
         def bound(part: ast.expr | None) -> ir.RExpr:
             if part is None:
                 return ir.Lit(kind="none", ty=T("Option", INT))
-            return ir.Call(func=ir.Path(path="Some"), args=[self.expr(part)], ty=T("Option", INT))
+            value = self.expr(part)
+            if isinstance(value, ir.Call) and isinstance(value.func, ir.Path):
+                op = value.func.path.removeprefix("rt::")
+                if value.func.path.startswith("rt::") and op in ("add", "sub", "mul", "neg"):
+                    # Values beyond i64 clamp to the same slice endpoint as the saturated value.
+                    operand, *args = value.args
+                    value = ir.method(operand, f"saturating_{op}", *args, ty=INT)
+            return ir.Call(func=ir.Path(path="Some"), args=[value], ty=T("Option", INT))
 
         fn = "str_slice" if tb == STR else "list_slice"
         return ir.rt(fn, self.ref_of(base), bound(sl.lower), bound(sl.upper), ty=tb)
