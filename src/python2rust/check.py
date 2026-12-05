@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import hashlib
 import json
 import os
 import re
@@ -362,9 +363,22 @@ def clippy_version() -> str | None:
     return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def _cache_dir() -> Path:
+TARGET_DIR_ENV = "PYTHON2RUST_TARGET_DIR"
+
+
+def _cache_dir(deps: dict[str, Any] | None = None) -> Path:
+    """The cargo target dir: PYTHON2RUST_TARGET_DIR, else one per dependency table.
+
+    Keeping tables apart avoids rebuilding everything when the dependency set changes and avoids
+    two different tables fighting over one build directory lock; the same table reuses its build.
+    """
+    if override := os.environ.get(TARGET_DIR_ENV):
+        return Path(override)
     base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "python2rust" / "check-target"
+    key = hashlib.sha256(json.dumps(deps or {}, sort_keys=True, default=str).encode()).hexdigest()[
+        :12
+    ]
+    return Path(base) / "python2rust" / "check-target" / key
 
 
 @dataclass
@@ -401,7 +415,13 @@ DEFAULT_DEPS: dict[str, Any] = {
 def runtime_crate_path() -> Path | None:
     """The local `python2rust-rt` crate (env override, bundled in the package, or the repo's rt/)."""
     here = Path(__file__).resolve().parent
-    candidates = [os.environ.get("PYTHON2RUST_RT_PATH"), here / "rt", here.parent.parent / "rt"]
+    candidates = [
+        os.environ.get("PYTHON2RUST_RT_PATH"),
+        here / "data" / "rt",  # bundled with the wheel (package data)
+        here / "rt",
+        here / "core" / "rt",
+        here.parent.parent / "rt",  # a source checkout
+    ]
     for c in candidates:
         if c and (Path(c) / "Cargo.toml").is_file():
             return Path(c)
@@ -557,7 +577,7 @@ def _cargo_once(
     try:
         crate = tmp / "crate"
         run.names = write_scratch_crate(crate, modules, deps)
-        tdir = Path(target_dir) if target_dir else _cache_dir()
+        tdir = Path(target_dir) if target_dir else _cache_dir(deps)
         tdir.mkdir(parents=True, exist_ok=True)
         cmd = [cargo, sub, "--message-format=json", "--color=never", "--target-dir", str(tdir)]
         cmd += ["--manifest-path", str(crate / "Cargo.toml")] + (["--offline"] if offline else [])

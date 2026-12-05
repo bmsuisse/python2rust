@@ -35,7 +35,14 @@ def get_core() -> ModuleType:
                     f"(the test stub is only enabled with {ALLOW_STUB_ENV}=1)",
                     kind="missing_core",
                 ) from None
-            _core = importlib.import_module("python2rust._stub")
+            try:
+                _core = importlib.import_module("python2rust._stub")
+            except ModuleNotFoundError:  # wheels do not contain the stub
+                raise InternalError(
+                    f"{ALLOW_STUB_ENV}=1 is set but this installation has no test stub (it is "
+                    "not part of the wheel) and no translator core",
+                    kind="missing_core",
+                ) from None
     return _core
 
 

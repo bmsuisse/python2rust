@@ -9,8 +9,11 @@ runs py2many on the same files and counts the ones with usable output (it parses
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -96,23 +99,47 @@ def metrics(
 # --- baselines ----------------------------------------------------------------------------------
 
 
-def py2many_command() -> list[str] | None:
+PY2MANY_TESTED = "0.9"
+PY2MANY_WARNING = (
+    "py2many EXECUTES code derived from its input while transpiling (it evals input-derived text), "
+    "so --run-py2many may only be used on corpora you trust; python2rust itself never does this"
+)
+
+
+def py2many_command(explicit: str | None = None) -> list[str] | None:
+    """py2many from --py2many-cmd, else `py2many` on PATH. Never fetched implicitly (no uvx)."""
+    if explicit:
+        return shlex.split(explicit)
     if exe := shutil.which("py2many"):
         return [exe]
-    if uvx := shutil.which("uvx"):
-        return [uvx, "--python", "3.14", "py2many"]
     return None
 
 
-def run_py2many(sources: list[inputs.Source], timeout: float = 60) -> dict[str, Any]:
-    """Run py2many (--rust) on each file; a file is usable if it exits 0 and rustfmt parses the output."""
+def _scrubbed_env() -> dict[str, str]:
+    keep = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "PYTHONUTF8")
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+def run_py2many(
+    sources: list[inputs.Source], timeout: float = 60, command: str | None = None
+) -> dict[str, Any]:
+    """Run py2many (--rust) on each file; a file is usable if it exits 0 and rustfmt parses the output.
+
+    Opt-in only (see PY2MANY_WARNING): each file runs in its own subprocess with a timeout, a scratch
+    working directory and a scrubbed environment.
+    """
     base: dict[str, Any] = {"name": "py2many", "available": False, "reason": None, "files": []}
-    cmd = py2many_command()
+    cmd = py2many_command(command)
     if cmd is None:
-        base["reason"] = "py2many is not installed (pip install py2many, or install uv for uvx)"
+        base["reason"] = (
+            f"py2many is not installed; install the tested version (uv tool install py2many=={PY2MANY_TESTED}) "
+            "or pass --py2many-cmd"
+        )
         return base
     try:
-        probe = subprocess.run([*cmd, "--help"], capture_output=True, text=True, timeout=300)
+        probe = subprocess.run(
+            [*cmd, "--help"], capture_output=True, text=True, timeout=300, env=_scrubbed_env()
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         base["reason"] = f"cannot run py2many: {exc}"
         return base
@@ -129,7 +156,7 @@ def run_py2many(sources: list[inputs.Source], timeout: float = 60) -> dict[str, 
             try:
                 p = subprocess.run(
                     [*cmd, "--rust", "--outdir", str(work / "out"), str(py)],
-                    capture_output=True, text=True, timeout=timeout, cwd=work,
+                    capture_output=True, text=True, timeout=timeout, cwd=work, env=_scrubbed_env(),
                 )  # fmt: skip
                 rc = p.returncode
             except subprocess.TimeoutExpired:
@@ -236,6 +263,8 @@ def eval_corpus(
     offline: bool,
     timeout: float,
     target_dir: str | None,
+    run_py2many_baseline: bool = False,
+    py2many_cmd: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     corpus = Path(corpus_dir)
     if not corpus.is_dir():
@@ -251,7 +280,12 @@ def eval_corpus(
     base_doc: dict[str, Any] | None = None
     py2many: dict[str, Any] | None = None
     if baseline == "py2many":
-        py2many = run_py2many(sources)
+        if not run_py2many_baseline:
+            raise UsageError(
+                "--baseline py2many runs py2many, which executes code derived from the corpus: add --run-py2many to confirm the corpus is trusted"
+            )
+        print(f"python2rust: warning: {PY2MANY_WARNING}", file=sys.stderr)
+        py2many = run_py2many(sources, command=py2many_cmd)
         base_doc = {"kind": "py2many", **py2many}
     elif baseline:
         base_doc = compare_baseline(m, baseline)

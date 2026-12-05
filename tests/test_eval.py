@@ -87,7 +87,7 @@ def test_bad_baseline_and_corpus_are_usage_errors(cli, corp, tmp_path):
 
 
 def test_py2many_baseline_when_not_installed(corp, monkeypatch):
-    monkeypatch.setattr(corpus, "py2many_command", lambda: None)
+    monkeypatch.setattr(corpus, "py2many_command", lambda explicit=None: None)
     res = corpus.run_py2many(inputs.collect([str(corp)]))
     assert res["available"] is False and "not installed" in res["reason"]
     assert "n/a" in corpus.markdown(
@@ -116,7 +116,17 @@ def test_py2many_baseline_counts_usable_files(cli, schema_check, corp, tmp_path)
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
-    r = run_cli("eval", str(corp), "--json", "--level", "parse", "--baseline", "py2many", env=env)
+    r = run_cli(
+        "eval",
+        str(corp),
+        "--json",
+        "--level",
+        "parse",
+        "--baseline",
+        "py2many",
+        "--run-py2many",
+        env=env,
+    )
     doc = r.json
     schema_check("eval", doc)
     b = doc["baseline"]
@@ -127,3 +137,51 @@ def test_py2many_baseline_counts_usable_files(cli, schema_check, corp, tmp_path)
         "dyn.py": False,
     }
     assert "py2many" in doc["markdown"]
+
+
+def _fake_py2many(tmp_path, marker):
+    fake = tmp_path / "bin2"
+    fake.mkdir()
+    script = fake / "py2many"
+    script.write_text(f'#!/bin/sh\necho ran >> "{marker}"\nexit 1\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell script")
+def test_py2many_baseline_needs_the_explicit_opt_in(cli, corp, tmp_path):
+    marker = tmp_path / "py2many-ran"
+    env = _fake_py2many(tmp_path, marker)
+    r = run_cli("eval", str(corp), "--json", "--level", "parse", "--baseline", "py2many", env=env)
+    assert r.code == 2 and "--run-py2many" in r.json["error"]["message"]
+    assert not marker.exists()  # py2many was never started
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shell script")
+def test_no_other_command_ever_starts_py2many(tmp_path, corp):
+    marker = tmp_path / "py2many-ran"
+    env = _fake_py2many(tmp_path, marker)
+    py = corp / "clean.py"
+    for argv in (
+        ["translate", str(py), "--json"],
+        ["todos", str(py), "--json"],
+        ["coverage", str(py), "--level", "none", "--json"],
+        ["verify", str(py), "--level", "parse", "--json"],
+        ["eval", str(corp), "--level", "parse", "--json"],
+        ["plan", str(corp), "--json"],
+    ):
+        run_cli(*argv, env=env)
+    assert not marker.exists()
+
+
+def test_py2many_is_never_fetched_implicitly(monkeypatch):
+    monkeypatch.setattr(
+        corpus.shutil, "which", lambda name: "/usr/bin/uvx" if name == "uvx" else None
+    )
+    assert corpus.py2many_command() is None  # uvx is on PATH, but there is no implicit download
+    assert corpus.py2many_command("uvx --from py2many==0.9 py2many") == [
+        "uvx",
+        "--from",
+        "py2many==0.9",
+        "py2many",
+    ]
