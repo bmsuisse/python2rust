@@ -27,7 +27,6 @@ LEVELS = ("parse", "fmt", "check", "clippy", "test", "equiv")
 MODULE = "<module>"  # pseudo-function for errors outside any Python function
 _STUB_CALL = re.compile(r"\b(?:todo|unimplemented)!\s*\(")
 _RUSTFMT_LOC = re.compile(r"-->\s*\S+:(\d+):\d+")
-_TEST_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.M)
 
 
 def py_functions(source: str | None) -> list[dict[str, Any]]:
@@ -242,8 +241,6 @@ def verify_units(
             return
         diags = chk.diagnostics_from(run.messages, modules, run.names, levels=levels)
         failure = chk.cargo_failure(run, diags)
-        if sub == "test" and _TEST_LINE.search(run.text):
-            failure = None  # cargo exits non-zero when a test fails; the per-test lines say which
         if failure and not diags:
             for i in range(len(units)):
                 record(i, rung, "unverified", {}, failure)
@@ -288,7 +285,7 @@ def verify_units(
 def _record_tests(
     run: chk.CargoRun, units: list[Unit], results: list[dict[str, Any]], record: Any
 ) -> None:
-    tests = _TEST_LINE.findall(run.text)
+    tests = chk.TEST_LINE.findall(run.text)
     ran = [t for t in tests if t[1] != "ignored"]
     if not ran:
         for i in range(len(units)):

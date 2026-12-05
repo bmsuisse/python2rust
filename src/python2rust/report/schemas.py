@@ -312,6 +312,23 @@ _TRANSLATE_PROPS = {
     "files": {"type": "array", "items": {"$ref": "#/$defs/file_result"}},
 }
 
+# one translated Rust test of the `apply` test rung: its Rust path and Python test id (null when
+# the translation does not know it), plus `message` (failed) or `why` (skipped-todo)
+_APPLY_TESTS = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "test": {"type": "string"},
+            "py_id": _STR_OR_NULL,
+            "file": _STR_OR_NULL,
+            "message": {"type": "string"},
+            "why": {"type": "string"},
+        },
+        "required": ["test", "py_id"],
+    },
+}
+
 SCHEMAS: dict[str, dict[str, Any]] = {
     "translate": _head("translate", _TRANSLATE_PROPS),
     "todos": _head(
@@ -537,6 +554,15 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                                 "enum": ["none", "pass", "fail", "unverified"],
                                 "description": "translated #[test]s of the module: none = it has none",
                             },
+                            "tests": _obj(
+                                {
+                                    "scope": {"type": "array", "items": {"type": "string"}},
+                                    "passed": _APPLY_TESTS,
+                                    "failed": _APPLY_TESTS,
+                                    "skipped_todo": _APPLY_TESTS,
+                                    "out_of_scope": _INT,
+                                },
+                            ),
                             "errors": {"type": "array", "items": {"type": "string"}},
                             "tools": {"type": "object"},
                         },

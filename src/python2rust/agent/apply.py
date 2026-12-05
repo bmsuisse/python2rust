@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +15,10 @@ from python2rust.agent.patches import (
     index_lookup,
     sha,
     splice,
-    strip_noise,
 )
 from python2rust.cli import inputs, ops
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK, UsageError
-from python2rust.verify import ladder
+from python2rust.verify import ladder, testrun
 from python2rust.verify.check import CheckModule
 
 
@@ -50,29 +48,24 @@ def _meta(todo: dict[str, Any], src: Any, author: str, rungs: dict[str, Any]) ->
     }
 
 
-_TEST_ATTR = re.compile(r"#\s*\[\s*test\s*\]")
-
-
 def _run_tests(module: CheckModule, rungs: dict[str, Any], **cargo: Any) -> dict[str, Any]:
-    """The `test` rung for the patched module, when its Rust contains `#[test]` functions.
+    """The `test` rung for the patched module (see `verify.testrun`).
 
     Translated tests are the project's oracle: a fix that breaks one is rejected, and a fix whose
-    tests cannot be run is `unverified`, never accepted. A module without tests reports "none".
+    tests cannot run is `unverified`, never accepted. Tests that reach another open TODO are listed
+    as `skipped-todo` and neither pass nor fail; a module without tests reports "none".
     """
-    if rungs.get("check") != "pass" or not _TEST_ATTR.search(strip_noise(module.rust)):
+    if rungs.get("check") != "pass":
         return {"status": "none", "detail": None}
-    verdict = ladder.verify_units([module], "test", only=("test",), **cargo)
-    rung = verdict["files"][0]["rungs"]["test"]
-    detail = rung["detail"]
-    if rung["status"] == "fail":
-        failing = [
-            m
-            for fn in verdict["files"][0]["functions"]
-            for m in fn["messages"]
-            if "test failed" in m
-        ]
-        detail = "; ".join(failing[:3]) or detail
-    return {"status": rung["status"] if rung["status"] != "skipped" else "none", "detail": detail}
+    return testrun.run_tests([module], 0, **cargo)
+
+
+def _test_failure(tested: dict[str, Any]) -> str:
+    named = [
+        f"{t['test']}" + (f" [{t['py_id']}]" if t["py_id"] else "") + f": {t['message']}"
+        for t in tested["failed"][:3]
+    ]
+    return "; ".join(named) or tested["detail"] or "unknown"
 
 
 def apply_patch(
@@ -161,7 +154,12 @@ def apply_patch(
     except SpliceError as exc:
         raise UsageError(str(exc)) from exc
     marker_line = rust[: rust.index(f"python2rust:{todo_id}{{")].count("\n") + 1
-    module = CheckModule(src.display, rust, todos, src.text, smap)
+    # the spliced TODO is fixed now: only other open todo!()s still stub a function or panic in tests
+    todos = [{**t, "state": "patched"} if t["id"] == todo_id else t for t in todos]
+    module = CheckModule(
+        src.display, rust, todos, src.text, smap, entry.get("required_crates"),
+        tests=entry.get("tests") or [],
+    )  # fmt: skip
     verdict = ladder.verify_units(
         [module],
         "check",
@@ -196,10 +194,14 @@ def apply_patch(
         module, rungs, deps_from=deps_from, offline=offline, timeout=timeout, target_dir=target_dir
     )
     common["verification"]["test_rung"] = tested["status"]
+    if tested.get("scope"):
+        common["verification"]["tests"] = {
+            k: tested[k] for k in ("scope", "passed", "failed", "skipped_todo", "out_of_scope")
+        }
     if tested["status"] == "fail":
         return _doc(
             todo_id, "failed", EXIT_COMPILE, **common,
-            reason=f"the module's tests fail with this fix ({tested['detail']}); nothing was stored",
+            reason=f"the module's tests fail with this fix ({_test_failure(tested)}); nothing was stored",
         )  # fmt: skip
     if tested["status"] == "unverified":
         path = PatchStore(root).save(
@@ -223,12 +225,7 @@ def apply_patch(
     if equiv is not None and rungs.get("check") == "pass" and function != ladder.MODULE:
         from python2rust.verify import equiv as eqv
 
-        # the spliced TODO is fixed now: only other todo!() calls would still block the comparison
-        patched = [{**t, "state": "patched"} if t["id"] == todo_id else t for t in todos]
-        eq_module = CheckModule(src.display, rust, patched, src.text, smap)
-        if fn is not None:
-            fn["has_todo"] = function in ladder.Unit(eq_module).stubbed()
-        eq = eqv.equiv_for_function(eq_module, fl, function, equiv)
+        eq = eqv.equiv_for_function(module, fl, function, equiv)
         decision, why = eqv.apply_decision(
             eq, needs_review=bool(todo["needs_review"]), acked=ack_review == todo_id
         )

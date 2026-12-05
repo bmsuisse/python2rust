@@ -376,6 +376,7 @@ def modules_for(sources: list[Source], entries: list[dict[str, Any]]) -> list[Ch
             e["source_map"],
             e.get("required_crates"),
             (e.get("module") or {}).get("crate_path"),
+            e.get("tests") or [],
         )
         for s, e in zip(sources, entries, strict=True)
         if e["rust"]

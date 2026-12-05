@@ -85,6 +85,8 @@ class CheckModule:
     required_crates: dict[str, Any] | None = None
     # path below the crate's src/ in project mode ("shop/pricing.rs", "shop/mod.rs"); None: flat
     rust_path: str | None = None
+    # translated tests of this file: [{"py_id", "rust_name", "status", ...}] (TranslateResult.tests)
+    tests: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.source_map is not None:
@@ -654,10 +656,23 @@ def with_required_crates(deps: dict[str, Any], modules: list[CheckModule]) -> di
     return out
 
 
+TEST_LINE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.M)
+_TEST_RESULT = re.compile(r"^test result: ", re.M)
+
+
+def has_test_output(run: CargoRun) -> bool:
+    """The test harness ran and printed `test x ... ok` / `test result:` lines.
+
+    `cargo test` exits 101 when a test fails (or panics) without any rustc error; that is a test
+    failure, not a dependency or manifest failure. Only a run with no test output at all is one.
+    """
+    return bool(TEST_LINE.search(run.text) or _TEST_RESULT.search(run.text))
+
+
 def _resolution_failed(run: CargoRun) -> bool:
     """cargo failed without a single rustc error: dependency resolution, manifest, network."""
     errors = any(str(m["message"].get("level", "")).startswith("error") for m in run.messages)
-    return run.status == "ran" and bool(run.returncode) and not errors
+    return run.status == "ran" and bool(run.returncode) and not errors and not has_test_output(run)
 
 
 def run_cargo(
@@ -672,6 +687,7 @@ def run_cargo(
     default_deps: bool = True,
     deps_root: str | Path | None = None,
     allow_build_scripts: bool = False,
+    test_args: Sequence[str] = (),
     sandbox: bool = False,
 ) -> CargoRun:
     """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo.
@@ -679,6 +695,10 @@ def run_cargo(
     With `sandbox` (or inside `sandbox.confine()`, which the MCP server uses) the compile runs under
     the OS sandbox of `verify/sandbox.py`: no network, reads confined; a missing sandbox tool raises
     UsageError instead of compiling unconfined.
+
+    `test` runs the library's unit tests only (`--lib`: a `///` block that rustdoc would compile as
+    a doctest is documentation, not a test) and passes `test_args` to the test harness, e.g.
+    `["--exact", "--skip", "m000::tests::t"]`.
 
     Dependencies: `--deps-from` if given, else the default table (serde, serde_json, indexmap,
     chrono, uuid, utoipa with its features, python2rust-rt when found). If the default table cannot
@@ -708,7 +728,9 @@ def run_cargo(
             if sandbox or sandbox_mod.confined()
             else {}
         )
-        run = _cargo_once(modules, sub, deps, offline, timeout, target_dir, keep, **boxed)
+        run = _cargo_once(
+            modules, sub, deps, offline, timeout, target_dir, keep, test_args, **boxed
+        )
         run.deps_source, run.notes = source, [*notes, *run.notes]
         if previous:
             run.notes.append(previous)
@@ -801,6 +823,7 @@ def _cargo_once(
     timeout: float,
     target_dir: str | None,
     keep: bool,
+    test_args: Sequence[str] = (),
     *,
     sandbox: bool = False,
     read_roots: Sequence[str | Path] = (),
@@ -832,7 +855,7 @@ def _cargo_once(
             ["--offline"] if offline or sandbox else []
         )
         if sub == "test":
-            cmd += ["--no-fail-fast"]
+            cmd += ["--lib", "--no-fail-fast", *(["--", *test_args] if test_args else [])]
         cwd = None
         if sandbox:
             if sandbox_mod.find() is None:
@@ -862,7 +885,7 @@ def _cargo_once(
 
 def cargo_failure(run: CargoRun, errors: list[dict[str, Any]]) -> str | None:
     """Reason when cargo failed without a rustc error (dependency resolution, manifest, offline)."""
-    if run.returncode and not errors:
+    if run.returncode and not errors and not has_test_output(run):
         tail = "\n".join(run.stderr.strip().splitlines()[-8:])
         return f"cargo exited {run.returncode}: {tail}"
     return None
