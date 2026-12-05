@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import shutil
+import signal
 import sys
 import textwrap
 import time
@@ -259,3 +261,179 @@ def test_rust_runner_kills_a_harness_over_its_memory_cap(tmp_path):
         assert time.monotonic() - started < 20  # long before the 30 s call timeout
     finally:
         rs.close()
+
+
+# --- bounded output and process groups -----------------------------------------------------------
+
+
+def script_exe(tmp_path, body: str, name: str = "child"):
+    """An executable (python) script standing in for the Rust harness; it first reads one request."""
+    exe = tmp_path / name
+    exe.write_text(
+        f"#!{sys.executable}\nimport os, sys, time\nsys.stdin.readline()\n{body}", "utf-8"
+    )
+    exe.chmod(0o755)
+    return exe
+
+
+def alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:  # a zombie is dead for our purposes
+        return os.waitpid(pid, os.WNOHANG) == (0, 0)
+    except ChildProcessError:
+        return True
+
+
+@pytest.fixture
+def small_caps(monkeypatch):
+    from python2rust.verify.equiv import procs
+
+    monkeypatch.setattr(procs, "CALL_CAP", 4 * 1024 * 1024)
+    monkeypatch.setattr(procs, "LINE_CAP", 1024 * 1024)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # print! of a megabyte with no newline, forever (the reviewed flood)
+        "s = b'y' * (1 << 20)\nwhile True:\n    os.write(1, s)\n",
+        # endless short junk lines: only the per-call total stops it
+        "s = b'junk\\n' * 4096\nwhile True:\n    os.write(1, s)\n",
+        # an endless reply line: the line cap stops it (the prefix makes it look like a reply)
+        "os.write(1, b'@@P2R ')\ns = b'1' * (1 << 16)\nwhile True:\n    os.write(1, s)\n",
+    ],
+    ids=["no-newline", "junk-lines", "endless-reply"],
+)
+def test_rust_runner_kills_a_child_that_floods_its_output(tmp_path, small_caps, body):
+    from python2rust.verify.equiv.procs import RustRunner
+
+    rs = RustRunner(str(script_exe(tmp_path, body)), timeout=30.0, cwd=tmp_path)
+    try:
+        flooded = rs.proc.proc
+        started = time.monotonic()
+        assert rs.call("f", []) == {"__output__": "output limit exceeded"}
+        assert time.monotonic() - started < 20  # long before the call timeout
+        assert flooded.wait(timeout=5) == -signal.SIGKILL  # killed, not left writing
+    finally:
+        rs.close()
+
+
+def test_a_flooded_runner_restarts_for_the_next_call(tmp_path, small_caps):
+    from python2rust.verify.equiv.procs import PREFIX, RustRunner
+
+    body = (
+        "while True:\n    line = sys.stdin.readline()\n    if not line: break\n"
+        "    if 'flood' in line:\n"
+        "        s = b'y' * (1 << 20)\n        while True:\n            os.write(1, s)\n"
+        f"    print({PREFIX!r} + '{{\"ok\": 1}}', flush=True)\n"
+    )
+    exe = tmp_path / "multi"
+    exe.write_text(f"#!{sys.executable}\nimport os, sys\n{body}", "utf-8")
+    exe.chmod(0o755)
+    rs = RustRunner(str(exe), timeout=30.0, cwd=tmp_path)
+    try:
+        assert rs.call("ok1", []) == {"ok": 1}
+        assert rs.call("flood", []) == {"__output__": "output limit exceeded"}
+        assert rs.call("ok2", []) == {"ok": 1}
+    finally:
+        rs.close()
+
+
+def test_replies_and_junk_under_the_caps_are_unaffected(tmp_path, small_caps):
+    from python2rust.verify.equiv.procs import PREFIX, RustRunner
+
+    body = (
+        "sys.stdout.write('noise\\n' * 1000 + 'half a line')\n"
+        "sys.stdout.flush()\ntime.sleep(0.2)\nsys.stdout.write('\\n')\n"
+        f"print({PREFIX!r} + '{{\"ok\": \"' + 'x' * 500000 + '\"}}', flush=True)\n"
+    )
+    rs = RustRunner(str(script_exe(tmp_path, body)), timeout=30.0, cwd=tmp_path)
+    try:
+        reply = rs.call("f", [])
+        assert len(reply["ok"]) == 500000
+    finally:
+        rs.close()
+
+
+def test_forked_grandchildren_die_with_the_python_runner(tmp_path):
+    pids = tmp_path / "pids"
+    r, _ = runner(
+        tmp_path,
+        f"""
+        import os, time
+        for _ in range(5):
+            if os.fork() == 0:
+                with open({str(pids)!r}, "a") as fh:
+                    fh.write(str(os.getpid()) + "\\n")
+                time.sleep(60)
+                os._exit(0)
+        def f(x):
+            return x
+        """,
+        sig("f"),
+    )
+    try:
+        assert r.call("f", [1]) == {"ok": 1}
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (
+            pids.exists() and len(pids.read_text().split()) >= 5
+        ):
+            time.sleep(0.05)
+        children = [int(x) for x in pids.read_text().split()]
+        assert len(children) == 5 and all(alive(c) for c in children)
+    finally:
+        r.close()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and any(alive(c) for c in children):
+        time.sleep(0.05)
+    assert not any(alive(c) for c in children)
+
+
+def test_forked_grandchildren_die_when_the_call_times_out(tmp_path):
+    from python2rust.verify.equiv.procs import RustRunner
+
+    pids = tmp_path / "pids"
+    body = (
+        "if os.fork() == 0:\n"
+        f"    open({str(pids)!r}, 'w').write(str(os.getpid()))\n    time.sleep(60)\n    os._exit(0)\n"
+        "time.sleep(60)\n"
+    )
+    rs = RustRunner(str(script_exe(tmp_path, body)), timeout=1.5, cwd=tmp_path)
+    try:
+        assert rs.call("f", []) == {"__timeout__": True}
+        child = int(pids.read_text())
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and alive(child):
+            time.sleep(0.05)
+        assert not alive(child)
+    finally:
+        rs.close()
+
+
+FLOOD_PY = "def flood(x: int) -> int:\n    return 0\n"
+FLOOD_RS = """
+pub fn flood(x: i64) -> i64 {
+    if x == 12345 { 0 } else { let s = "y".repeat(1 << 20); loop { print!("{}", s); } }
+}
+"""
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+def test_a_print_flood_in_the_compiled_function_is_a_rust_failure_with_the_reason(
+    tmp_path, target_dir
+):
+    from tests.test_equiv import Suite
+
+    suite = Suite(tmp_path, FLOOD_PY, FLOOD_RS, target_dir)
+    started = time.monotonic()
+    _, _, fns = suite.run(inputs=5)
+    assert fns["flood"]["equiv"] == "failed"
+    assert "output limit exceeded" in fns["flood"]["equiv_reason"]
+    assert time.monotonic() - started < 120

@@ -474,7 +474,7 @@ def run_function(plan: FnPlan, doc: list[tuple[str, list[list[Any]]]], ctx: Ctx)
                 if slow[0] >= _SLOW_SHRINK_STEPS:
                     return False
                 _py, rs_reply, res = evaluate(trial)
-                slow[0] += "__timeout__" in rs_reply or "__memory__" in rs_reply
+                slow[0] += any(k in rs_reply for k in ("__timeout__", "__memory__", "__output__"))
                 return is_failure(res)
 
             small = shrink(plan.params, args, still)

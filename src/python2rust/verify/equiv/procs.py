@@ -2,15 +2,24 @@
 
 Both speak JSON lines (replies carry the prefix `@@P2R `; anything else a child prints is ignored).
 `LineProc.request` enforces the per-call timeout by killing the child; the runners restart it and
-report the call as `{"__timeout__": True}` (or `__dead__` / `__memory__`). This module starts the
-runner script as a subprocess and never imports or executes user code itself.
+report the call as `{"__timeout__": True}` (or `__dead__` / `__memory__` / `__output__`). This
+module starts the runner script as a subprocess and never imports or executes user code itself.
+
+A child's output is read in bounded chunks: a line may not exceed `LINE_CAP` bytes and one call may
+not produce more than `CALL_CAP` bytes in all (a `print!` flood without newlines would otherwise
+grow the parent's memory without bound); beyond either the child is killed and the call is reported
+as `{"__output__": "output limit exceeded"}`. Children run in their own session and are killed as a
+process group, so processes the user's code forks do not outlive the run (best effort: a child that
+starts its own session escapes).
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -22,6 +31,16 @@ from typing import Any
 from python2rust.verify.equiv.harness import scratch_env
 
 PREFIX = "@@P2R "
+_PREFIX = PREFIX.encode()
+LINE_CAP = 16 * 1024 * 1024  # bytes in one line, reply or not
+CALL_CAP = 64 * 1024 * 1024  # bytes a child may write while one call is pending
+_CHUNK = 64 * 1024
+_RESTART = (
+    "__timeout__",
+    "__dead__",
+    "__memory__",
+    "__output__",
+)  # replies after which a child restarts
 RUNNER = Path(__file__).with_name("runner.py")
 
 
@@ -57,20 +76,61 @@ class LineProc:
     def __init__(self, argv: list[str], *, cwd: Path) -> None:
         self.proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            cwd=cwd, env=scratch_env(), text=True, encoding="utf-8", errors="replace", bufsize=1,
+            cwd=cwd, env=scratch_env(), bufsize=0, start_new_session=os.name != "nt",
         )  # fmt: skip
         self.lines: queue.Queue[str | None] = queue.Queue()
+        self.received = 0  # bytes the child wrote since the pending call began
+        self.flooded: str | None = None
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self) -> None:
+        """Split the child's stdout into lines without ever holding more than a capped line."""
         assert self.proc.stdout is not None
-        for line in self.proc.stdout:
-            if line.startswith(PREFIX):
-                self.lines.put(line[len(PREFIX) :])
+        line, skipping, length = bytearray(), False, 0  # `line` only while it can be a reply
+        while True:
+            try:
+                chunk = self.proc.stdout.read(_CHUNK)
+            except OSError, ValueError:
+                break
+            if not chunk:
+                break
+            self.received += len(chunk)
+            if self.received > CALL_CAP:
+                self._flood()
+                break
+            for piece in chunk.splitlines(keepends=True):
+                done = piece.endswith(b"\n")
+                length += len(piece)
+                if length > LINE_CAP:
+                    self._flood()
+                    return
+                if not skipping:
+                    line += piece
+                    head = bytes(line[: len(_PREFIX)])
+                    skipping = not _PREFIX.startswith(head) and not head.startswith(_PREFIX)
+                    if skipping:
+                        line.clear()
+                if done:
+                    if not skipping and line.startswith(_PREFIX):
+                        self.lines.put(line[len(_PREFIX) :].decode("utf-8", "replace"))
+                    line, skipping, length = bytearray(), False, 0
         self.lines.put(None)
 
+    def _flood(self) -> None:
+        self.flooded = "output limit exceeded"
+        self._kill_group()
+        self.lines.put(None)
+
+    def _kill_group(self) -> None:
+        """SIGKILL the child and everything in its process group (what the user's code forked)."""
+        if os.name != "nt":
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.proc.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            self.proc.kill()
+
     def kill(self) -> None:
-        self.proc.kill()
+        self._kill_group()
         with contextlib.suppress(subprocess.TimeoutExpired):
             self.proc.wait(timeout=5)
 
@@ -78,8 +138,11 @@ class LineProc:
         self, obj: dict[str, Any], timeout: float, over_limit: Callable[[int], bool] | None = None
     ) -> dict[str, Any]:
         assert self.proc.stdin is not None
+        if self.flooded:
+            return {"__output__": self.flooded}
+        self.received = 0
         try:
-            self.proc.stdin.write(json.dumps(obj, allow_nan=False) + "\n")
+            self.proc.stdin.write((json.dumps(obj, allow_nan=False) + "\n").encode())
             self.proc.stdin.flush()
         except BrokenPipeError, OSError:
             return {"__dead__": self.proc.poll()}
@@ -99,7 +162,10 @@ class LineProc:
                         return {"__memory__": True}
                 continue
             if line is None:
-                self.proc.wait()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(timeout=5)
+                if self.flooded:
+                    return {"__output__": self.flooded}
                 return {"__dead__": self.proc.returncode}
             return parse_reply(line)
 
@@ -109,7 +175,8 @@ class LineProc:
                 self.proc.stdin.close()
             self.proc.wait(timeout=2)
         except OSError, subprocess.TimeoutExpired:
-            self.kill()
+            pass
+        self.kill()  # also reaps what the child forked and left behind
 
 
 class PythonRunner:
@@ -149,7 +216,7 @@ class PythonRunner:
     def _send(self, req: dict[str, Any]) -> dict[str, Any]:
         assert self.proc is not None
         reply = self.proc.request(req, self.timeout, self._over_limit)
-        if "__timeout__" in reply or "__dead__" in reply or "__memory__" in reply:
+        if any(k in reply for k in _RESTART):
             self.restarts += 1
             self.proc.kill()
             self.start()
@@ -179,7 +246,7 @@ class RustRunner:
 
     def call(self, key: str, args: list[Any]) -> dict[str, Any]:
         reply = self.proc.request({"fn": key, "args": args}, self.timeout, self._over_limit)
-        if "__timeout__" in reply or "__dead__" in reply or "__memory__" in reply:
+        if any(k in reply for k in _RESTART):
             self.proc.kill()
             self.proc = LineProc([self.exe], cwd=self.cwd)
         return reply

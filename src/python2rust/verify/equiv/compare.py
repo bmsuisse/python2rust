@@ -316,7 +316,16 @@ def _ser(v: Any) -> str:
 
 
 def _status(reply: dict[str, Any]) -> str:
-    for key in ("__timeout__", "__memory__", "__dead__", "unencodable", "skip", "err", "ok"):
+    for key in (
+        "__timeout__",
+        "__memory__",
+        "__output__",
+        "__dead__",
+        "unencodable",
+        "skip",
+        "err",
+        "ok",
+    ):
         if key in reply:
             return key
     return "__dead__"
@@ -338,8 +347,9 @@ def compare_case(
 ) -> CaseResult:
     """Classify one input: same, skip (cannot compare), hard / soft difference, or drift."""
     ps, rst = _status(py), _status(rs)
-    if ps in ("__timeout__", "__memory__", "__dead__", "unencodable"):
+    if ps in ("__timeout__", "__memory__", "__output__", "__dead__", "unencodable"):
         why = {"__timeout__": "python timed out", "__memory__": "python hit the memory limit",
+            "__output__": "python output limit exceeded",
             "__dead__": "python runner died", "unencodable": f"python returned {py.get('unencodable')}"}[ps]  # fmt: skip
         return CaseResult("skip", reason=why)
     bigint = has_bigint(args) or (ps == "ok" and has_bigint(py["ok"]))
@@ -351,10 +361,12 @@ def compare_case(
                 "input not representable in the Rust types",
             )
         return CaseResult("skip", reason=f"rust cannot take the input ({rs['skip']})")
-    if rst in ("__timeout__", "__memory__", "__dead__"):
-        what = {"__timeout__": "timed out", "__memory__": "hit the memory limit"}.get(
-            rst, "crashed (abort)"
-        )
+    if rst in ("__timeout__", "__memory__", "__output__", "__dead__"):
+        what = {
+            "__timeout__": "timed out",
+            "__memory__": "hit the memory limit",
+            "__output__": "output limit exceeded",
+        }.get(rst, "crashed (abort)")
         return CaseResult("hard", [_d("", "rust", _brief(py), f"rust {what}")], f"rust {what}")
 
     def settle(diffs: list[dict[str, Any]]) -> CaseResult:

@@ -307,3 +307,11 @@ def test_init_does_not_write_a_bigint_report_policy_for_any_answer(tmp_path):
         assert load_profile(str(cfg)).bigint == "fail"
         active = [ln for ln in cfg.read_text().splitlines() if not ln.startswith("#")]
         assert 'bigint = "fail"' in active and 'bigint = "report"' not in active
+
+
+def test_an_output_flood_is_a_hard_rust_failure_and_a_python_skip():
+    flood = {"__output__": "output limit exceeded"}
+    rust = cmp(ok(1), flood)
+    assert rust.kind == "hard" and "output limit exceeded" in rust.reason
+    py = cmp(flood, ok(1))
+    assert py.kind == "skip" and "output limit exceeded" in py.reason
