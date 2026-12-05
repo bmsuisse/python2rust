@@ -5,6 +5,10 @@
 #
 # PyPI side (pending publisher): owner bmsuisse, repository python2rust, workflow file
 # workflow.yml, environment name "(Any)". No API token is stored anywhere.
+# The publish job runs in the GitHub environment `pypi`. A publisher registered with "(Any)" accepts
+# any environment name, including `pypi`, so this matches the current registration; naming the
+# environment on PyPI as `pypi` later (and adding required reviewers to it on GitHub) is a strict
+# improvement and needs no change here.
 name: Publish to PyPI
 
 on:
@@ -25,6 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.14"
@@ -58,7 +64,13 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest
       - run: uv build
-      - run: uvx twine check --strict dist/*
+      - run: uv run twine check --strict dist/*
+      - name: the built wheel installs and contains the translator core
+        run: |
+          uv venv --python 3.14 /tmp/wheel-venv
+          uv pip install --python /tmp/wheel-venv/bin/python dist/*.whl
+          /tmp/wheel-venv/bin/python -c "import python2rust.core"
+          /tmp/wheel-venv/bin/python2rust --version
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
