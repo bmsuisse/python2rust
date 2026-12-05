@@ -179,6 +179,16 @@ def read_dependencies(
     return deps
 
 
+RUST_KEYWORDS = frozenset(
+    ["as", "async", "await", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "dyn", "abstract", "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try", "gen"]
+)
+
+
+def rust_ident(name: str) -> str:
+    """A module name as Rust code must spell it (`dyn` -> `r#dyn`; the file stays `dyn.rs`)."""
+    return f"r#{name}" if name in RUST_KEYWORDS else name
+
+
 LIB_ALLOW = "#![allow(unused, dead_code, unreachable_code, non_snake_case, non_camel_case_types)]"
 TREE_MARKER = "// python2rust: generated module tree (do not edit)"
 
@@ -200,7 +210,7 @@ def module_tree(rel_paths: list[str]) -> tuple[str, dict[str, str]]:
             continue
         host = (mod_dir / "mod.rs").as_posix()
         if host in rels:
-            footers.setdefault(host, []).append(f"pub mod {name};")
+            footers.setdefault(host, []).append(f"pub mod {rust_ident(name)};")
     tree: dict[str, Any] = {}
     for rel in sorted(rels):
         node = tree
@@ -214,11 +224,11 @@ def module_tree(rel_paths: list[str]) -> tuple[str, dict[str, str]]:
         for name, child in sorted(node.items()):
             if child is None:
                 if name not in ("mod.rs", "lib.rs"):
-                    out.append(f"{pad}pub mod {Path(name).stem};")
+                    out.append(f"{pad}pub mod {rust_ident(Path(name).stem)};")
             elif "mod.rs" in child:
-                out.append(f"{pad}pub mod {name};")
+                out.append(f"{pad}pub mod {rust_ident(name)};")
             else:
-                out += [f"{pad}pub mod {name} {{", *emit(child, depth + 1), f"{pad}}}"]
+                out += [f"{pad}pub mod {rust_ident(name)} {{", *emit(child, depth + 1), f"{pad}}}"]
         return out
 
     lib = "\n".join([TREE_MARKER, LIB_ALLOW, *emit(tree, 0)]) + "\n"
@@ -235,7 +245,7 @@ def rust_module_path(rust_path: str) -> str:
     parts = rust_path.removesuffix(".rs").split("/")
     if parts[-1] == "mod":
         parts.pop()
-    return "::".join(parts)
+    return "::".join(rust_ident(p) for p in parts)
 
 
 def crate_module_name(modules: list[CheckModule], i: int) -> str:

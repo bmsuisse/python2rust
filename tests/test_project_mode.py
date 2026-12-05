@@ -170,3 +170,25 @@ def test_port_works_on_a_project_and_writes_a_crate_tree(tree, tmp_path_factory)
     assert (
         third.json["cache"]["misses"] == 3
     )  # a project's files depend on each other: all retranslate
+
+
+def test_a_module_named_like_a_rust_keyword_is_declared_as_a_raw_identifier():
+    lib, footers = check.module_tree(
+        ["dyn.rs", "pkg/mod.rs", "pkg/match.rs", "type/mod.rs", "type/x.rs"]
+    )
+    assert "pub mod r#dyn;" in lib and "pub mod r#type;" in lib and "pub mod pkg;" in lib
+    assert "pub mod r#match;" in footers["pkg/mod.rs"] and "pub mod x;" in footers["type/mod.rs"]
+    assert check.rust_module_path("pkg/match.rs") == "pkg::r#match"
+    assert check.rust_module_path("dyn.rs") == "r#dyn"
+
+
+@needs_cargo
+def test_keyword_named_files_compile_in_the_project_tree(cli, tmp_path, target_dir):
+    (tmp_path / "dyn.py").write_text("def get(a: int) -> int:\n    return a\n", encoding="utf-8")
+    (tmp_path / "loop.py").write_text(
+        "def spin(a: int) -> int:\n    return a + 1\n", encoding="utf-8"
+    )
+    doc = cli(
+        "verify", str(tmp_path), "--level", "check", "--json", "--target-dir", target_dir
+    ).json
+    assert doc["summary"]["failing_functions"] == 0 and doc["summary"]["functions_check_clean"] == 2
