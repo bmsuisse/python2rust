@@ -169,13 +169,17 @@ class PythonRunner:
 class RustRunner:
     """The compiled harness binary."""
 
-    def __init__(self, exe: str, *, timeout: float, cwd: Path) -> None:
-        self.exe, self.timeout, self.cwd = exe, timeout, cwd
+    def __init__(self, exe: str, *, timeout: float, cwd: Path, memory_mb: int = 1024) -> None:
+        self.exe, self.timeout, self.cwd, self.memory_mb = exe, timeout, cwd, memory_mb
         self.proc = LineProc([exe], cwd=cwd)
 
+    def _over_limit(self, pid: int) -> bool:
+        used = rss_mb(pid)
+        return used is not None and used > self.memory_mb
+
     def call(self, key: str, args: list[Any]) -> dict[str, Any]:
-        reply = self.proc.request({"fn": key, "args": args}, self.timeout)
-        if "__timeout__" in reply or "__dead__" in reply:
+        reply = self.proc.request({"fn": key, "args": args}, self.timeout, self._over_limit)
+        if "__timeout__" in reply or "__dead__" in reply or "__memory__" in reply:
             self.proc.kill()
             self.proc = LineProc([self.exe], cwd=self.cwd)
         return reply

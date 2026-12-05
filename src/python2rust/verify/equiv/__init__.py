@@ -84,6 +84,7 @@ _IO_ROOTS = {
 _IO_CALLS = {"open", "input", "exec", "eval", "compile", "__import__"}
 _CLOCK_ATTRS = {"now", "utcnow", "today"}
 _DOC_CAP, _TEST_CAP = 25, 25
+_SLOW_SHRINK_STEPS = 3
 
 
 @dataclass
@@ -460,9 +461,16 @@ def run_function(plan: FnPlan, doc: list[tuple[str, list[list[Any]]]], ctx: Ctx)
     if failing is not None:
         args, py, rs, res = failing
         if not shrunk:
+            slow = [
+                0
+            ]  # a Rust call that times out or blows the memory cap costs seconds: give up early
 
             def still(trial: list[Any]) -> bool:
-                return is_failure(evaluate(trial)[2])
+                if slow[0] >= _SLOW_SHRINK_STEPS:
+                    return False
+                _py, rs_reply, res = evaluate(trial)
+                slow[0] += "__timeout__" in rs_reply or "__memory__" in rs_reply
+                return is_failure(res)
 
             small = shrink(plan.params, args, still)
             if small != args:
@@ -897,7 +905,9 @@ def _run(
                 for name in mp:
                     mresults[(i, name)] = _result("not-applicable", why)
         else:
-            rs = RustRunner(build.exe, timeout=opts.call_timeout, cwd=work)
+            rs = RustRunner(
+                build.exe, timeout=opts.call_timeout, cwd=work, memory_mb=opts.memory_mb
+            )
             try:
                 for i, u in enumerate(units):
                     if not plans[i] and not any(m.rust_ok is None for m in mplans[i].values()):

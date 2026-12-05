@@ -336,8 +336,10 @@ def compare_case(
                 "input not representable in the Rust types",
             )
         return CaseResult("skip", reason=f"rust cannot take the input ({rs['skip']})")
-    if rst in ("__timeout__", "__dead__"):
-        what = "timed out" if rst == "__timeout__" else "crashed (abort)"
+    if rst in ("__timeout__", "__memory__", "__dead__"):
+        what = {"__timeout__": "timed out", "__memory__": "hit the memory limit"}.get(
+            rst, "crashed (abort)"
+        )
         return CaseResult("hard", [_d("", "rust", _brief(py), f"rust {what}")], f"rust {what}")
 
     def settle(diffs: list[dict[str, Any]]) -> CaseResult:

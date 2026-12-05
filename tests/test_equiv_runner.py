@@ -1,10 +1,11 @@
-"""The sandboxed Python runner: protocol, timeout, memory limit, no network, no secrets."""
+"""The best-effort-limited Python runner: protocol, timeout, memory limit, no network, no secrets."""
 
 from __future__ import annotations
 
 import math
 import sys
 import textwrap
+import time
 
 import pytest
 
@@ -238,3 +239,23 @@ def test_dataclass_round_trip_in_the_runner(tmp_path, payload):
             assert reply == {"err": "reject"}
     finally:
         r.close()
+
+
+def test_rust_runner_kills_a_harness_over_its_memory_cap(tmp_path):
+    from python2rust.verify.equiv.procs import PREFIX, RustRunner
+
+    exe = tmp_path / "hog"
+    exe.write_text(
+        f"#!{sys.executable}\nimport sys, time\nsys.stdin.readline()\n"
+        "blob = bytearray(400 * 1024 * 1024)\ntime.sleep(60)\n"
+        f"print({PREFIX!r} + '{{}}')\n",
+        encoding="utf-8",
+    )
+    exe.chmod(0o755)
+    rs = RustRunner(str(exe), timeout=30.0, cwd=tmp_path, memory_mb=100)
+    try:
+        started = time.monotonic()
+        assert rs.call("f", []) == {"__memory__": True}
+        assert time.monotonic() - started < 20  # long before the 30 s call timeout
+    finally:
+        rs.close()
