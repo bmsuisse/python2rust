@@ -6,6 +6,7 @@ import pytest
 from conftest import DATA, UPDATE, config_for
 
 from python2rust.core import translate_source
+from python2rust.core.diagnostics import DRIFT_CODES
 
 CASES = sorted(p.stem for p in DATA.glob("*.py"))
 # Constructs that must produce a TODO, and the codes that must be reported.
@@ -32,6 +33,8 @@ NEGATIVE = {
     "neg_loop_leak": {"PY2RS039"},
     "neg_format_hex": {"PY2RS022"},
     "neg_mutable_default": {"PY2RS033"},
+    "pytest_dropped": {"PY2RS052", "PY2RS024", "PY2RS053"},
+    "doctest_dropped": {"PY2RS052", "PY2RS053"},
     "neg_optional_narrowing": {"PY2RS019"},
     "schema_recursive": {"PY2RS048"},
     "hostile_unicode": {"PY2RS013"},
@@ -64,7 +67,8 @@ def test_todo_expectations(name: str) -> None:
     if name in NEGATIVE:
         assert NEGATIVE[name] <= {d.code for d in result.diagnostics}, name
         assert result.todos, f"{name} must produce a TODO"
-        assert NEGATIVE[name] <= codes or name in {"neg_try"} | {"neg_unannotated"}, (name, codes)
+        todo_codes = {c for c in NEGATIVE[name] if c not in DRIFT_CODES}
+        assert todo_codes <= codes or name in {"neg_try", "neg_unannotated"}, (name, codes)
     else:
         assert not result.todos, (
             f"{name}: unexpected TODOs {[(t.code, t.line) for t in result.todos]}"

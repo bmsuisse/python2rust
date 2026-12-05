@@ -16,6 +16,7 @@ from .context import Ctx
 from .diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
 from .emit import SourceMapEntry, extract_markers, render_module
 from .module import build_module
+from .tests import TestEntry
 from .types import TypeMapper
 
 
@@ -37,6 +38,7 @@ class TranslateResult:
     stats: dict[str, int]
     source_map: list[SourceMapEntry] = field(default_factory=list)
     schemas: tuple[str, ...] = ()  # Rust names deriving ToSchema, for `render_api_docs`
+    tests: tuple[TestEntry, ...] = ()  # translated/dropped tests with their stable ids
     drift: tuple[DriftEntry, ...] = ()  # the drift ledger: where Rust may differ from Python
 
 
@@ -164,6 +166,14 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
         return _syntax_error(exc, path)
     col = Collector(path, source)
     ctx = Ctx(cfg, col)
+    if cfg.int_overflow not in ("checked", "wrapping", "native"):
+        col.diag(
+            "PY2RS041",
+            None,
+            f"int_overflow={cfg.int_overflow!r} is not implemented (no bigint yet): behaves as 'checked'",
+            severity="info",
+            construct="int_overflow",
+        )
     ctx.load_comments()
     build = build_module(tree, ctx, TypeMapper(ctx))
     runtime = runtime_source() if cfg.vendor_runtime else None
@@ -185,6 +195,10 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
         if d.severity == "info" and d.code in DRIFT_CODES:
             stats[f"drift.{d.code}"] = stats.get(f"drift.{d.code}", 0) + 1
     stats["escape_hatch.template"] = ctx.templates  # user-supplied Rust text in the IR
+    for status in ("translated", "partial", "dropped"):
+        count = sum(1 for t in ctx.tests if t["status"] == status)
+        if count:
+            stats[f"test.{status}"] = count
     stats["needs_review"] = sum(1 for d in col.diagnostics if d.code == "PY2RS030")
     drift = tuple(
         DriftEntry(code=d.code, file=d.file, line=d.line, message=d.message, construct=d.construct)
@@ -198,5 +212,6 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
         stats,
         source_map,
         tuple(dict.fromkeys(ctx.schemas)),
+        tuple(ctx.tests),
         drift,
     )

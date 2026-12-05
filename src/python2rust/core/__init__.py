@@ -4,6 +4,7 @@ from .config import Config, load_config
 from .constructs import CONSTRUCTS, Construct
 from .diagnostics import DIAGNOSTIC_CODES, Diagnostic, Todo
 from .schema import render_api_docs
+from .tests import TestEntry
 from .translate import (
     DriftEntry,
     TranslateResult,
@@ -19,6 +20,7 @@ __all__ = [
     "Construct",
     "Diagnostic",
     "DriftEntry",
+    "TestEntry",
     "Todo",
     "TranslateResult",
     "format_rust",

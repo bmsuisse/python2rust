@@ -321,3 +321,12 @@ def test_template_escape_hatch_is_counted_and_rare() -> None:
 def test_mutable_defaults_that_are_mutated_are_a_todo() -> None:
     r = translate_source((DATA / "neg_mutable_default.py").read_text(encoding="utf-8"), "m.py")
     assert [t.code for t in r.todos] == ["PY2RS033"] and "pub fn read_only(" in r.rust
+
+
+def test_bigint_mode_is_reported_as_checked() -> None:
+    src = "def f(a: int) -> int:\n    return a * a\n"
+    r = translate_source(src, "b.py", Config(int_overflow="bigint"))
+    assert "rt::mul(a, a)" in r.rust
+    assert any(
+        d.construct == "int_overflow" and "behaves as 'checked'" in d.message for d in r.drift
+    )

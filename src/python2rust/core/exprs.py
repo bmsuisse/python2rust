@@ -301,19 +301,23 @@ class ExprLowerer(Lowerer):
             raise Unsupported("PY2RS038", f"comparison {type(op).__name__}", node)
         return self._cmp(a, sym, b)
 
-    def _cmp(self, a: ir.RExpr, sym: str, b: ir.RExpr) -> ir.RExpr:
+    def _pair(self, a: ir.RExpr, b: ir.RExpr) -> tuple[ir.RExpr, ir.RExpr]:
+        """Bring two compared operands to a common Rust type (Some(..), Literal variant, int -> f64)."""
         ta, tb = peel(a.ty), peel(b.ty)
         lit_enums = self.ctx.lit_enums
         if ta.name == "Option" and tb.name != "Option":
-            b = self.coerce(b, ta)
-        elif (tb.name == "Option" and ta.name != "Option") or tb.name in lit_enums:
-            a = self.coerce(a, tb)
-        elif ta.name in lit_enums:
-            b = self.coerce(b, ta)
-        elif ta == STR and tb == STR:
-            return bin_(sym, self.as_str(a), self.as_str(b), BOOL)
-        else:
-            a, b, _ = self.numeric(a, b)
+            return a, self.coerce(b, ta)
+        if (tb.name == "Option" and ta.name != "Option") or tb.name in lit_enums:
+            return self.coerce(a, tb), b
+        if ta.name in lit_enums:
+            return a, self.coerce(b, ta)
+        if ta == STR and tb == STR:
+            return self.as_str(a), self.as_str(b)
+        a, b, _ = self.numeric(a, b)
+        return a, b
+
+    def _cmp(self, a: ir.RExpr, sym: str, b: ir.RExpr) -> ir.RExpr:
+        a, b = self._pair(a, b)
         return bin_(sym, cmp_operand(a), cmp_operand(b), BOOL)
 
     def _contains(self, item: ir.RExpr, box: ast.expr, node: ast.AST) -> ir.RExpr:
