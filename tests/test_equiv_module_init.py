@@ -80,3 +80,21 @@ def test_the_harness_crate_gets_the_runtime_with_the_reported_features_even_with
     deps = harness_dependencies(None, mods)
     assert "path" in deps["python2rust-rt"] and deps["python2rust-rt"]["features"] == ["regex"]
     assert "serde_json" in deps and "indexmap" in deps  # what the harness itself needs
+
+
+@needs_cargo
+def test_errors_from_the_runtime_error_type_are_compared_by_their_python_kind(tmp_path, target_dir):
+    """Err(rt::PyError) carries the exception kind; its Debug text only starts with the struct name."""
+    py = tmp_path / "raises.py"
+    py.write_text(
+        "def checked(a: int) -> int:\n    if a < 0:\n        raise ValueError('negative')\n    return a\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "report.toml").write_text('[equivalence]\nbigint = "report"\n', encoding="utf-8")
+    r = run_cli(
+        "verify", str(py), "--level", "equiv", "--run-python", "--json", "--quiet",
+        "--equiv-inputs", "20", "--project", str(tmp_path), "--target-dir", target_dir,
+        "--config", str(tmp_path / "report.toml"),
+    )  # fmt: skip
+    fn = next(f for f in r.json["files"][0]["functions"] if f["function"] == "checked")
+    assert fn["equiv"] == "passed", fn.get("equiv_counterexample")

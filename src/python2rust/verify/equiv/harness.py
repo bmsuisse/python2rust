@@ -338,6 +338,10 @@ def _fn_arm(f: PlanFn, debug_err: bool) -> str:
             if debug_err
             else 'json!({"err": "Error"})'
         )
+        if ret.name.strip().endswith("PyError"):
+            # the core's error type carries the Python exception kind: its Debug output starts with
+            # the struct name, which says nothing about which exception it stands for
+            err = 'json!({"err": e.kind.name, "msg": e.message.clone()})'
         out = f'match r {{ Ok(v) => json!({{"ok": ToJ::to_j(&v)}}), Err(e) => {{ {err} }} }}'
     else:
         out = 'json!({"ok": ToJ::to_j(&r)})'
