@@ -30,10 +30,11 @@ What that means today, by version:
 
 | Part of a FastAPI service | 0.1.x | Planned |
 |---|---|---|
-| Pydantic v2 models, dataclasses, enums, `Literal` -> serde structs and enums | translated | schema derives (`utoipa`) |
+| Pydantic v2 models, dataclasses, enums, `Literal` -> serde structs and enums with `utoipa` `ToSchema` / `IntoParams` (constraints, descriptions, formats carried over) | translated | validators |
 | Pure helper and service functions (typed, synchronous) | translated, `check`-verified | |
 | `async def` services, `try`/`except`, `httpx`, database calls | explicit TODOs | 0.2 |
-| Routes (`@router.get`, `Depends`, `response_model`) -> Axum handlers + `utoipa` | explicit TODOs | 0.2, scored against the OpenAPI contract |
+| Routes (`@router.get`, `Depends`, `response_model`) -> Axum handlers + `#[utoipa::path]` | explicit TODOs | 0.2 |
+| OpenAPI contract check: `python2rust contract python.json rust.json` diffs your FastAPI `openapi.json` against the Rust one | available | |
 
 Do not expect a FastAPI app to port by running one command. The honest expectation is: models and plain
 logic come out mechanically, and the async and route layer is closed task by task by an agent, guided by the

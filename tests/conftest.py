@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ import pytest
 
 # Tests run against the bundled stub when python2rust.core is absent; the real core always wins.
 os.environ["PYTHON2RUST_ALLOW_STUB"] = "1"
+
+# Every CLI run happens in this scratch directory, so a default --project never pollutes the repo.
+SCRATCH_CWD = tempfile.mkdtemp(prefix="python2rust-tests-")
 
 CLEAN = "X: int = 1\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n"
 # getattr with a computed name has no static Rust form: always a TODO, in any core version.
@@ -40,6 +44,7 @@ def run_cli(*args: str, input: str | None = None, env: dict[str, str] | None = N
         text=True,
         encoding="utf-8",
         env=env,
+        cwd=SCRATCH_CWD,
         timeout=120,
     )
     return Run(proc.returncode, proc.stdout, proc.stderr)

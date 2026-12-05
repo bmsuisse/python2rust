@@ -39,6 +39,10 @@ jobs:
   rust-smoke:
     # Real rustfmt + cargo: the cargo-dependent tests run here, plus an end-to-end CLI smoke.
     runs-on: ubuntu-latest
+    env:
+      # A missing python2rust.core is a hard error. Until the core is merged the smoke steps run
+      # against the test stub; a real core always takes precedence over it.
+      PYTHON2RUST_ALLOW_STUB: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -49,13 +53,15 @@ jobs:
           python-version: "3.14"
       - run: uv sync --locked
       - run: uv run python2rust doctor --json
-      - run: uv run pytest tests/test_check.py tests/test_cli_contract.py
+      - run: uv run pytest tests/test_check.py tests/test_verify.py tests/test_patches.py tests/test_cli_contract.py
       - name: translate, format-parse and compile a tiny synthetic module
         run: |
           printf 'LIMIT: int = 10\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n' > smoke.py
           uv run python2rust translate smoke.py --quiet > smoke.rs
           rustfmt --edition 2024 --emit stdout < smoke.rs > /dev/null
           uv run python2rust check smoke.py --json --quiet
+          mkdir corpus && cp smoke.py corpus/
+          uv run python2rust eval corpus --level check --json --quiet > /dev/null
 
   build:
     runs-on: ubuntu-latest
