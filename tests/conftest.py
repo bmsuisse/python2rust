@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,7 @@ os.environ["PYTHON2RUST_NO_DEFAULT_DEPS"] = "1"
 
 # Every CLI run happens in this scratch directory, so a default --project never pollutes the repo.
 SCRATCH_CWD = tempfile.mkdtemp(prefix="python2rust-tests-")
+atexit.register(shutil.rmtree, SCRATCH_CWD, ignore_errors=True)
 
 CLEAN = "X: int = 1\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n"
 # getattr with a computed name has no static Rust form: always a TODO, in any core version.
