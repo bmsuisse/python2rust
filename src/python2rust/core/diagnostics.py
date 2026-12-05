@@ -68,7 +68,7 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS040": "A mutable container is aliased and then mutated; Rust clones, Python shares.",
     "PY2RS041": "Drift: int is i64 while Python ints are unbounded; overflow panics (checked) or wraps (wrapping/native).",
     "PY2RS042": "Drift: str(float)/repr/format are emulated by the runtime crate and may differ in rare cases.",
-    "PY2RS043": 'Drift: deserialisation is strict; Pydantic\'s lax coercion ("25" -> 25) is not reproduced.',
+    "PY2RS043": "Drift: a model field is parsed differently from Pydantic (types other than int/float/bool/str are not coerced; dates and Decimal accept other formats).",
     "PY2RS044": "Drift: Unicode-sensitive str methods (isdigit, lower, upper) follow Rust, not Python, rules.",
     "PY2RS045": "Drift: IndexError/KeyError/ValueError/ZeroDivisionError become panics instead of exceptions.",
     "PY2RS046": "Drift: float division by zero panics instead of raising ZeroDivisionError.",

@@ -325,6 +325,16 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         extra.append(
             todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class")
         )
+    wire = kind == "model" and node.name not in ctx.cfg.query_models
+    if wire and ctx.cfg.vendor_runtime:  # the vendored runtime has no optional features
+        ctx.col.diag(
+            "PY2RS043",
+            node,
+            f"{node.name} accepts JSON arrays and duplicate keys, unlike Pydantic",
+            severity="info",
+            construct=node.name,
+        )
+        wire = False
     struct = ir.Struct(
         info.rust,
         fields,
@@ -334,7 +344,19 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         "pub ",
         span=ir.span_of(node, ctx.col.file),
     )
-    return [struct, *mapper.flush(), *extra]
+    if not wire:
+        return [struct, *mapper.flush(), *extra]
+    # Pydantic only accepts a JSON object, and the last of duplicate keys wins. serde's derive
+    # accepts arrays and rejects duplicates, so the public struct reads through `Object<Wire>`.
+    ctx.features.add("pydantic")
+    wire_name = f"{info.rust}Wire"
+    wire_fields = [
+        ir.FieldDef(f.name, f.ty, [], [a for a in f.attrs if a.name == "serde"]) for f in fields
+    ]
+    wire_struct = ir.Struct(wire_name, wire_fields, ["Deserialize"], [], attrs, "")
+    struct.attrs = [ir.Attribute("serde", [("from", f"rt::pydantic::Object<{wire_name}>")])]
+    impl = ir.WireImpl(info.rust, wire_name, [f.name for f in fields])
+    return [struct, wire_struct, impl, *mapper.flush(), *extra]
 
 
 def _is_generic(node: ast.ClassDef) -> bool:

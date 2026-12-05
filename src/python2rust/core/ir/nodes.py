@@ -549,6 +549,16 @@ class Validator(Node):
 
 
 @dataclass
+class WireImpl(Node):
+    """`impl From<rt::pydantic::Object<Wire>> for Target`: moves the fields of the private wire struct
+    (which derives Deserialize) into the public model, so the model itself rejects non-objects."""
+
+    target: str
+    wire: str
+    fields: list[str]
+
+
+@dataclass
 class TodoItem(Node):
     """A TODO in item position (Rust has no todo!() there): rendered as a line comment."""
 
@@ -571,6 +581,7 @@ Item = (
     | ClassDef
     | ModItem
     | Validator
+    | WireImpl
 )
 
 

@@ -45,6 +45,19 @@ pub fn check_list_query_top<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i6
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<ListBodyWire>")]
 pub struct ListBody {
     pub items: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ListBodyWire {
+    pub items: Vec<String>,
+}
+
+impl From<rt::pydantic::Object<ListBodyWire>> for ListBody {
+    fn from(w: rt::pydantic::Object<ListBodyWire>) -> Self {
+        let ListBodyWire { items } = w.0;
+        ListBody { items }
+    }
 }

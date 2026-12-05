@@ -1300,7 +1300,7 @@ pub mod pydantic {
             match v {
                 Value::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
                 Value::Number(n) => n.as_f64().ok_or_else(invalid),
-                Value::String(s) => s.trim().parse::<f64>().map_err(|_| invalid()),
+                Value::String(s) => super::try_float(&s).map_err(|_| invalid()),
                 _ => Err(invalid()),
             }
         }
@@ -1381,6 +1381,20 @@ pub mod pydantic {
 
         fn apply(&mut self, rule: &Rule) -> Result<(), String> {
             length(self.len(), "List", rule)
+        }
+    }
+
+    /// What Pydantic accepts as a model: a JSON object (never an array), where the last of several
+    /// equal keys wins. `W` is a private struct that derives Deserialize.
+    pub struct Object<W>(pub W);
+
+    impl<'de, W: serde::de::DeserializeOwned> Deserialize<'de> for Object<W> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let value = Value::deserialize(d)?;
+            if !value.is_object() {
+                return Err(D::Error::custom("Input should be a valid dictionary or object to extract fields from"));
+            }
+            W::deserialize(value).map(Object).map_err(D::Error::custom)
         }
     }
 
@@ -1497,7 +1511,7 @@ mod b64_tests {
 
 #[cfg(all(test, feature = "pydantic"))]
 mod pydantic_tests {
-    use super::pydantic::{field, Rule};
+    use super::pydantic::{field, Object, Rule};
     use serde_json::json;
 
     fn run<T: super::pydantic::Field>(v: serde_json::Value, rules: &[Rule]) -> Result<T, String> {
@@ -1519,6 +1533,19 @@ mod pydantic_tests {
         assert!(run::<String>(json!(1), &[]).is_err());
         assert_eq!(run::<Option<i64>>(json!(null), &[Rule::Ge(1.0)]), Ok(None));
         assert_eq!(run::<Vec<i64>>(json!(["1", 2]), &[]), Ok(vec![1, 2]));
+    }
+
+    #[test]
+    fn models_read_objects_only_and_the_last_duplicate_wins() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct W {
+            a: String,
+            b: i64,
+        }
+        let parse = |s: &str| serde_json::from_str::<Object<W>>(s).map(|o| o.0).map_err(|e| e.to_string());
+        assert_eq!(parse(r#"{"a": "x", "b": 1}"#), Ok(W { a: "x".into(), b: 1 }));
+        assert_eq!(parse(r#"{"a": "x", "b": 1, "b": 2}"#), Ok(W { a: "x".into(), b: 2 }));
+        assert!(parse(r#"["x", 1]"#).is_err() && parse("3").is_err() && parse("null").is_err());
     }
 
     #[test]

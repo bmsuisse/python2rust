@@ -2,15 +2,31 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::{IndexMap, IndexSet};
+use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<AddressWire>")]
 pub struct Address {
     pub street: String,
     pub zip_code: String,
 }
 
+#[derive(Deserialize)]
+struct AddressWire {
+    pub street: String,
+    pub zip_code: String,
+}
+
+impl From<rt::pydantic::Object<AddressWire>> for Address {
+    fn from(w: rt::pydantic::Object<AddressWire>) -> Self {
+        let AddressWire { street, zip_code } = w.0;
+        Address { street, zip_code }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<PersonWire>")]
 pub struct Person {
     pub name: String,
     pub home: Address,
@@ -22,6 +38,43 @@ pub struct Person {
     pub pair: (i64, String),
     pub scores: IndexMap<String, f64>,
     pub seen: IndexSet<i64>,
+}
+
+#[derive(Deserialize)]
+struct PersonWire {
+    pub name: String,
+    pub home: Address,
+    #[serde(default)]
+    pub others: Vec<Address>,
+    #[serde(default)]
+    pub by_label: IndexMap<String, Address>,
+    #[serde(default = "default_person_pair")]
+    pub pair: (i64, String),
+    pub scores: IndexMap<String, f64>,
+    pub seen: IndexSet<i64>,
+}
+
+impl From<rt::pydantic::Object<PersonWire>> for Person {
+    fn from(w: rt::pydantic::Object<PersonWire>) -> Self {
+        let PersonWire {
+            name,
+            home,
+            others,
+            by_label,
+            pair,
+            scores,
+            seen,
+        } = w.0;
+        Person {
+            name,
+            home,
+            others,
+            by_label,
+            pair,
+            scores,
+            seen,
+        }
+    }
 }
 
 pub fn default_person_pair() -> (i64, String) {

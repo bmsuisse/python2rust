@@ -451,6 +451,16 @@ def item_lines(item: ir.Item) -> list[str]:
             body = list(item.lines)
         case ir.Validator():
             body = _validator(item)
+        case ir.WireImpl():
+            names = ", ".join(item.fields)
+            body = [
+                f"impl From<rt::pydantic::Object<{item.wire}>> for {item.target} {{",
+                f"    fn from(w: rt::pydantic::Object<{item.wire}>) -> Self {{",
+                f"        let {item.wire} {{ {names} }} = w.0;",
+                f"        {item.target} {{ {names} }}",
+                "    }",
+                "}",
+            ]
         case ir.ModItem():
             body = _mod(item)
         case ir.ClassDef():

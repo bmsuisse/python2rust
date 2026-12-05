@@ -10,6 +10,7 @@ pub type Percent = i64;
 pub type Slug = String;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<StyleWire>")]
 pub struct Style {
     #[serde(
         default = "default_style_opacity",
@@ -29,6 +30,42 @@ pub struct Style {
     #[serde(default = "default_style_note")]
     #[schema(default = "n", example = "sample")]
     pub note: String,
+}
+
+#[derive(Deserialize)]
+struct StyleWire {
+    #[serde(
+        default = "default_style_opacity",
+        deserialize_with = "check_style_opacity"
+    )]
+    pub opacity: i64,
+    #[serde(deserialize_with = "check_style_slug")]
+    pub slug: String,
+    #[serde(default = "default_style_rank", deserialize_with = "check_style_rank")]
+    pub rank: i64,
+    #[serde(default = "default_style_word", deserialize_with = "check_style_word")]
+    pub word: String,
+    #[serde(default = "default_style_note")]
+    pub note: String,
+}
+
+impl From<rt::pydantic::Object<StyleWire>> for Style {
+    fn from(w: rt::pydantic::Object<StyleWire>) -> Self {
+        let StyleWire {
+            opacity,
+            slug,
+            rank,
+            word,
+            note,
+        } = w.0;
+        Style {
+            opacity,
+            slug,
+            rank,
+            word,
+            note,
+        }
+    }
 }
 
 pub fn default_style_opacity() -> i64 {

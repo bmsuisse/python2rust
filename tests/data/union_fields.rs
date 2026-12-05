@@ -5,6 +5,7 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<ValueWire>")]
 pub struct Value {
     pub ident: IntOrStr,
     #[serde(deserialize_with = "check_value_amount")]
@@ -12,6 +13,33 @@ pub struct Value {
     #[serde(default)]
     pub maybe: Option<IntOrStr>,
     pub data: StrOrListStr,
+}
+
+#[derive(Deserialize)]
+struct ValueWire {
+    pub ident: IntOrStr,
+    #[serde(deserialize_with = "check_value_amount")]
+    pub amount: f64,
+    #[serde(default)]
+    pub maybe: Option<IntOrStr>,
+    pub data: StrOrListStr,
+}
+
+impl From<rt::pydantic::Object<ValueWire>> for Value {
+    fn from(w: rt::pydantic::Object<ValueWire>) -> Self {
+        let ValueWire {
+            ident,
+            amount,
+            maybe,
+            data,
+        } = w.0;
+        Value {
+            ident,
+            amount,
+            maybe,
+            data,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

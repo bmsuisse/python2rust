@@ -2,10 +2,12 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::{IndexMap, IndexSet};
+use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<RecordWire>")]
 pub struct Record {
     pub ident: uuid::Uuid,
     pub created: chrono::DateTime<chrono::Utc>,
@@ -25,4 +27,52 @@ pub struct Record {
     pub rows: Vec<IndexMap<String, serde_json::Value>>,
     pub lookup: IndexMap<String, i64>,
     pub names: IndexSet<String>,
+}
+
+#[derive(Deserialize)]
+struct RecordWire {
+    pub ident: uuid::Uuid,
+    pub created: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub day: Option<chrono::NaiveDate>,
+    pub price: String,
+    pub blob: Vec<u8>,
+    #[serde(default)]
+    pub maybe_blob: Option<Vec<u8>>,
+    pub anything: serde_json::Value,
+    pub extra: IndexMap<String, serde_json::Value>,
+    pub rows: Vec<IndexMap<String, serde_json::Value>>,
+    pub lookup: IndexMap<String, i64>,
+    pub names: IndexSet<String>,
+}
+
+impl From<rt::pydantic::Object<RecordWire>> for Record {
+    fn from(w: rt::pydantic::Object<RecordWire>) -> Self {
+        let RecordWire {
+            ident,
+            created,
+            day,
+            price,
+            blob,
+            maybe_blob,
+            anything,
+            extra,
+            rows,
+            lookup,
+            names,
+        } = w.0;
+        Record {
+            ident,
+            created,
+            day,
+            price,
+            blob,
+            maybe_blob,
+            anything,
+            extra,
+            rows,
+            lookup,
+            names,
+        }
+    }
 }
