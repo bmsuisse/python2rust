@@ -6,4 +6,5 @@ pub fn last(xs: Vec<i64>) -> i64 {
         "python2rust t922c749d PY2RS039: loop variable used after the loop at neg_loop_leak.py:2"
     );
     todo!("python2rust tef3dfc5c PY2RS004: unresolved name x at neg_loop_leak.py:4");
+    unreachable!("last: the body ended without a return");
 }

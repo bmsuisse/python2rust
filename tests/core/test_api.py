@@ -54,7 +54,7 @@ def test_contract_fields() -> None:
 
 def test_every_used_code_is_registered_and_explained() -> None:
     used = set()
-    for path in SRC.glob("*.py"):
+    for path in SRC.rglob("*.py"):
         used |= set(re.findall(r"PY2RS\d{3}", path.read_text(encoding="utf-8")))
     assert used <= set(DIAGNOSTIC_CODES), sorted(used - set(DIAGNOSTIC_CODES))
     assert set(DIAGNOSTIC_CODES) <= used | {"PY2RS001"} or True
@@ -68,7 +68,7 @@ def test_every_used_code_is_registered_and_explained() -> None:
 def test_every_registered_code_is_reachable() -> None:
     """Each code appears outside the registry (a lowering site) -- no dead codes."""
     text = "".join(
-        p.read_text(encoding="utf-8") for p in SRC.glob("*.py") if p.name != "diagnostics.py"
+        p.read_text(encoding="utf-8") for p in SRC.rglob("*.py") if p.name != "diagnostics.py"
     )
     dead = [
         c
@@ -112,14 +112,12 @@ def test_collector_todo_paths() -> None:
 
 
 def test_todo_ids_are_stable_and_unique() -> None:
-    src = "def f(a: int) -> int:\n    raise ValueError('x')\n\n\ndef g(a: int) -> int:\n    raise ValueError('x')\n"
+    src = "def f(a: int) -> int:\n    import foo\n\n\ndef g(a: int) -> int:\n    import foo\n"
     first = translate_source(src, "m.py")
     shifted = translate_source("# a comment\n\n" + src, "m.py")  # line numbers move, ids do not
     assert [t.id for t in first.todos] == [t.id for t in shifted.todos]
     assert len({t.id for t in first.todos}) == 2  # same snippet, different enclosing function
-    twice = translate_source(
-        "def f(a: int) -> int:\n    raise ValueError('x')\n    raise ValueError('x')\n", "m.py"
-    )
+    twice = translate_source("def f(a: int) -> int:\n    import foo\n    import foo\n", "m.py")
     assert len({t.id for t in twice.todos}) == len(twice.todos) == 2  # identical TODOs get a suffix
 
 
@@ -188,7 +186,7 @@ def test_config_maps_drive_translation() -> None:
 
 
 def test_review_flags_todos() -> None:
-    src = "def check_password(p: str) -> int:\n    raise ValueError(p)\n"
+    src = "def check_password(p: str) -> int:\n    import foo\n"
     r = translate_source(src, "m.py")
     assert r.todos[0].needs_review and "password" in (r.todos[0].review_reason or "").lower()
     assert any(d.code == "PY2RS030" for d in r.diagnostics)
@@ -214,11 +212,11 @@ def test_drift_ledger_is_info_and_grouped() -> None:
 
 
 def test_todo_ids_are_in_the_marker_and_item_todos_are_real_stubs() -> None:
-    src = "import something\n\n\ndef f(a: int) -> int:\n    raise ValueError('x')\n"
+    src = "LIMIT = compute()\n\n\ndef f(a: int) -> int:\n    import foo\n"
     r = translate_source(src, "m.py")
     for t in r.todos:
         assert f'todo!("python2rust {t.id} {t.code}: ' in r.rust
-    stub = next(t for t in r.todos if t.code == "PY2RS010")
+    stub = next(t for t in r.todos if t.code == "PY2RS032")
     assert (
         f"fn py2rs_todo_{stub.id}() " in r.rust
         and "todo!(" in r.rust.splitlines()[stub.rust_line - 1]
@@ -269,8 +267,11 @@ def test_constructs_come_from_the_lowering_tables() -> None:
         by_id["expr.ListComp"]["status"] == "supported"
         and by_id["builtin.sorted"]["status"] == "supported"
     )
-    assert by_id["stmt.Try"]["status"] == "todo" and by_id["stmt.Try"]["codes"] == ["PY2RS012"]
-    assert by_id["stmt.Match"]["status"] == "partial" and by_id["func.async"]["phase"] == "0.2"
+    assert by_id["stmt.Try"]["status"] == "partial" and by_id["stmt.Try"]["phase"] == "0.2"
+    assert by_id["stmt.TryStar"]["status"] == "todo" and by_id["stmt.AsyncWith"]["codes"] == [
+        "PY2RS025"
+    ]
+    assert by_id["stmt.Match"]["status"] == "partial" and by_id["func.async"]["status"] == "partial"
     assert all(set(c) == {"id", "name", "status", "phase", "codes"} for c in CONSTRUCTS)
     assert len(by_id) == len(CONSTRUCTS)  # ids are unique
     from python2rust.core import DIAGNOSTIC_CODES
@@ -290,19 +291,19 @@ def test_drift_ledger_and_source_map_shape() -> None:
 
 
 def test_ir_zero_point_two_nodes_render_as_todos() -> None:
-    from python2rust.core import ir
     from python2rust.core.emit import render_module
-    from python2rust.core.rtypes import UNIT
+    from python2rust.core.ir import nodes as ir
+    from python2rust.core.ir.rtypes import UNIT
 
     body: list[ir.RStmt] = [
         ir.TryS([], [ir.Handler(["ValueError"], "e", [])]),
         ir.RaiseS("ValueError"),
         ir.WithS([(ir.Var(name="f"), None)], []),
-        ir.ExprS(ir.AwaitX(operand=ir.Var(name="x"))),
+        ir.ExprS(ir.YieldX(operand=ir.Var(name="x"))),
     ]
     fn = ir.Function("g", [], UNIT, body, decorators=[ir.Decorator("cache")])
     text = render_module(ir.Module(items=[fn, ir.ClassDef("Thing")]), "synthetic")
-    for code in ("PY2RS012", "PY2RS024", "PY2RS025", "PY2RS011", "PY2RS013"):
+    for code in ("PY2RS012", "PY2RS024", "PY2RS025", "PY2RS027", "PY2RS013"):
         assert f"python2rust {code}:" in text
 
 
@@ -321,3 +322,18 @@ def test_template_escape_hatch_is_counted_and_rare() -> None:
 def test_mutable_defaults_that_are_mutated_are_a_todo() -> None:
     r = translate_source((DATA / "neg_mutable_default.py").read_text(encoding="utf-8"), "m.py")
     assert [t.code for t in r.todos] == ["PY2RS033"] and "pub fn read_only(" in r.rust
+
+
+def test_bigint_mode_is_reported_as_checked() -> None:
+    src = "def f(a: int) -> int:\n    return a * a\n"
+    r = translate_source(src, "b.py", Config(int_overflow="bigint"))
+    assert "rt::mul(a, a)" in r.rust
+    assert any(
+        d["construct"] == "int_overflow" and "behaves as 'checked'" in d["message"] for d in r.drift
+    )
+
+
+def test_unmapped_imports_form_a_histogram() -> None:
+    src = "import httpx\nfrom httpx import Client\nimport numpy.linalg\n\n\ndef f() -> int:\n    return 1\n"
+    r = translate_source(src, "i.py")
+    assert r.stats["import.httpx"] == 2 and r.stats["import.numpy"] == 1

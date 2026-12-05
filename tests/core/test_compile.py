@@ -5,12 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from rustcheck import check_modules
+from rustcheck import check_modules, check_with_dependencies
 
-from conftest import DATA, config_for
-from python2rust.core import ir, render_api_docs, translate_source
+from conftest import DATA, ROOT, config_for
+from python2rust.core import Config, render_api_docs, translate_source
 from python2rust.core.emit import render_module
-from python2rust.core.rtypes import INT, STR, T
+from python2rust.core.ir import nodes as ir
+from python2rust.core.ir.rtypes import INT, STR, T
 
 pytestmark = pytest.mark.rustc
 
@@ -69,3 +70,32 @@ def test_vendored_runtime_is_self_contained(tmp_path: Path, target_dir: Path) ->
         {"vendored": result.rust}, tmp_path, target_dir, with_runtime_crate=False
     )
     assert not errors["vendored"]
+
+
+def test_required_crates_and_features_are_exact(tmp_path: Path, target_dir: Path) -> None:
+    """The generated Cargo.toml dependencies (only what the output needs) are enough to compile it."""
+    from python2rust.core import render_dependencies
+
+    src = (DATA / "equiv_stdlib.py").read_text(encoding="utf-8")
+    result = translate_source(src, "equiv_stdlib.py", Config())
+    assert result.required_features == ("base64", "hash", "regex")
+    assert {"python2rust-rt", "uuid", "tracing"} <= set(result.required_crates)
+    assert result.required_crates["python2rust-rt"]["features"] == ["base64", "hash", "regex"]
+    assert "tokio" not in result.required_crates and "chrono" not in result.required_crates
+    deps = render_dependencies(result.required_crates, rt_path=(ROOT / "rt").as_posix())
+    ok, out = check_with_dependencies({"equiv_stdlib": result.rust}, deps, tmp_path, target_dir)
+    assert ok, out[-2000:]
+
+
+def test_plain_output_needs_no_optional_features() -> None:
+    result = translate_source("def f(a: int) -> int:\n    return a + 1\n", "f.py", Config())
+    assert result.required_features == () and set(result.required_crates) == {"python2rust-rt"}
+    assert result.required_crates["python2rust-rt"]["features"] == []
+
+
+def test_feature_helpers_are_unavailable_when_vendored() -> None:
+    src = "import re\n\n\ndef f(s: str) -> str:\n    return re.sub('a', 'b', s)\n"
+    result = translate_source(src, "f.py", Config(vendor_runtime=True))
+    assert [t.code for t in result.todos] == ["PY2RS010"] and "vendor_runtime" in result.todos[
+        0
+    ].rust_context

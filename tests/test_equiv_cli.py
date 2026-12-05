@@ -15,11 +15,9 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
 
 # One TODO each (a called lambda, which the core cannot translate): pure, runnable, needs_review ("token").
 BUMP = "def bump(x: int) -> int:\n    return (lambda token: abs(token) + 1)(x)\n"
-TAG = (
-    "def tag(s: str) -> str:\n"
-    '    """\n    >>> tag("  hi")\n    \'hi\'\n    """\n'
-    "    return (lambda token: token.strip())(s)\n"
-)
+# No doctest here: the core would translate it into a Rust #[test], and apply would reject the patch
+# at the test rung before the equivalence rung runs. The generated inputs include padded strings.
+TAG = "def tag(s: str) -> str:\n    return (lambda token: token.strip())(s)\n"
 JUDGE = (
     "import json, sys\n"
     "json.load(sys.stdin)\n"

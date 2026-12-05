@@ -260,7 +260,7 @@ def test_json_round_log_contract(proj):
 
 @needs_cargo
 def test_item_level_todos_are_never_reported_as_converged(tmp_path):
-    src = "import csv\n\n\ndef f() -> int:\n    return 1\n"
+    src = "def g(o):\n    return o\n\n\ndef f() -> int:\n    return 1\n"
     (tmp_path / "m.py").write_text(src, encoding="utf-8")
     doc, code = port.port_project(
         [str(tmp_path / "m.py")], str(tmp_path / "crate"), config_path=None, project=str(tmp_path),

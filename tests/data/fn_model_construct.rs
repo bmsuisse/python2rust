@@ -13,16 +13,17 @@ pub struct Item {
     pub tags: Vec<String>,
 }
 
-fn default_item_qty() -> i64 {
+pub fn default_item_qty() -> i64 {
     1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Order {
+    #[serde(deserialize_with = "check_order_ident")]
     pub ident: i64,
     #[serde(default = "default_order_status")]
     pub status: OrderStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub note: Option<String>,
 }
 
@@ -34,7 +35,11 @@ pub enum OrderStatus {
     Paid,
 }
 
-fn default_order_status() -> OrderStatus {
+pub fn check_order_ident<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(d, &[])
+}
+
+pub fn default_order_status() -> OrderStatus {
     OrderStatus::New
 }
 

@@ -14,6 +14,137 @@ DEFAULT_REVIEW_PATTERNS: tuple[str, ...] = (
 
 # Name as written in Python source -> template. `{0}`, `{1}` are lowered positional arguments.
 DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
+    "json.loads": {
+        "rust": "rt::json_loads({0}.as_str())",
+        "returns": "value",
+        "raises": "JSONDecodeError",
+    },
+    "json.dumps": {"rust": "rt::json_dumps(&{0})", "returns": "str", "coerce": "value"},
+    "uuid.uuid4": {"rust": "uuid::Uuid::new_v4()", "returns": "type:uuid::Uuid"},
+    "time.time": {
+        "rust": "std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()",
+        "returns": "float",
+    },
+    "time.monotonic": {"rust": "rt::monotonic()", "returns": "float"},
+    "time.perf_counter": {"rust": "rt::monotonic()", "returns": "float"},
+    "time.sleep": {
+        "rust": "std::thread::sleep(std::time::Duration::from_secs_f64({0} as f64))",
+        "returns": "unit",
+    },
+    "html.escape": {"rust": "rt::html_escape({0}.as_str())", "returns": "str", "params": "s"},
+    "urllib.parse.quote": {
+        "rust": "rt::url_quote({0}.as_str(), {1}.as_str())",
+        "returns": "str",
+        "params": "string, safe='/'",
+    },
+    "urllib.parse.quote_plus": {
+        "rust": "rt::url_quote_plus({0}.as_str(), {1}.as_str())",
+        "returns": "str",
+        "params": "string, safe=''",
+    },
+    "urllib.parse.unquote": {
+        "rust": "rt::url_unquote({0}.as_str())",
+        "returns": "str",
+        "params": "string",
+    },
+    "urllib.parse.urlencode": {
+        "rust": "rt::urlencode({0}.iter())",
+        "returns": "str",
+        "params": "query",
+    },
+    "math.isfinite": {"rust": "({0} as f64).is_finite()", "returns": "bool"},
+    "math.isnan": {"rust": "({0} as f64).is_nan()", "returns": "bool"},
+    "math.isinf": {"rust": "({0} as f64).is_infinite()", "returns": "bool"},
+    "re.compile": {
+        "rust": "rt::re::Pattern::new({0}.as_str(), {1})",
+        "returns": "type:rt::re::Pattern",
+        "params": "pattern, flags=0",
+        "feature": "regex",
+    },
+    "re.IGNORECASE": {"rust": "2", "returns": "int"},
+    "re.I": {"rust": "2", "returns": "int"},
+    "re.MULTILINE": {"rust": "8", "returns": "int"},
+    "re.M": {"rust": "8", "returns": "int"},
+    "re.DOTALL": {"rust": "16", "returns": "int"},
+    "re.S": {"rust": "16", "returns": "int"},
+    "re.VERBOSE": {"rust": "64", "returns": "int"},
+    "re.X": {"rust": "64", "returns": "int"},
+    "re.search": {
+        "rust": "rt::re::search({0}.as_str(), {1}.as_str())",
+        "returns": "option:type:rt::re::Match",
+        "raises": "error",
+        "feature": "regex",
+    },
+    "re.match": {
+        "rust": "rt::re::match_({0}.as_str(), {1}.as_str())",
+        "returns": "option:type:rt::re::Match",
+        "raises": "error",
+        "feature": "regex",
+    },
+    "re.fullmatch": {
+        "rust": "rt::re::fullmatch({0}.as_str(), {1}.as_str())",
+        "returns": "option:type:rt::re::Match",
+        "raises": "error",
+        "feature": "regex",
+    },
+    "re.sub": {
+        "rust": "rt::re::sub({0}.as_str(), {1}.as_str(), {2}.as_str())",
+        "returns": "str",
+        "raises": "error",
+        "feature": "regex",
+    },
+    "re.findall": {
+        "rust": "rt::re::findall({0}.as_str(), {1}.as_str())",
+        "returns": "vec:str",
+        "raises": "error",
+        "feature": "regex",
+    },
+    "re.split": {
+        "rust": "rt::re::split({0}.as_str(), {1}.as_str())",
+        "returns": "vec:str",
+        "raises": "error",
+        "feature": "regex",
+    },
+    "hashlib.sha256": {
+        "rust": "rt::sha256({0}.as_slice())",
+        "returns": "type:rt::Digest",
+        "feature": "hash",
+    },
+    "hashlib.md5": {
+        "rust": "rt::md5({0}.as_slice())",
+        "returns": "type:rt::Digest",
+        "feature": "hash",
+    },
+    "base64.b64encode": {
+        "rust": "rt::b64::encode({0}.as_slice())",
+        "returns": "bytes",
+        "coerce": "bytes",
+        "feature": "base64",
+    },
+    "base64.urlsafe_b64encode": {
+        "rust": "rt::b64::urlsafe_encode({0}.as_slice())",
+        "returns": "bytes",
+        "coerce": "bytes",
+        "feature": "base64",
+    },
+    "base64.b64decode": {
+        "rust": "rt::b64::decode({0}.as_slice())",
+        "returns": "bytes",
+        "coerce": "bytes",
+        "raises": "ValueError",
+        "feature": "base64",
+    },
+    "base64.urlsafe_b64decode": {
+        "rust": "rt::b64::urlsafe_decode({0}.as_slice())",
+        "returns": "bytes",
+        "coerce": "bytes",
+        "raises": "ValueError",
+        "feature": "base64",
+    },
+    "asyncio.sleep": {
+        "rust": "tokio::time::sleep(std::time::Duration::from_secs_f64({0} as f64))",
+        "returns": "future",
+    },
     "math.sqrt": {"rust": "({0} as f64).sqrt()", "returns": "float"},
     "math.floor": {"rust": "rt::float_to_int(({0} as f64).floor())", "returns": "int"},
     "math.ceil": {"rust": "rt::float_to_int(({0} as f64).ceil())", "returns": "int"},
@@ -54,6 +185,14 @@ class Config:
     ] = ()  # models used as query parameters: IntoParams instead of ToSchema
     format: bool = True
     vendor_runtime: bool = False
+    tests: bool = True  # lower pytest/unittest tests and doctests to #[test] functions
+    exception_map: dict[str, str] = field(
+        default_factory=dict
+    )  # exception class -> Rust ExcKind path
+    omit_none: bool = False  # skip None fields when serialising (Pydantic itself writes null)
+    i64_models: bool = False  # accept that model ints are limited to i64 (otherwise: not clean)
+    # external model base classes: dotted name -> its model_config keys (e.g. {"extra": "forbid"})
+    model_bases: dict[str, dict] = field(default_factory=dict)
     set_type: str = "indexset"  # "indexset" | "btreeset" | "hashset" (Python sets are unordered)
     int_overflow: str = (
         "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
@@ -95,6 +234,11 @@ def load_config(path: str | None) -> Config:
         query_models=tuple(data.get("query_models", ())),
         format=bool(data.get("format", True)),
         vendor_runtime=bool(data.get("vendor_runtime", False)),
+        tests=bool(data.get("tests", True)),
+        exception_map={str(k): str(v) for k, v in data.get("exception_map", {}).items()},
+        omit_none=bool(data.get("omit_none", False)),
+        i64_models=bool(data.get("i64_models", False)),
+        model_bases={str(k): dict(v) for k, v in data.get("model_bases", {}).items()},
         set_type=str(data.get("set_type", "indexset")),
         int_overflow=str(data.get("int_overflow", "checked")),
         max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),

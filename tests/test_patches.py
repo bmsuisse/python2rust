@@ -162,9 +162,9 @@ def test_splice_finds_by_marker_and_by_line():
 
 CORE_SRC = """def f(x: int) -> int:
     if x < 0:
-        raise ValueError("neg")
+        mystery(x)
     if x > 9:
-        raise ValueError("neg")
+        mystery(x)
     return x
 
 
@@ -196,7 +196,7 @@ def test_todo_ids_are_matched_whole_not_as_a_prefix():
     from python2rust.core import translate_source
 
     r = translate_source(CORE_SRC, "m.py")
-    first, second = (t for t in r.todos if t.code == "PY2RS024")
+    first, second = (t for t in r.todos if t.code == "PY2RS019")
     assert second.id == f"{first.id}-2"
     only_second = r.rust.replace(f"python2rust {first.id} ", "python2rust t00000000 ")
     assert patches.find_span(only_second, dataclasses.asdict(first)) is None
@@ -209,10 +209,10 @@ def test_overlay_splices_a_statement_todo_and_leaves_its_twin_open(tmp_path):
     from python2rust.core import translate_source
     from python2rust.inputs import Source
 
-    first = next(t for t in translate_source(CORE_SRC, "m.py").todos if t.code == "PY2RS024")
+    first = next(t for t in translate_source(CORE_SRC, "m.py").todos if t.code == "PY2RS019")
     store = patches.PatchStore(tmp_path)
     store.save(
-        first.id, "return -1;",
+        first.id, "let _skipped = x;",
         {"status": "accepted", "file": "m.py", "python_snippet_sha256": patches.sha(first.python_snippet)},
     )  # fmt: skip
     entry = ops.translate_one(Source("m.py", "m.py", CORE_SRC, None), None, store=store)
@@ -482,3 +482,49 @@ def test_a_tail_statement_todo_loses_its_semicolon_so_the_patch_value_is_returne
     middle = 'pub fn f() -> i64 {\n    todo!("python2rust abc123 PY2RS019: x");\n    1\n}\n'
     out, _, _ = patches.splice(middle, None, [], {"id": "abc123", "rust_line": 2}, "g();")
     assert "/*}python2rust:abc123*/;\n    1" in out  # not the tail: the separator stays
+
+
+FILLER = 'unreachable!("f: the body ended without a return");'
+
+
+def _spliced(body: str, patch: str) -> str:
+    rust = "pub fn f(x: i64) -> i64 {\n" + body + "}\n"
+    todo = {"id": "abc123", "rust_line": 2}
+    return patches.splice(rust, None, [], todo, patch)[0]
+
+
+def test_the_cores_unreachable_filler_goes_with_the_last_todo_of_the_function():
+    tail = f'    todo!("python2rust abc123 PY2RS019: x");\n    {FILLER}\n'
+    out = _spliced(tail, "x + 1")
+    assert "unreachable!" not in out and "x + 1" in out and "abc123*/\n}" in out
+    nested = (
+        f'    if x > 0 {{\n        todo!("python2rust abc123 PY2RS019: x");\n    }}\n    {FILLER}\n'
+    )
+    out = _spliced(nested, "return x;")
+    assert "unreachable!" not in out  # rustc must now prove every path returns
+
+
+def test_the_filler_stays_while_another_todo_is_open_and_other_unreachables_are_untouched():
+    two = (
+        '    todo!("python2rust abc123 PY2RS019: x");\n'
+        f'    todo!("python2rust other99 PY2RS019: y");\n    {FILLER}\n'
+    )
+    assert FILLER in _spliced(two, "g();")
+    own = '    todo!("python2rust abc123 PY2RS019: x");\n    unreachable!("by design");\n'
+    assert 'unreachable!("by design")' in _spliced(own, "g();")
+
+
+@needs_cargo
+def test_apply_cannot_accept_a_patch_that_would_fall_into_the_filler(tmp_path):
+    py = tmp_path / "m.py"
+    py.write_text("def bump(x: int) -> int:\n    return (lambda v: v + 1)(x)\n", encoding="utf-8")
+    tid = todo_id(py, tmp_path)
+    bad = apply_cli(tmp_path, py, tid, "-", stdin="let _ignored = x;")
+    assert bad.code == 4 and bad.json["status"] == "failed"  # compile error, not a runtime panic
+    good = apply_cli(tmp_path, py, tid, "-", stdin="x + 1")
+    assert good.code == 0 and good.json["status"] == "accepted"
+    out = run_cli("translate", str(py), "--json", "--project", str(tmp_path)).json["files"][0][
+        "rust"
+    ]
+    code = patches.strip_noise(out)  # the header comment mentions todo!()
+    assert "unreachable!" not in code and "todo!" not in code

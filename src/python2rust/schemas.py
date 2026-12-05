@@ -67,7 +67,7 @@ _DEFS: dict[str, Any] = {
     ),
     "drift_entry": _obj(
         {
-            "code": {"type": "string", "pattern": "^PY2RS04[1-79]$"},
+            "code": {"type": "string", "pattern": "^PY2RS[0-9]{3}$"},
             "file": {"type": "string"},
             "line": _INT,
             "message": {"type": "string"},
@@ -111,6 +111,32 @@ _DEFS: dict[str, Any] = {
                 "description": "Drift ledger: where the Rust may behave differently from the Python.",
             },
             "notes": {"type": "array", "items": {"type": "string"}},
+            "required_crates": {
+                "type": "object",
+                "description": "Crates (version, features) the generated Rust uses.",
+                "additionalProperties": _obj(
+                    {
+                        "version": {"type": "string"},
+                        "features": {"type": "array", "items": {"type": "string"}},
+                    }
+                ),
+            },
+            "required_features": {"type": "array", "items": {"type": "string"}},
+            "tests": {
+                "type": "array",
+                "description": "Python tests found and translated (or dropped, with the reason).",
+                "items": _obj(
+                    {
+                        "py_id": {"type": "string"},
+                        "py_file": {"type": "string"},
+                        "py_line": _INT,
+                        "rust_name": {"type": "string"},
+                        "status": {"enum": ["translated", "partial", "dropped"]},
+                        "reason": _STR_OR_NULL,
+                        "label": _STR_OR_NULL,
+                    }
+                ),
+            },
             "error": _STR_OR_NULL,
         }
     ),

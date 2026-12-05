@@ -6,18 +6,16 @@ import pytest
 
 from conftest import DATA, UPDATE, config_for
 from python2rust.core import translate_source
+from python2rust.core.diagnostics import DRIFT_CODES
 
 CASES = sorted(p.stem for p in DATA.glob("*.py"))
 # Constructs that must produce a TODO, and the codes that must be reported.
 NEGATIVE = {
-    "neg_async": {"PY2RS011"},
-    "neg_try": {"PY2RS012"},
-    "neg_raise": {"PY2RS024"},
     "neg_with": {"PY2RS025"},
     "neg_class": {"PY2RS013"},
     "neg_model_methods": {"PY2RS013", "PY2RS018"},
     "neg_decorator": {"PY2RS014"},
-    "neg_imports": {"PY2RS010"},
+    "neg_imports": {"PY2RS019"},  # unmapped imports surface at their use sites
     "neg_generator": {"PY2RS027"},
     "neg_scoping": {"PY2RS026", "PY2RS028"},
     "neg_unannotated": {"PY2RS006"},
@@ -32,6 +30,10 @@ NEGATIVE = {
     "neg_loop_leak": {"PY2RS039"},
     "neg_format_hex": {"PY2RS022"},
     "neg_mutable_default": {"PY2RS033"},
+    "neg_literal_int": {"PY2RS017"},
+    "neg_module_state": {"PY2RS032", "PY2RS004"},
+    "pytest_dropped": {"PY2RS052", "PY2RS053"},
+    "doctest_dropped": {"PY2RS052", "PY2RS053"},
     "neg_optional_narrowing": {"PY2RS019"},
     "schema_recursive": {"PY2RS048"},
     "hostile_unicode": {"PY2RS013"},
@@ -64,7 +66,8 @@ def test_todo_expectations(name: str) -> None:
     if name in NEGATIVE:
         assert NEGATIVE[name] <= {d.code for d in result.diagnostics}, name
         assert result.todos, f"{name} must produce a TODO"
-        assert NEGATIVE[name] <= codes or name in {"neg_try"} | {"neg_unannotated"}, (name, codes)
+        todo_codes = {c for c in NEGATIVE[name] if c not in DRIFT_CODES}
+        assert todo_codes <= codes or name in {"neg_try", "neg_unannotated"}, (name, codes)
     else:
         assert not result.todos, (
             f"{name}: unexpected TODOs {[(t.code, t.line) for t in result.todos]}"

@@ -11,4 +11,5 @@ pub fn run(args: Vec<i64>) -> i64 {
     todo!(
         "python2rust t1ac707ba PY2RS034: argument unpacking (*xs / **kw) in a call at neg_star_args.py:6"
     );
+    unreachable!("run: the body ended without a return");
 }

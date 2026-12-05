@@ -29,7 +29,7 @@ pub struct Thing {
     #[serde(default = "default_thing_state")]
     pub state: ThingState,
     pub value: IntOrStr,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub choice: Option<IntOrStr>,
 }
 
@@ -48,10 +48,10 @@ pub enum IntOrStr {
     Str(String),
 }
 
-fn default_thing_kind() -> Kind {
+pub fn default_thing_kind() -> Kind {
     Kind::Alpha
 }
 
-fn default_thing_state() -> ThingState {
+pub fn default_thing_state() -> ThingState {
     ThingState::On
 }

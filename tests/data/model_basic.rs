@@ -2,23 +2,47 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 //! Ticketing models.
 
+use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 /// A support ticket.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Ticket {
     /// Short summary
-    /// constraints (not enforced): min_length=1, max_length=80
+    #[serde(deserialize_with = "check_ticket_title")]
     pub title: String,
-    /// constraints (not enforced): ge=1, le=5
-    #[serde(default = "default_ticket_priority")]
+    #[serde(
+        default = "default_ticket_priority",
+        deserialize_with = "check_ticket_priority"
+    )]
     pub priority: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "check_ticket_done")]
     pub done: bool,
     #[serde(default)]
     pub tags: Vec<String>,
 }
 
-fn default_ticket_priority() -> i64 {
+pub fn check_ticket_title<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[
+            rt::pydantic::Rule::MinLength(1),
+            rt::pydantic::Rule::MaxLength(80),
+        ],
+    )
+}
+
+pub fn default_ticket_priority() -> i64 {
     3
+}
+
+pub fn check_ticket_priority<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[rt::pydantic::Rule::Ge(1.0), rt::pydantic::Rule::Le(5.0)],
+    )
+}
+
+pub fn check_ticket_done<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    rt::pydantic::field(d, &[])
 }

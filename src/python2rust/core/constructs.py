@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from .calls import CallLowerer
-from .stmts import STMT_CODES, StmtLowerer
+from .config import DEFAULT_LIBRARY_MAP
+from .lower.stmts import STMT_CODES, StmtLowerer
 
 
 class Construct(TypedDict):
@@ -39,9 +39,16 @@ PARTIAL = {
     "stmt.Assign": ["PY2RS003", "PY2RS040"],
     "stmt.AugAssign": ["PY2RS038"],
     "stmt.Delete": ["PY2RS003"],
+    "stmt.Import": ["PY2RS010"],
+    "stmt.ImportFrom": ["PY2RS010"],
+    # 0.2: lowered, with documented gaps
+    "expr.Await": ["PY2RS011"],
+    "stmt.Raise": ["PY2RS024"],
+    "stmt.Try": ["PY2RS012", "PY2RS024"],
+    "stmt.With": ["PY2RS025"],
 }
+PHASE_02 = frozenset({"expr.Await", "stmt.Raise", "stmt.Try", "stmt.With"})
 TODO_EXPRS = {
-    "Await": "PY2RS011",
     "Yield": "PY2RS027",
     "YieldFrom": "PY2RS027",
 }
@@ -59,7 +66,15 @@ OTHER: list[Construct] = [
     {"id": "module.import", "name": "import (typing/pydantic/mapped/library)", "status": "partial", "phase": "0.1", "codes": ["PY2RS010"]},
     {"id": "model.validator", "name": "validators and computed fields", "status": "todo", "phase": "0.2", "codes": ["PY2RS018"]},
     {"id": "class.plain", "name": "plain class / methods", "status": "todo", "phase": "0.2", "codes": ["PY2RS013"]},
-    {"id": "func.async", "name": "async def", "status": "todo", "phase": "0.2", "codes": ["PY2RS011"]},
+    {"id": "func.async", "name": "async def / await of coroutines", "status": "partial", "phase": "0.2", "codes": ["PY2RS011"]},
+    {"id": "async.sleep", "name": "asyncio.sleep", "status": "supported", "phase": "0.2", "codes": []},
+    {"id": "async.gather", "name": "asyncio.gather", "status": "todo", "phase": "0.2", "codes": ["PY2RS019"]},
+    {"id": "async.create_task", "name": "asyncio.create_task", "status": "todo", "phase": "0.2", "codes": ["PY2RS019"]},
+    {"id": "async.sync_primitives", "name": "asyncio.Lock / Semaphore / Queue", "status": "todo", "phase": "0.2", "codes": ["PY2RS019"]},
+    {"id": "async.timeout", "name": "asyncio.wait_for / timeout", "status": "todo", "phase": "0.2", "codes": ["PY2RS019"]},
+    {"id": "exception.class", "name": "exception classes (kind tree)", "status": "partial", "phase": "0.2", "codes": ["PY2RS013"]},
+    {"id": "project.mode", "name": "multi-module projects", "status": "partial", "phase": "0.2", "codes": ["PY2RS054", "PY2RS055"]},
+    {"id": "test.pytest", "name": "pytest / unittest / doctest -> #[test]", "status": "partial", "phase": "0.2", "codes": ["PY2RS052", "PY2RS053"]},
     {"id": "func.generator", "name": "generator function", "status": "todo", "phase": "0.2", "codes": ["PY2RS027"]},
     {"id": "func.decorator", "name": "decorators", "status": "todo", "phase": "0.2", "codes": ["PY2RS014"]},
     {"id": "func.variadic", "name": "*args / **kwargs parameters", "status": "partial", "phase": "0.1", "codes": ["PY2RS015", "PY2RS034"]},
@@ -73,12 +88,13 @@ def build_constructs() -> list[Construct]:
     def add(cid: str, name: str, status: str, phase: str, codes: list[str]) -> None:
         rows.append({"id": cid, "name": name, "status": status, "phase": phase, "codes": codes})
 
-    for attr in sorted(vars(CallLowerer).keys() | _inherited(CallLowerer)):
+    for attr in sorted(_inherited(StmtLowerer)):
         kind, _, rest = attr.partition("_")
         if kind == "expr" and rest and rest not in TODO_EXPRS:
             cid = f"expr.{rest}"
             codes = PARTIAL.get(cid)
-            add(cid, f"{rest} expression", "partial" if codes else "supported", "0.1", codes or [])
+            phase = "0.2" if cid in PHASE_02 else "0.1"
+            add(cid, f"{rest} expression", "partial" if codes else "supported", phase, codes or [])
         elif kind == "b" and rest:
             add(f"builtin.{rest}", f"{rest}()", "supported", "0.1", ["PY2RS019"])
         elif kind == "m" and rest.count("_") >= 1:
@@ -89,10 +105,15 @@ def build_constructs() -> list[Construct]:
     for attr in sorted(a for a in dir(StmtLowerer) if a.startswith("st_")):
         cid = f"stmt.{attr[3:]}"
         codes = PARTIAL.get(cid)
-        add(cid, f"{attr[3:]} statement", "partial" if codes else "supported", "0.1", codes or [])
+        phase = "0.2" if cid in PHASE_02 else "0.1"
+        add(cid, f"{attr[3:]} statement", "partial" if codes else "supported", phase, codes or [])
     for stmt, (code, what) in sorted(STMT_CODES.items()):
         add(f"stmt.{stmt}", what, "todo", "0.2", [code])
     rows.extend(OTHER)
+    for module in sorted({name.split(".")[0] for name in DEFAULT_LIBRARY_MAP}):
+        add(
+            f"library.{module}", f"{module} (mapped functions only)", "partial", "0.2", ["PY2RS019"]
+        )
     return rows
 
 

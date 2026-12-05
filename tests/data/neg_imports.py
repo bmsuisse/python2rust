@@ -12,3 +12,7 @@ def root(x: float) -> float:
 
 def dump(x: int) -> str:
     return json.dumps(x)
+
+
+def count(words: list[str]) -> int:
+    return len(Counter(words))

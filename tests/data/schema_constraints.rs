@@ -2,6 +2,7 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 //! Models with every constraint kind.
 
+use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -9,47 +10,110 @@ use utoipa::ToSchema;
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Limits {
     /// Page size
-    #[serde(default = "default_limits_top")]
+    #[serde(default = "default_limits_top", deserialize_with = "check_limits_top")]
     #[schema(minimum = 1, maximum = 200, default = 25)]
     pub top: i64,
-    #[serde(default = "default_limits_ratio")]
+    #[serde(
+        default = "default_limits_ratio",
+        deserialize_with = "check_limits_ratio"
+    )]
     #[schema(exclusive_minimum = 0, exclusive_maximum = 1, default = 0.5)]
     pub ratio: f64,
-    #[serde(default = "default_limits_step")]
+    #[serde(
+        default = "default_limits_step",
+        deserialize_with = "check_limits_step"
+    )]
     #[schema(multiple_of = 5, default = 5)]
     pub step: i64,
+    #[serde(deserialize_with = "check_limits_name")]
     #[schema(pattern = "^[a-z]+$", min_length = 1, max_length = 80)]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "check_limits_tags")]
     #[schema(min_items = 0, max_items = 10)]
     pub tags: Vec<String>,
     #[serde(default = "default_limits_label")]
     #[schema(default = "x", example = "alpha", deprecated)]
     pub label: String,
-    #[serde(default = "default_limits_code")]
+    #[serde(
+        default = "default_limits_code",
+        deserialize_with = "check_limits_code"
+    )]
     #[schema(min_length = 2, max_length = 2, default = "ab")]
     pub code: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "check_limits_count")]
     #[schema(minimum = 0, default = 0)]
     pub count: i64,
 }
 
-fn default_limits_top() -> i64 {
+pub fn default_limits_top() -> i64 {
     25
 }
 
-fn default_limits_ratio() -> f64 {
+pub fn check_limits_top<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[rt::pydantic::Rule::Ge(1.0), rt::pydantic::Rule::Le(200.0)],
+    )
+}
+
+pub fn default_limits_ratio() -> f64 {
     0.5
 }
 
-fn default_limits_step() -> i64 {
+pub fn check_limits_ratio<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[rt::pydantic::Rule::Gt(0.0), rt::pydantic::Rule::Lt(1.0)],
+    )
+}
+
+pub fn default_limits_step() -> i64 {
     5
 }
 
-fn default_limits_label() -> String {
+pub fn check_limits_step<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(d, &[rt::pydantic::Rule::MultipleOf(5.0)])
+}
+
+pub fn check_limits_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[
+            rt::pydantic::Rule::MinLength(1),
+            rt::pydantic::Rule::MaxLength(80),
+            rt::pydantic::Rule::Pattern("^[a-z]+$"),
+        ],
+    )
+}
+
+pub fn check_limits_tags<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[
+            rt::pydantic::Rule::MinLength(0),
+            rt::pydantic::Rule::MaxLength(10),
+        ],
+    )
+}
+
+pub fn default_limits_label() -> String {
     "x".to_string()
 }
 
-fn default_limits_code() -> String {
+pub fn default_limits_code() -> String {
     "ab".to_string()
+}
+
+pub fn check_limits_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    rt::pydantic::field(
+        d,
+        &[
+            rt::pydantic::Rule::MinLength(2),
+            rt::pydantic::Rule::MaxLength(2),
+        ],
+    )
+}
+
+pub fn check_limits_count<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    rt::pydantic::field(d, &[rt::pydantic::Rule::Ge(0.0)])
 }

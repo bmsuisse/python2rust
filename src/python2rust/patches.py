@@ -380,6 +380,10 @@ def _macro_end(text: str, open_paren: int) -> int:
 
 
 _TAIL_SEMICOLON = re.compile(r"\s*;(?=\s*\})")
+_ONLY_SEMICOLON = re.compile(r"\s*;\s*")
+_UNREACHABLE = re.compile(r"\bunreachable\s*!\s*\([^()]*\)\s*;?")
+# The message of the filler the core appends after a function whose `return` became a todo!().
+_FILLER_MESSAGE = "the body ended without a return"
 _TODO_CALL = re.compile(r"\btodo\s*!\s*\(")
 _ANY_ID = re.compile(r"python2rust[ :]*(?:fn-)?[0-9A-Za-z]{6,}")
 
@@ -411,6 +415,24 @@ def find_span(rust: str, todo: dict[str, Any]) -> Span | None:
     for start, end in calls:  # hint: the todo!() on the recorded line, if it names no other id
         if rust.count("\n", 0, start) + 1 == line and not _ANY_ID.search(rust[start:end]):
             return Span(start, end, "macro")
+    return None
+
+
+def _core_filler(rust: str, code: str, span: Span) -> tuple[int, int] | None:
+    """The core's `unreachable!(..)` filler of the function holding `span`, if fixing `span` makes it
+    obsolete (no other todo!() is left in that function).
+
+    A todo!() diverges, so the core can end such a function with a filler. Left in place after the fix
+    it would compile and panic at run time; removed, rustc checks that every path returns a value.
+    """
+    for m in _UNREACHABLE.finditer(code, span.end):
+        if _FILLER_MESSAGE not in rust[m.start() : m.end()]:
+            continue
+        if re.search(r"\bfn\s", code[span.end : m.start()]):
+            return None  # that filler belongs to a later function
+        start = max((f.start() for f in re.finditer(r"\bfn\s", code[: span.start])), default=0)
+        others = code[start : span.start] + code[span.end : m.start()]
+        return None if _TODO_CALL.search(others) else (m.start(), m.end())
     return None
 
 
@@ -457,10 +479,19 @@ def splice(
             "strings are not searched); re-run translate so ids and output agree"
         )
     tid, body = todo["id"], patch.strip()
-    # A statement TODO is emitted as `todo!(..);`. When it is the last statement of its block, that
-    # `;` would throw the patch's value away, so it is replaced together with the macro.
-    if span.kind == "macro" and (tail := _TAIL_SEMICOLON.match(strip_noise(rust), span.end)):
-        span = Span(span.start, tail.end(), span.kind)
+    if span.kind == "macro":
+        code = strip_noise(rust)
+        filler = _core_filler(rust, code, span)
+        if filler and _ONLY_SEMICOLON.fullmatch(code, span.end, filler[0]):
+            span = Span(span.start, filler[1], span.kind)  # tail statement: `;` and filler go
+        else:
+            if filler:  # not the tail, but it was the last todo: rustc must now check every path
+                rust, source_map, todos = replace_range(rust, source_map, todos, *filler, "")
+                code = strip_noise(rust)
+            # A statement TODO is emitted as `todo!(..);`. As the last statement of its block, that
+            # `;` would throw the patch's value away, so it is replaced together with the macro.
+            if tail := _TAIL_SEMICOLON.match(code, span.end):
+                span = Span(span.start, tail.end(), span.kind)
     if span.kind == "marker":
         new = f"\n{body}\n"
     else:

@@ -9,6 +9,7 @@ pub fn sign(n: i64) -> String {
     } else {
         return "zero".to_string();
     }
+    unreachable!("sign: the body ended without a return");
 }
 
 pub fn clamp(x: i64, lo: i64, hi: i64) -> i64 {

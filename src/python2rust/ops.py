@@ -134,6 +134,9 @@ def translate_one(
         patches=[],
         drift=[],
         notes=[],
+        required_crates={},
+        required_features=[],
+        tests=[],
         error=None,
     )
     entry["source_map"] = None
@@ -174,6 +177,9 @@ def translate_one(
         (dict(d) for d in getattr(result, "drift", ())),
         key=lambda d: (d["line"], d["code"], d["message"]),
     )
+    entry["required_crates"] = dict(getattr(result, "required_crates", {}) or {})
+    entry["required_features"] = list(getattr(result, "required_features", ()) or ())
+    entry["tests"] = [dict(t) for t in getattr(result, "tests", ()) or ()]
     open_todos = sum(t["state"] == "open" for t in todos)
     entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats, "todo_count": open_todos}
     has_error = any(d["severity"] == "error" for d in diags)

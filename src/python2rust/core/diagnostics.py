@@ -71,14 +71,23 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS043": 'Drift: deserialisation is strict; Pydantic\'s lax coercion ("25" -> 25) is not reproduced.',
     "PY2RS044": "Drift: Unicode-sensitive str methods (isdigit, lower, upper) follow Rust, not Python, rules.",
     "PY2RS045": "Drift: IndexError/KeyError/ValueError/ZeroDivisionError become panics instead of exceptions.",
-    "PY2RS046": "Drift: float division by zero yields inf/nan instead of raising ZeroDivisionError.",
+    "PY2RS046": "Drift: float division by zero panics instead of raising ZeroDivisionError.",
     "PY2RS047": "Drift: sorting and min/max compare with partial_cmp; NaN ordering can differ from Python.",
     "PY2RS048": "A recursive or generic model needs manual work (Box indirection, schema recursion, type parameters).",
     "PY2RS049": "Drift: a field constraint is documented in the schema but not validated at deserialisation.",
     "PY2RS050": "The input exceeds a resource limit (size, nesting depth or parser memory); the affected part was not translated.",
     "PY2RS051": "An identifier was renamed (snake_case) or made raw (r#keyword) to be valid Rust.",
+    "PY2RS052": "A test could not be translated to a Rust #[test]; it is listed as dropped.",
+    "PY2RS053": "Drift: a test, or part of an assertion, was not translated (test.dropped): the Rust oracle is weaker.",
+    "PY2RS054": "Python modules import each other in a cycle; the Rust modules reference each other too.",
+    "PY2RS055": "A project import could not be resolved (missing module, unknown name or star import).",
+    "PY2RS056": "Drift: Pydantic accepts integers beyond i64 and the Rust model rejects them; add ge/le bounds or set i64_models.",
 }
-DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)})
+DRIFT_CODES = frozenset(
+    {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053", "PY2RS056"}
+)
+# Behaviour that is dropped or not enforced: an item with one of these is never counted as clean.
+UNENFORCED = frozenset({"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056"})
 
 
 @dataclass(frozen=True)
@@ -148,6 +157,7 @@ class Collector:
     _scope: list[str] = field(default_factory=list)
     _seen_drift: set[tuple[str, str]] = field(default_factory=set)
     _duplicates: dict[str, int] = field(default_factory=dict)
+    unenforced: int = 0  # diagnostics from UNENFORCED so far
 
     @contextmanager
     def enclosing(self, name: str) -> Generator[None]:
@@ -157,6 +167,13 @@ class Collector:
             yield
         finally:
             self._scope.pop()
+
+    def mark(self) -> tuple[int, int]:
+        return len(self.todos), self.unenforced
+
+    def clean_since(self, mark: tuple[int, int]) -> bool:
+        """No TODO and nothing dropped or unenforced since `mark`: only then is an item clean."""
+        return self.mark() == mark
 
     def diag(
         self,
@@ -171,6 +188,7 @@ class Collector:
         if code not in DIAGNOSTIC_CODES:
             raise KeyError(f"unregistered diagnostic code {code}")
         line, col = getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
+        self.unenforced += code in UNENFORCED
         self.diagnostics.append(
             Diagnostic(
                 code,
