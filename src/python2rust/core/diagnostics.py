@@ -62,7 +62,7 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS047": "Drift: sorting and min/max compare with partial_cmp; NaN ordering can differ from Python.",
     "PY2RS048": "A recursive or generic model needs manual work (Box indirection, schema recursion, type parameters).",
     "PY2RS049": "Drift: a field constraint is documented in the schema but not validated at deserialisation.",
-    "PY2RS050": "The input exceeds a resource limit (size or nesting depth); the affected part was not translated.",
+    "PY2RS050": "The input exceeds a resource limit (size, nesting depth or parser memory); the affected part was not translated.",
 }
 DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)})
 
