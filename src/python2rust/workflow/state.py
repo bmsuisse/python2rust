@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shlex
 import shutil
 import sys
 from datetime import UTC, datetime
@@ -26,6 +25,18 @@ from python2rust.workflow import brief, interview, planner
 STATE_DIR = ".python2rust"
 TOML = "python2rust.toml"
 PHASES = ("init needed", "plan needed", "porting", "verifying", "complete")
+# What a recorded unit actually achieved, lowest first. `output_tier` (draft/verified/production) is
+# what the human asked for; the recorded `tier` says which rungs really passed.
+TIERS = ("compiled", "tested", "verified", "production")
+
+
+def achieved_tier(rungs: dict[str, str]) -> str:
+    """compiled: cargo check; tested: plus clippy and cargo test; verified: Rust and Python gave the
+    same output (`equiv` ran and passed); production: all of it."""
+    ok = {r for r, status in rungs.items() if status == "pass"}
+    if "equiv" in ok:
+        return "production" if {"clippy", "test"} <= ok else "verified"
+    return "tested" if {"clippy", "test"} <= ok else "compiled"
 
 
 # --- files --------------------------------------------------------------------------------------
@@ -121,8 +132,15 @@ def load_answers_file(path: str) -> dict[str, Any]:
 
 
 def init_apply(
-    project: str, given: dict[str, Any], *, defaults: bool = False, force: bool = False
+    project: str,
+    given: dict[str, Any],
+    *,
+    defaults: bool = False,
+    force: bool = False,
+    human: bool = True,
 ) -> tuple[dict[str, Any], int]:
+    """Write the answers. `human=False` (the MCP path, a model) cannot answer `run_python`: that
+    consent is the user's, so it stays what it was (`no` for a new project)."""
     root = project_root(project)
     exist = [p for p in (TOML, f"{STATE_DIR}/state.json") if (root / p).exists()]
     if exist and not force:
@@ -130,8 +148,16 @@ def init_apply(
             f"already initialised: {', '.join(exist)} exist(s). Nothing was changed; pass --force to "
             "replace the answers and config (units already marked done are kept)"
         )
-    values, sources = interview.resolve(given, defaults=defaults)
     old = load_state(root) if exist else None
+    if not human:
+        if "run_python" in given:
+            raise UsageError(
+                "the answer 'run_python' cannot be set through this interface: it is the user's "
+                "consent to execute their code. Leave it out (it stays 'no'); the user sets it with "
+                "`python2rust init --answer run_python=yes --force` in a terminal"
+            )
+        given = {**given, "run_python": old["answers"].get("run_python", "no") if old else "no"}
+    values, sources = interview.resolve(given, defaults=defaults)
     state = {
         "schema_version": 1, "tool_version": __version__,
         "created": old["created"] if old else _now(), "phase": "plan needed",
@@ -200,8 +226,10 @@ def next_unit(project: str) -> tuple[dict[str, Any], int]:
 
 
 def done_unit(
-    project: str, unit_id: str, *, reviewed: bool = False, allow_python: bool = True, **cargo: Any
+    project: str, unit_id: str, *, reviewed: bool = False, run_python: bool = False, **cargo: Any
 ) -> tuple[dict[str, Any], int]:
+    """Judge and maybe record a unit. Python is executed only when `run_python` is true, which only
+    the CLI's `--run-python` sets, and only if the user's answers also allow it."""
     root = project_root(project)
     state, plan = _need_state(root), _need_plan(root)
     unit = next((u for u in plan["units"] if u["id"] == unit_id), None)
@@ -209,11 +237,13 @@ def done_unit(
         known = ", ".join(plan["order"][:8]) + (" ..." if len(plan["order"]) > 8 else "")
         raise UsageError(f"unknown unit {unit_id!r}; units in the plan: {known or 'none'}")
     a = state["answers"]
-    r = finish.verify_unit(root, plan, unit, a, allow_python=allow_python, **cargo)
+    r = finish.verify_unit(root, plan, unit, a, run_python=run_python, **cargo)
     ok = not r["missing"]
+    tier = achieved_tier(r["rungs"]) if ok else None
     if ok:
         state["done"][unit_id] = {
-            "at": _now(), "tier": a["output_tier"], "level": r["level"], "rungs": r["rungs"],
+            "at": _now(), "tier": tier, "requested_tier": a["output_tier"],
+            "level": r["level"], "rungs": r["rungs"],
             "not_verified": r["not_verified"], "caveats": r["caveats"],
             "review_pending": [] if reviewed else r["review_pending"], "reviewed": reviewed,
         }  # fmt: skip
@@ -222,7 +252,8 @@ def done_unit(
         state["attempts"][unit_id] = {"at": _now(), "missing": len(r["missing"])}
     _save_state(root, state, plan)
     doc = envelope(
-        "done", ok=ok, unit=unit_id, recorded=ok, tier=a["output_tier"], reviewed=reviewed,
+        "done", ok=ok, unit=unit_id, recorded=ok, tier=tier, requested_tier=a["output_tier"],
+        reviewed=reviewed,
         next_command=_next_command(root, state, plan), **r,
     )  # fmt: skip
     return doc, EXIT_OK if ok else EXIT_FINDINGS
@@ -242,7 +273,7 @@ def _next_command(
         }.get(p)
     if p == "verifying":
         first = next(u for u in plan["order"] if u not in state["done"])
-        return f"python2rust done {shlex.quote(first)} --project . --json"
+        return brief.done_command(first, state["answers"])
     return "python2rust next --json"
 
 
@@ -281,6 +312,16 @@ def status_project(project: str) -> tuple[dict[str, Any], int]:
         {**t, "unit": uid, "state": t["state"] if t["state"] == "judged" else "awaiting-human"}
         for uid, rec in sorted(done.items()) for t in rec["review_pending"]
     ]  # fmt: skip
+    below = sorted(uid for uid, rec in done.items() if rec.get("not_verified"))
+    for uid in below:
+        rec = done[uid]
+        missing = ", ".join(n["rung"] for n in rec["not_verified"])
+        redo = brief.done_command(uid, a) if brief.needs_equiv(a) else None
+        warnings.append(
+            f"unit {uid} is recorded as '{rec.get('tier')}', below the requested "
+            f"'{rec.get('requested_tier', a.get('output_tier'))}': {missing} did not run. "
+            + (f"Run `{redo}`" if redo else "The user answered run_python=no, so it cannot run")
+        )
     waiting = sorted(uid for uid, rec in done.items() if rec["review_pending"])
     if waiting:
         blockers.append(f"{len(waiting)} unit(s) wait for a human review: {', '.join(waiting)}")
@@ -308,6 +349,8 @@ def status_project(project: str) -> tuple[dict[str, Any], int]:
             "units_pending": len(pending),
             "units_with_caveats": sum(bool(done[u]["caveats"] or done[u]["not_verified"]) for u in done),
             "tier": a.get("output_tier"),
+            "units_by_tier": {t: sum(done[u].get("tier") == t for u in done) for t in TIERS},
+            "units_below_requested_tier": len(below),
         },
         warnings=warnings,
     )  # fmt: skip

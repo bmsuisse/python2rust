@@ -37,10 +37,13 @@ def register(
         `answers` maps question id to value (see init_questions). Unknown ids, bad values or missing
         ask_human answers are errors naming the id and the allowed values. Set defaults=true ONLY when the
         human told you to take the defaults. Refuses to overwrite an existing setup unless force=true.
-        Next call: plan.
+        `run_python` (the user's consent to execute their code) cannot be answered here: leave it out, it
+        stays `no`; passing it is an error. Next call: plan.
         """
         return await run(
-            lambda: workflow.init_apply(root, answers or {}, defaults=defaults, force=force)[0]
+            lambda: workflow.init_apply(
+                root, answers or {}, defaults=defaults, force=force, human=False
+            )[0]
         )
 
     @server.tool()
@@ -71,7 +74,8 @@ def register(
 
         Re-translates the unit with the stored patches, runs cargo for check/clippy/test as the tier needs
         and lists exactly what is `missing` otherwise. Never runs the user's Python: equivalence is reported
-        under `not_verified` here (use the CLI with the human's permission). Never claim a unit is done while
+        under `not_verified` with the exact CLI command (`done UNIT --run-python`, for the human to run or allow).
+        The recorded `tier` says which rungs really ran (`compiled`, `tested`, `verified`, `production`). Never claim a unit is done while
         `missing` is not empty. Items for human review stay queued. Needs --allow-compile (cargo runs code).
         """
 
@@ -80,7 +84,7 @@ def register(
                 raise UsageError(
                     "mark_done runs cargo, which executes code: start the server with --allow-compile"
                 )
-            return workflow.done_unit(root, unit, allow_python=False, deps_from=None)[0]
+            return workflow.done_unit(root, unit, deps_from=None)[0]  # never run_python
 
         return await run(work)
 

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ast
 import re
+import shlex
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -41,9 +43,13 @@ def closure(plan: dict[str, Any], unit: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def rungs_for(
-    a: dict[str, Any], *, allow_python: bool
+    a: dict[str, Any], *, run_python: bool = False, unit_id: str = "UNIT"
 ) -> tuple[str, list[str], list[dict[str, str]]]:
-    """(highest ladder level to run, required rungs, rungs that cannot be verified and why)."""
+    """(highest ladder level to run, required rungs, rungs that cannot be verified and why).
+
+    The equivalence rung executes the user's Python, so it needs both the user's answer
+    (`run_python=yes`, planning consent) and `run_python`, the `--run-python` flag of this very run.
+    """
     required, not_verified = [], []
     for r in TIER_RUNGS[a["output_tier"]]:
         if r != "equiv":
@@ -54,9 +60,15 @@ def rungs_for(
             not_verified.append(
                 {"rung": r, "reason": "you did not allow running your Python (run_python=no)"}
             )
-        elif not allow_python:
+        elif not run_python:
+            cmd = f"python2rust done {shlex.quote(unit_id)} --project . --run-python --json"
             not_verified.append(
-                {"rung": r, "reason": "running Python is not available through this interface"}
+                {
+                    "rung": r,
+                    "reason": "not run: it executes your Python and needs the --run-python flag on "
+                    f"this run; to verify equivalence run `{cmd}`",
+                    "command": cmd,
+                }
             )
         else:
             required.append(r)
@@ -144,10 +156,10 @@ def verify_unit(
     unit: dict[str, Any],
     a: dict[str, Any],
     *,
-    allow_python: bool = True,
+    run_python: bool = False,
     **cargo: Any,
 ) -> dict[str, Any]:
-    level, required, not_verified = rungs_for(a, allow_python=allow_python)
+    level, required, not_verified = rungs_for(a, run_python=run_python, unit_id=unit["id"])
     config = root / "python2rust.toml"
     config_path = str(config) if config.is_file() else None
     sources = []
@@ -167,7 +179,13 @@ def verify_unit(
 
         print(RUN_PYTHON_WARNING, file=sys.stderr)  # a safety notice, shown even with --quiet
         equiv = _equiv_options(a, config_path, root)
-    result = ladder.verify_units(modules, level, equiv=equiv, **cargo)
+    # The equivalence rung loads the Python file by name, which only works for a path that exists
+    # from the current directory: give it absolute names (so sibling imports resolve whatever the
+    # cwd is) and map the results back to project-relative ones.
+    checked = [replace(m, name=str(root / m.name)) for m in modules] if equiv else modules
+    result = ladder.verify_units(checked, level, equiv=equiv, **cargo)
+    for fl in result["files"]:
+        fl["file"] = Path(fl["file"]).relative_to(root).as_posix() if equiv else fl["file"]
 
     own = set(unit["files"])
     missing: list[dict[str, Any]] = []

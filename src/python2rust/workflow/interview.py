@@ -82,9 +82,10 @@ QUESTIONS: list[dict[str, Any]] = [
         ("openapi-contract", "an OpenAPI contract", "diffed against the Rust service with `python2rust contract`")],
        ["existing-tests", "doctests", "generated-cases"], True, kind="multi"),
     _q("run_python", "May python2rust run your Python code to compare outputs?",
-       "Equivalence testing executes your modules (top-level code included) in a sandboxed child process.",
-       [("yes", "yes, I trust this code", "the equiv rung runs; `done` can require it"),
-        ("no", "no, never run it", "nothing is executed; `done` states that equivalence was not verified")],
+       "Equivalence testing executes your modules (top-level code included) in a sandboxed child process. "
+       "Even with `yes`, nothing runs unless the command itself carries `--run-python`.",
+       [("yes", "yes, I trust this code", "the briefs show `done UNIT --run-python`; only a run with that flag executes your code"),
+        ("no", "no, never run it", "nothing is executed; `done` records the unit at the tier that ran and says equivalence was not verified")],
        "no", True),
     _q("backend", "May code be sent to a model, and which one?",
        "Nothing leaves this machine unless you choose a backend. It receives function source and compiler output.",
@@ -155,7 +156,7 @@ QUESTIONS: list[dict[str, Any]] = [
     _q("output_tier", "How far must each unit be finished?",
        "It decides which ladder rungs `done` requires.",
        [("draft", "draft: compiles", "cargo check, no todo!() left"),
-        ("verified", "verified: compiles and gives the same output", "adds the equivalence rung when you allowed running Python"),
+        ("verified", "verified: compiles and gives the same output", "adds the equivalence rung when you allowed running Python and `done` gets --run-python"),
         ("production", "production: verified, clippy clean, tests pass", "adds clippy and cargo test")],
        "verified", True),
 ]  # fmt: skip

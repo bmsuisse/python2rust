@@ -108,6 +108,18 @@ def open_questions(u: dict[str, Any], a: dict[str, Any]) -> list[str]:
     return qs
 
 
+def needs_equiv(a: dict[str, Any]) -> bool:
+    """The tier includes the equivalence rung and the user allowed running their Python."""
+    return a["output_tier"] != "draft" and a["run_python"] == "yes"
+
+
+def done_command(unit_id: str, answers: dict[str, Any]) -> str:
+    """The exact `done` call for a unit; it carries `--run-python` when the tier needs equivalence
+    and the human allowed it (the flag, given at run time, is what lets Python run)."""
+    flag = " --run-python" if needs_equiv(answers) else ""
+    return f"python2rust done {shlex.quote(unit_id)} --project .{flag} --json"
+
+
 def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str, str]]:
     files = " ".join(shlex.quote(f) for f in u["files"])
     crate = f"rust/{a['crate_name']}"
@@ -117,7 +129,7 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         flags += ["--budget-tokens", str(a["budget_tokens"])]
     if flags and a["budget_seconds"]:
         flags += ["--budget-seconds", str(a["budget_seconds"])]
-    equiv = a["output_tier"] != "draft" and a["run_python"] == "yes"
+    equiv = needs_equiv(a)
     level = (
         "equiv"
         if equiv
@@ -142,7 +154,7 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         {"step": "verify", "purpose": f"run the ladder up to `{level}`",
          "command": f"python2rust verify {files} --level {level} {cfg}{deps}{vflags} --json"},
         {"step": "done", "purpose": "record the unit as done if the required rungs pass",
-         "command": f"python2rust done {shlex.quote(u['id'])} --project . --json"},
+         "command": done_command(u["id"], a)},
     ]  # fmt: skip
 
 
@@ -162,7 +174,11 @@ def acceptance(u: dict[str, Any], a: dict[str, Any]) -> list[str]:
         if a["run_python"] == "yes":
             how = {"strict": "byte for byte", "functional": "functionally (canonical JSON, [equivalence] rules)",
                    "functional-judge": "functionally; leftovers judged by the model and queued for review"}[a["equivalence"]]  # fmt: skip
-            out.append(f"the equivalence rung passes: Rust and Python outputs match {how}")
+            out.append(
+                f"the equivalence rung passes: Rust and Python outputs match {how}; it only runs "
+                "when `done` gets --run-python (otherwise the unit is recorded as compiled/tested, "
+                "never verified)"
+            )
         else:
             out.append("equivalence is NOT run (run_python=no): `done` records it as not verified")
     if u["tests"]:

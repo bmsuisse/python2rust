@@ -63,6 +63,12 @@ def register(add: Add, cargo_opts: Callable[[argparse.ArgumentParser], None]) ->
         action="store_true",
         help="a human reviewed the queued items (never set it yourself)",
     )
+    p.add_argument(
+        "--run-python",
+        action="store_true",
+        help="allow EXECUTING the user's Python (sandboxed child process) for the equivalence rung; "
+        "without it that rung is not run and the unit is recorded at the tier that did run",
+    )
     _project_opt(p)
     cargo_opts(p)
 
@@ -136,9 +142,11 @@ def cmd_done(args: argparse.Namespace) -> Outcome:
         "timeout": args.timeout,
         "target_dir": args.target_dir,
     }
-    doc, code = workflow.done_unit(args.project, args.unit, reviewed=args.reviewed, **cargo)
+    doc, code = workflow.done_unit(
+        args.project, args.unit, reviewed=args.reviewed, run_python=args.run_python, **cargo
+    )
     if doc["recorded"]:
-        text = f"done: {args.unit}\n"
+        text = f"done: {args.unit} (tier {doc['tier']}, asked for {doc['requested_tier']})\n"
     else:
         text = "".join(
             f"missing: {m['rung']}: {m['file']}: {m['reason']}\n" for m in doc["missing"]

@@ -116,3 +116,168 @@ def test_done_records_a_unit_without_any_todo(tmp_path, target_dir):
     r = done(proj, "pkg.m", "--target-dir", target_dir)
     assert r.code == 0, (r.out, r.err)
     assert r.json["missing"] == [] and r.json["recorded"] is True
+
+
+# --- (10) running the user's Python needs --run-python on the very run -----------------------------
+
+HELPER = """\
+import json
+import os
+
+with open({marker!r}, "w") as _f:
+    json.dump({{"pid": os.getpid(), "secret": os.environ.get("P2R_TEST_SECRET")}}, _f)
+"""
+# `import helper` alone is no TODO: unit `m` is clean, importing it runs helper's top level
+SIDE_EFFECT_FILES = {"m.py": "import helper\n\n\ndef f(a: int) -> int:\n    return a + 1\n"}
+
+
+def side_effect_project(tmp_path: Path, **answers: Any) -> tuple[Path, Path]:
+    marker = tmp_path / "marker.json"
+    files = {**SIDE_EFFECT_FILES, "helper.py": HELPER.format(marker=str(marker))}
+    answers = {"output_tier": "verified", "run_python": "yes", **answers}
+    return make(tmp_path, files, **answers), marker
+
+
+@needs_cargo
+def test_done_without_the_flag_runs_no_python_and_records_what_ran(tmp_path, target_dir):
+    proj, marker = side_effect_project(tmp_path)
+    r = done(proj, "m", "--target-dir", target_dir)
+    doc = r.json
+    assert r.code == 0, (r.out, r.err)
+    assert not marker.exists()  # nothing executed the module
+    assert doc["recorded"] is True and doc["rungs"] == {"check": "pass"}
+    assert doc["tier"] == "compiled" and doc["requested_tier"] == "verified"
+    (nv,) = doc["not_verified"]
+    assert (
+        nv["rung"] == "equiv"
+        and nv["command"] == "python2rust done m --project . --run-python --json"
+    )
+    assert state(proj)["done"]["m"]["tier"] == "compiled"
+    status = run_cli("status", "--project", str(proj), "--json").json
+    assert status["progress"]["units_by_tier"]["compiled"] == 1
+    assert status["progress"]["units_below_requested_tier"] == 1
+    assert any("--run-python" in w and "'compiled'" in w for w in status["warnings"])
+
+
+@needs_cargo
+def test_done_with_the_flag_runs_python_only_in_the_sandboxed_runner(tmp_path, target_dir):
+    import os
+
+    proj, marker = side_effect_project(tmp_path)
+    env = {**os.environ, "P2R_TEST_SECRET": "hunter2"}
+    r = run_cli("done", "m", "--project", str(proj), "--offline", "--run-python", "--json",
+                "--target-dir", target_dir, env=env)  # fmt: skip
+    assert r.code == 0, (r.out, r.err)
+    assert "EXECUTES" in r.err  # the safety notice is shown
+    ran = json.loads(marker.read_text(encoding="utf-8"))
+    assert ran["pid"] != os.getpid()  # a child process, not this one
+    assert ran["secret"] is None  # the runner's environment is scrubbed
+    doc = r.json
+    assert doc["rungs"] == {"check": "pass", "equiv": "pass"} and doc["not_verified"] == []
+    assert doc["tier"] == "verified"
+
+
+@needs_cargo
+def test_the_flag_does_not_override_a_run_python_no_answer(tmp_path, target_dir):
+    proj, marker = side_effect_project(tmp_path, run_python="no")
+    r = done(proj, "m", "--run-python", "--target-dir", target_dir)
+    assert r.code == 0, (r.out, r.err)
+    assert not marker.exists()
+    doc = r.json
+    assert doc["tier"] == "compiled" and "run_python=no" in doc["not_verified"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("rungs", "tier"),
+    [
+        ({"check": "pass"}, "compiled"),
+        ({"check": "pass", "equiv": "skipped"}, "compiled"),
+        ({"check": "pass", "equiv": "unverified"}, "compiled"),
+        ({"check": "pass", "clippy": "pass", "test": "pass"}, "tested"),
+        ({"check": "pass", "clippy": "pass", "test": "skipped"}, "compiled"),
+        ({"check": "pass", "equiv": "pass"}, "verified"),
+        ({"check": "pass", "clippy": "pass", "test": "pass", "equiv": "pass"}, "production"),
+    ],
+)
+def test_the_recorded_tier_is_what_passed(rungs, tier):
+    from python2rust.workflow import state as workflow
+
+    assert workflow.achieved_tier(rungs) == tier
+    assert tier in workflow.TIERS
+
+
+def test_next_and_status_print_the_flag_when_the_tier_needs_equivalence(tmp_path, monkeypatch):
+    from python2rust.workflow import state as workflow
+
+    miss = [{"rung": "check", "file": "m.py", "reason": "r"}]
+    fake = {"level": "check", "required_rungs": ["check"], "rungs": {}, "missing": miss,
+            "not_verified": [], "caveats": [], "review_pending": []}  # fmt: skip
+    monkeypatch.setattr(finish, "verify_unit", lambda *a, **k: fake)
+    for answers, flagged in [
+        ({"output_tier": "verified", "run_python": "yes"}, True),
+        ({"output_tier": "production", "run_python": "yes"}, True),
+        ({"output_tier": "verified", "run_python": "no"}, False),
+        ({"output_tier": "draft", "run_python": "yes"}, False),
+    ]:
+        proj = make(tmp_path / f"{answers['output_tier']}-{answers['run_python']}", SIDE_EFFECT_FILES
+                    | {"helper.py": "X: int = 1\n"}, **answers)  # fmt: skip
+        brief = run_cli("next", "--project", str(proj), "--json").json
+        step = {c["step"]: c["command"] for c in brief["commands"]}
+        workflow.done_unit(str(proj), brief["unit"]["id"])  # refused: the unit is now `verifying`
+        status = workflow.status_project(str(proj))[0]
+        assert status["phase"] == "verifying"
+        for cmd in (step["done"], status["next_command"]):
+            assert cmd.startswith("python2rust done ") and ("--run-python" in cmd) is flagged, cmd
+
+
+# --- (10) a model cannot grant it over MCP ----------------------------------------------------------
+
+
+def _mcp(proj: Path, allow_compile: bool = False):
+    pytest.importorskip("mcp")
+    from python2rust.server.mcp_server import build_server
+    from tests import test_mcp
+
+    server = build_server(str(proj), allow_compile=allow_compile)
+    return lambda name, args=None: test_mcp.call(server, name, args or {})
+
+
+def test_mcp_init_apply_cannot_set_run_python(tmp_path):
+    base = {k: v for k, v in ANSWERS.items() if k != "run_python"}
+    call = _mcp(tmp_path)
+    for force in (False, True):
+        r = call("init_apply", {"answers": {**base, "run_python": "yes"}, "force": force})
+        assert r["ok"] is False and "'run_python'" in r["error"]["message"]
+        assert not (tmp_path / "python2rust.toml").exists()  # nothing was written
+    ok = call("init_apply", {"answers": base})
+    assert ok["ok"] is True and ok["answers"]["run_python"] == "no"
+    # with defaults=true the human question is still not defaulted into a "yes"
+    only_defaults = call("init_apply", {"defaults": True, "force": True})
+    assert only_defaults["answers"]["run_python"] == "no"
+    assert state(tmp_path)["answers"]["run_python"] == "no"
+
+
+def test_mcp_force_keeps_the_users_own_run_python_consent(tmp_path):
+    make(tmp_path, {"m.py": "def f(a: int) -> int:\n    return a\n"}, run_python="yes")
+    call = _mcp(tmp_path)
+    base = {k: v for k, v in ANSWERS.items() if k not in ("run_python", "output_tier")}
+    r = call("init_apply", {"answers": {**base, "output_tier": "production"}, "force": True})
+    assert r["ok"] is True and r["answers"]["run_python"] == "yes"  # the user's, untouched
+    assert r["answers"]["output_tier"] == "production"
+
+
+def test_mcp_mark_done_never_passes_run_python(tmp_path, monkeypatch):
+    make(tmp_path, {"m.py": "def f(a: int) -> int:\n    return a\n"}, run_python="yes",
+         output_tier="verified")  # fmt: skip
+    seen: dict[str, Any] = {}
+
+    def fake(root, plan, unit, a, **k):
+        seen.update(k)
+        return {"level": "check", "required_rungs": ["check"], "rungs": {"check": "pass"},
+                "missing": [], "not_verified": [{"rung": "equiv", "reason": "r"}],
+                "caveats": [], "review_pending": []}  # fmt: skip
+
+    monkeypatch.setattr(finish, "verify_unit", fake)
+    r = _mcp(tmp_path, allow_compile=True)("mark_done", {"unit": "m"})
+    assert r["recorded"] is True and r["tier"] == "compiled"
+    assert not seen.get("run_python")

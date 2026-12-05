@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from python2rust.workflow.state import PHASES
+from python2rust.workflow.state import PHASES, TIERS
 
 _STR = {"type": "string"}
 _STR_OR_NULL = {"type": ["string", "null"]}
@@ -214,14 +214,23 @@ def build(
                 "ok": {"type": "boolean"},
                 "unit": _STR,
                 "recorded": {"type": "boolean"},
-                "tier": {"enum": ["draft", "verified", "production"]},
+                "tier": {
+                    "enum": [*TIERS, None],
+                    "description": "What actually ran and passed (null when not recorded).",
+                },
+                "requested_tier": {"enum": ["draft", "verified", "production"]},
                 "reviewed": {"type": "boolean"},
                 "next_command": _NEXT_COMMAND,
                 "level": _STR,
                 "required_rungs": _STRS,
                 "rungs": {"type": "object", "additionalProperties": _STR},
                 "missing": {"type": "array", "items": missing},
-                "not_verified": {"type": "array", "items": obj({"rung": _STR, "reason": _STR})},
+                "not_verified": {
+                    "type": "array",
+                    "items": obj(
+                        {"rung": _STR, "reason": _STR, "command": _STR}, ["rung", "reason"]
+                    ),
+                },
                 "caveats": _STRS,
                 "review_pending": {"type": "array", "items": todo_ref},
             },
@@ -246,6 +255,8 @@ def build(
                         "units_pending": _INT,
                         "units_with_caveats": _INT,
                         "tier": _STR_OR_NULL,
+                        "units_by_tier": {"type": "object", "additionalProperties": _INT},
+                        "units_below_requested_tier": _INT,
                     }
                 ),
                 "warnings": _STRS,

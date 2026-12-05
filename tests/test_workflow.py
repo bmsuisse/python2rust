@@ -56,6 +56,9 @@ ANSWERS: dict[str, Any] = {
 }
 
 
+MCP_ANSWERS = {k: v for k, v in ANSWERS.items() if k != "run_python"}  # a model cannot answer it
+
+
 @pytest.fixture
 def proj(tmp_path: Path) -> Path:
     for rel, text in FILES.items():
@@ -424,18 +427,21 @@ def test_done_records_only_when_nothing_is_missing(proj, monkeypatch):
 
 def test_rungs_follow_the_tier_and_the_python_permission():
     a = {"output_tier": "production", "run_python": "yes"}
-    level, required, nv = finish.rungs_for(a, allow_python=True)
+    level, required, nv = finish.rungs_for(a, run_python=True)
     assert level == "equiv" and required == ["check", "clippy", "test", "equiv"] and nv == []
-    level, required, nv = finish.rungs_for({**a, "run_python": "no"}, allow_python=True)
+    level, required, nv = finish.rungs_for({**a, "run_python": "no"}, run_python=True)
     assert level == "test" and "equiv" not in required and nv[0]["rung"] == "equiv"
     assert "run_python=no" in nv[0]["reason"]
-    level, required, nv = finish.rungs_for(a, allow_python=False)
-    assert "equiv" not in required and "not available" in nv[0]["reason"]
-    assert finish.rungs_for({"output_tier": "draft", "run_python": "yes"}, allow_python=True)[
-        :2
-    ] == ("check", ["check"])
+    level, required, nv = finish.rungs_for(a, unit_id="shop.cart")  # no flag on this run
+    assert level == "test" and "equiv" not in required
+    assert nv[0]["command"] == "python2rust done shop.cart --project . --run-python --json"
+    assert "--run-python" in nv[0]["reason"]
+    assert finish.rungs_for({"output_tier": "draft", "run_python": "yes"}, run_python=True)[:2] == (
+        "check",
+        ["check"],
+    )
     level, required, _ = finish.rungs_for(
-        {"output_tier": "verified", "run_python": "no"}, allow_python=True
+        {"output_tier": "verified", "run_python": "no"}, run_python=True
     )
     assert (level, required) == ("check", ["check"])
 
@@ -627,9 +633,9 @@ def test_mcp_flow_is_the_cli_json_and_stays_in_the_root(proj, schema_check, monk
     schema_check("init-questions", q)
     bad = call("init_apply", {"answers": {"goal": "nope"}})
     assert bad["ok"] is False and "'goal'" in bad["error"]["message"]
-    doc = call("init_apply", {"answers": ANSWERS})
+    doc = call("init_apply", {"answers": MCP_ANSWERS})
     schema_check("init", doc)
-    again = call("init_apply", {"answers": ANSWERS})
+    again = call("init_apply", {"answers": MCP_ANSWERS})
     assert again["ok"] is False and "already initialised" in again["error"]["message"]
     outside = call("plan", {"paths": ["../elsewhere"]})
     assert outside["ok"] is False and "outside the allowed root" in outside["error"]["message"]
@@ -648,7 +654,7 @@ def test_mcp_flow_is_the_cli_json_and_stays_in_the_root(proj, schema_check, monk
 
 def test_mcp_mark_done_needs_allow_compile_and_never_runs_python(proj):
     call, _ = _mcp(proj, allow_compile=False)
-    call("init_apply", {"answers": ANSWERS})
+    call("init_apply", {"answers": MCP_ANSWERS})
     call("plan")
     r = call("mark_done", {"unit": "shop.pricing"})
     assert r["ok"] is False and "--allow-compile" in r["error"]["message"]
