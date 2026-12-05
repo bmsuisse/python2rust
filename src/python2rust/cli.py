@@ -32,6 +32,14 @@ from python2rust.errors import (
     UsageError,
 )
 
+EXIT_CODES = {
+    "0": "ok: nothing left to do",
+    "1": "TODOs or error diagnostics remain, or the result could not be verified (for example no cargo)",
+    "2": "usage error: bad flag, missing path, invalid config, unknown id",
+    "3": "internal error, missing core or missing optional dependency",
+    "4": "the Rust does not compile or verify: compile errors, a failing rung, a rejected fix",
+}
+
 EPILOG = """\
 exit codes: 0 ok | 1 TODOs/errors remain (or unverified) | 2 usage error | 3 internal error (incl. missing core) | 4 does not compile/verify
 every command takes --json (one JSON document on stdout, human text on stderr). `-` reads stdin.
@@ -859,7 +867,7 @@ def cmd_schema(args: argparse.Namespace) -> Outcome:
     from python2rust.schemas import SCHEMAS
 
     if args.name is None:
-        doc = ops.envelope("schema", schemas=sorted(SCHEMAS))
+        doc = ops.envelope("schema", schemas=sorted(SCHEMAS), exit_codes=EXIT_CODES)
         return Outcome(doc, EXIT_OK, "\n".join(doc["schemas"]) + "\n")
     if args.name not in SCHEMAS:
         raise UsageError(f"unknown schema {args.name!r}; known: {', '.join(sorted(SCHEMAS))}")

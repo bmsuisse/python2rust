@@ -648,10 +648,20 @@ SCHEMAS: dict[str, dict[str, Any]] = {
         },
     ),
     "skill": _head("skill", {"name": {"type": "string"}, "text": {"type": "string"}}),
-    "schema": _head("schema", {"schemas": {"type": "array", "items": {"type": "string"}}}),
+    "schema": _head(
+        "schema",
+        {
+            "schemas": {"type": "array", "items": {"type": "string"}},
+            "exit_codes": {
+                "type": "object",
+                "description": "The exit code table shared by every command.",
+                "additionalProperties": {"type": "string"},
+            },
+        },
+    ),
     "error": {
         "$schema": _DRAFT,
-        "title": "python2rust error document (any command, exit 2 or 3)",
+        "title": "python2rust error document (any command, exit 2, 3 or 4)",
         **_obj(
             {
                 "schema_version": {"const": 1},
