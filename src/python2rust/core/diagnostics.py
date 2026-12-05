@@ -79,6 +79,8 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS051": "An identifier was renamed (snake_case) or made raw (r#keyword) to be valid Rust.",
     "PY2RS052": "A test could not be translated to a Rust #[test]; it is listed as dropped.",
     "PY2RS053": "Drift: a test, or part of an assertion, was not translated (test.dropped): the Rust oracle is weaker.",
+    "PY2RS054": "Python modules import each other in a cycle; the Rust modules reference each other too.",
+    "PY2RS055": "A project import could not be resolved (missing module, unknown name or star import).",
 }
 DRIFT_CODES = frozenset({f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)} | {"PY2RS053"})
 

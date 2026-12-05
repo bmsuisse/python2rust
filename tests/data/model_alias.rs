@@ -16,6 +16,6 @@ pub struct Wire {
     pub user_id: i64,
 }
 
-fn default_wire_type() -> String {
+pub fn default_wire_type() -> String {
     "plain".to_string()
 }

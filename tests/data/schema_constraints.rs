@@ -34,22 +34,22 @@ pub struct Limits {
     pub count: i64,
 }
 
-fn default_limits_top() -> i64 {
+pub fn default_limits_top() -> i64 {
     25
 }
 
-fn default_limits_ratio() -> f64 {
+pub fn default_limits_ratio() -> f64 {
     0.5
 }
 
-fn default_limits_step() -> i64 {
+pub fn default_limits_step() -> i64 {
     5
 }
 
-fn default_limits_label() -> String {
+pub fn default_limits_label() -> String {
     "x".to_string()
 }
 
-fn default_limits_code() -> String {
+pub fn default_limits_code() -> String {
     "ab".to_string()
 }

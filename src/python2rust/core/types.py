@@ -128,6 +128,14 @@ class TypeMapper:
             return VALUE
         if last in LISTS | SETS | DICTS | {"tuple", "Tuple"}:
             return self._subscript_args(last, [], node, hint)
+        member = self.ctx.project_member(name) if "." in name else None
+        if member and member[0].kind == "alias":
+            return member[0].obj
+        if member and member[0].kind in ("model", "enum"):
+            from .project_imports import bring_in
+
+            bring_in(self.ctx, member[0], member[0].name)
+            return T(member[0].obj.rust)
         if name in self.ctx.models:
             return T(self.ctx.models[name].rust)
         if name in self.ctx.enums:

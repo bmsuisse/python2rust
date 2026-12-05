@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 
 from . import fstrings, ir
 from .context import FuncSig, ModelInfo, ParamSig
@@ -10,6 +11,7 @@ from .exprs import ExprLowerer
 from .lowerer import Unsupported, bin_, int_lit, not_
 from .raises import kind_ref
 from .rtypes import BOOL, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, RType, T, arg, peel
+from .symbols import Symbol
 from .types import dotted
 
 KIND = {"String": "str", "Vec": "list", MAP: "dict", SET: "set"}
@@ -216,6 +218,11 @@ class CallLowerer(ExprLowerer):
             entry = self.ctx.library_entry(name)
             if entry:
                 return self._library(node, entry)
+        member = (
+            self.ctx.project_member(name) if name and not self.lookup(name.split(".")[0]) else None
+        )
+        if member is not None:
+            return self._call_member(node, *member)
         recv = self.expr(f.value)
         handler = getattr(self, f"m_{KIND.get(peel(recv.ty).name, 'none')}_{f.attr}", None)
         if handler is None:
@@ -226,6 +233,21 @@ class CallLowerer(ExprLowerer):
         result = handler(node, recv, [self.expr(a) for a in node.args], kw)
         kw.finish(node)
         return result
+
+    def _call_member(self, node: ast.Call, sym: Symbol, prefix: str) -> ir.RExpr:
+        """A call through an imported project module: `m.func(x)` -> `m::func(x)`."""
+        if sym.kind == "func":
+            return self._call_local(
+                node, dataclasses.replace(sym.obj, rust=f"{prefix}::{sym.obj.rust}")
+            )
+        if sym.kind == "model":
+            from .project_imports import use_defaults
+
+            use_defaults(self.ctx, sym)
+            return self._construct(
+                node, dataclasses.replace(sym.obj, rust=f"{prefix}::{sym.obj.rust}")
+            )
+        raise Unsupported("PY2RS019", f"call of {sym.module}.{sym.name} ({sym.kind})", node)
 
     def _argc(
         self, node: ast.Call, args: list[ir.RExpr], lo: int, hi: int | None = None

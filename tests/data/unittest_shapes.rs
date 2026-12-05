@@ -24,7 +24,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_calc_test_add() {
+    fn test_calc_test_add() -> Result<(), rt::PyError> {
         assert_eq!(
             add(1, 2),
             3,
@@ -60,10 +60,11 @@ mod tests {
             rt::approx_eq(half(1.0), 0.5, 0.0, 0.0005),
             "assert half(1.0) == approx(0.5, abs=0.0005, rel=0.0) (unittest_shapes.py:29)"
         );
+        Ok(())
     }
 
     #[test]
-    fn test_calc_test_raises() {
+    fn test_calc_test_raises() -> Result<(), rt::PyError> {
         rt::assert_raises(&rt::kinds::INDEX_ERROR, || 'try1: {
             first(Vec::new());
             Ok(())
@@ -72,5 +73,6 @@ mod tests {
             first(Vec::new());
             Ok(())
         });
+        Ok(())
     }
 }

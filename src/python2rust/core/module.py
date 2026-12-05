@@ -14,6 +14,7 @@ from .funcs import build_sig, convention, docstring, lower_function, todo_item
 from .lowerer import Unsupported
 from .models import lower_class, lower_newtype, register_class
 from .names import camel, const_name
+from .project_imports import project_import
 from .raises import analyze_raises
 from .rtypes import BOOL, FLOAT, INT, STR, T, peel
 from .tests import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
@@ -79,8 +80,12 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
         pairs = [(module, a.name, a.asname or a.name) for a in node.names]
     else:
         pairs = [(a.name, "", a.asname or a.name.split(".")[0]) for a in node.names]
-    for module, name, local in pairs:
+    for alias, (module, name, local) in zip(node.names, pairs, strict=True):
         full = f"{module}.{name}" if name else module
+        inside = project_import(ctx, node, alias)
+        if inside is not None:
+            items += inside
+            continue
         if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
             continue
         if (

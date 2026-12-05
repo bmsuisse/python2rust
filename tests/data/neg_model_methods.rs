@@ -9,7 +9,7 @@ pub struct Box {
     pub size: i64,
 }
 
-fn default_box_size() -> i64 {
+pub fn default_box_size() -> i64 {
     1
 }
 
