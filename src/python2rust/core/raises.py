@@ -27,6 +27,7 @@ BUILTIN_PARENTS: dict[str, str | None] = {
     "KeyError": "LookupError",
     "ValueError": "Exception",
     "JSONDecodeError": "ValueError",
+    "error": "Exception",
     "TypeError": "Exception",
     "AttributeError": "Exception",
     "AssertionError": "Exception",
@@ -37,6 +38,9 @@ BUILTIN_PARENTS: dict[str, str | None] = {
     "TimeoutError": "OSError",
     "StopIteration": "Exception",
 }
+
+
+RUST_KIND_NAMES = {"error": "RE_ERROR"}  # re.error is spelled RE_ERROR in python2rust-rt
 
 
 def parents(ctx: Ctx) -> dict[str, str | None]:
@@ -60,7 +64,7 @@ def kind_ref(ctx: Ctx, name: str) -> str | None:
     if mapped:
         return mapped
     if name in BUILTIN_PARENTS:
-        return f"rt::kinds::{const_name(name)}"
+        return f"rt::kinds::{RUST_KIND_NAMES.get(name) or const_name(name)}"
     return const_name(name) if name in ctx.exceptions else None
 
 

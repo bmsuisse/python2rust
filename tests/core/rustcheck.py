@@ -20,9 +20,17 @@ serde_json = "1"
 indexmap = {{ version = "2", features = ["serde"] }}
 utoipa = {{ version = "5", features = ["uuid", "chrono", "indexmap"] }}
 chrono = {{ version = "0.4", features = ["serde"] }}
-uuid = {{ version = "1", features = ["serde"] }}
+uuid = {{ version = "1", features = ["serde", "v4"] }}
 tokio = {{ version = "1", features = ["rt", "time"] }}
 {rt_dep}"""
+
+
+def rt_dep() -> str:
+    """The runtime crate with every optional feature (CI compiles them all once) plus tracing."""
+    path = (REPO / "rt").as_posix()
+    return f'python2rust-rt = {{ path = "{path}", features = ["all"] }}\ntracing = "0.1"\n'
+
+
 ERROR = re.compile(r"^src/(?P<mod>\w+)\.rs:(?P<line>\d+):\d+: error(?P<rest>.*)$")
 
 
@@ -34,7 +42,7 @@ def _run_check(
     modules: dict[str, str], workdir: Path, env: dict[str, str], with_rt: bool
 ) -> dict[str, list[str]]:
     (workdir / "src").mkdir(parents=True, exist_ok=True)
-    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n' if with_rt else ""
+    dep = rt_dep() if with_rt else ""
     (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
     for stale in (workdir / "src").glob("*.rs"):
         stale.unlink()
@@ -93,7 +101,7 @@ def run_binary(
 ) -> list[str]:
     """Build a binary crate (modules + main.rs) and return the lines it prints."""
     (workdir / "src").mkdir(parents=True, exist_ok=True)
-    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
+    dep = rt_dep()
     (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
     for name, text in modules.items():
         (workdir / "src" / f"{name}.rs").write_text(text)
@@ -117,7 +125,7 @@ def run_cargo_tests(
 ) -> tuple[bool, str]:
     """`cargo test` a crate made of `modules`; returns (all passed, combined output)."""
     (workdir / "src").mkdir(parents=True, exist_ok=True)
-    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
+    dep = rt_dep()
     (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
     for stale in (workdir / "src").glob("*.rs"):
         stale.unlink()
@@ -141,9 +149,33 @@ def check_layout(
         target = workdir / "src" / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
-    dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
+    dep = rt_dep()
     (workdir / "Cargo.toml").write_text(CARGO_TOML.format(rt_dep=dep))
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
     cmd = ["cargo", "test" if test else "check", "--color=never", "--lib"]
     done = subprocess.run(cmd, cwd=workdir, env=env, capture_output=True, text=True, check=False)
     return done.returncode == 0, done.stdout + done.stderr
+
+
+def check_with_dependencies(
+    modules: dict[str, str], dependencies: str, workdir: Path, target_dir: Path
+) -> tuple[bool, str]:
+    """`cargo check` with exactly the `[dependencies]` block a result asked for."""
+    (workdir / "src").mkdir(parents=True, exist_ok=True)
+    head = '[package]\nname = "scratch"\nversion = "0.0.0"\nedition = "2024"\n\n'
+    (workdir / "Cargo.toml").write_text(head + dependencies)
+    for stale in (workdir / "src").glob("*.rs"):
+        stale.unlink()
+    (workdir / "src" / "lib.rs").write_text("".join(f"pub mod {n};\n" for n in sorted(modules)))
+    for name, text in modules.items():
+        (workdir / "src" / f"{name}.rs").write_text(text)
+    env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
+    done = subprocess.run(
+        ["cargo", "check", "--color=never", "--lib"],
+        cwd=workdir,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode == 0, done.stderr

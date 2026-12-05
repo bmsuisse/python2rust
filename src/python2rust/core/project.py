@@ -24,16 +24,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config
+from .crates import CrateSpec, required_crates
 from .diagnostics import Diagnostic
 from .names import mangle
 from .symbols import ProjectContext, ProjectIndex
 from .translate import TranslateResult, translate_source
 
 SKIP_DIRS = {"__pycache__", "venv", "node_modules", "site-packages", "build", "dist"}
-CRATES = {
-    "chrono::": "chrono", "uuid::": "uuid", "tokio::": "tokio", "utoipa": "utoipa",
-    "indexmap": "indexmap", "serde_json": "serde_json", "serde::": "serde", "rt::": "python2rust-rt",
-}  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -57,7 +54,9 @@ class ProjectResult:
     layout: dict[str, str]  # relative path under src/ -> Rust source
     diagnostics: tuple[Diagnostic, ...]  # project-level: cycles
     stats: dict[str, int]  # summed per-file stats + modules / edges / cycles / unresolved.*
-    dependencies: tuple[str, ...] = field(default=())  # crates the generated code uses
+    dependencies: tuple[str, ...] = field(default=())  # names of the crates the code uses
+    required_features: tuple[str, ...] = ()  # python2rust-rt features needed by any module
+    required_crates: dict[str, CrateSpec] = field(default_factory=dict)  # merged crate specs
 
 
 def _module_name(rel: Path) -> tuple[str, bool]:
@@ -259,6 +258,17 @@ def translate_project(
         modules=len(modules), edges=sum(len(e) for e in edges.values()), cycles=len(cycles)
     )
     stats["modules_clean"] = sum(1 for r in results.values() if r.stats["todo_count"] == 0)
-    text = "".join(layout.values())
-    deps = sorted({crate for needle, crate in CRATES.items() if needle in text})
-    return ProjectResult(by_path, tuple(infos), layout, tuple(diagnostics), stats, tuple(deps))
+    crates: dict[str, CrateSpec] = {}
+    for r in results.values():
+        for crate, spec in r.required_crates.items():
+            merged = crates.setdefault(crate, {"version": spec["version"], "features": []})
+            merged["features"] = sorted({*merged["features"], *spec["features"]})
+    features = tuple(sorted({f for r in results.values() for f in r.required_features}))
+    if "python2rust-rt" in crates:
+        crates["python2rust-rt"]["features"] = list(features)
+    glue_crates = required_crates("".join(layout.values()), set(features))  # lib.rs/mod.rs add none
+    crates = {**glue_crates, **crates}
+    return ProjectResult(
+        by_path, tuple(infos), layout, tuple(diagnostics), stats, tuple(sorted(crates)), features,
+        dict(sorted(crates.items())),
+    )  # fmt: skip

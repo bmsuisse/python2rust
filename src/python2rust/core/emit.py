@@ -183,6 +183,9 @@ def _unlowered(code: str, what: str) -> str:
 def _macro(e: ir.Macro) -> str:
     args = [expr(a) for a in e.args]
     match e.name:
+        case name if name.startswith("tracing::"):
+            tail = "".join(", " + a for a in args)
+            return f'{name}!("{rust_escape(e.template or "")}"{tail})'
         case "format" | "println" | "panic" | "unreachable":
             tail = "".join(", " + a for a in args)
             return f'{e.name}!("{rust_escape(e.template or "")}"{tail})'

@@ -27,6 +27,7 @@ TYPE_HEADS = {
 CONST_FNS = {
     f"rt::{n}" for n in ("add", "sub", "mul", "neg", "abs", "pow")
 }  # `const fn`s in the runtime crate
+LOGGER_FACTORIES = {"getLogger", "get_logger", "getlogger"}
 SIMPLE_TYPES = {"str", "int", "float", "bool", "bytes", "Any", "object"}
 
 
@@ -351,6 +352,11 @@ def _assign(
     start: int,
 ) -> list[ir.Item | Deferred]:
     if name == "__all__":
+        return []
+    if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] in LOGGER_FACTORIES:
+        ctx.loggers.add(
+            name
+        )  # `logger = logging.getLogger(...)`: logger calls become tracing macros
         return []
     if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] == "NewType":
         assert isinstance(stmt, ast.Assign)
