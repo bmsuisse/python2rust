@@ -239,7 +239,9 @@ def build_server(
 
     from python2rust import mcp_workflow
 
-    mcp_workflow.register(server, base, _run, allow_compile, _guard)  # init, plan, next, done, status
+    mcp_workflow.register(
+        server, base, _run, allow_compile, _guard
+    )  # init, plan, next, done, status
     return server
 
 
