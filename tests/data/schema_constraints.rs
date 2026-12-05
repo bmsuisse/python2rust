@@ -8,6 +8,7 @@ use utoipa::ToSchema;
 
 /// Numeric and string limits.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<LimitsWire>")]
 pub struct Limits {
     /// Page size
     #[serde(default = "default_limits_top", deserialize_with = "check_limits_top")]
@@ -43,6 +44,60 @@ pub struct Limits {
     #[serde(default, deserialize_with = "check_limits_count")]
     #[schema(minimum = 0, default = 0)]
     pub count: i64,
+}
+
+#[derive(Deserialize)]
+struct LimitsWire {
+    #[serde(default = "default_limits_top", deserialize_with = "check_limits_top")]
+    pub top: i64,
+    #[serde(
+        default = "default_limits_ratio",
+        deserialize_with = "check_limits_ratio"
+    )]
+    pub ratio: f64,
+    #[serde(
+        default = "default_limits_step",
+        deserialize_with = "check_limits_step"
+    )]
+    pub step: i64,
+    #[serde(deserialize_with = "check_limits_name")]
+    pub name: String,
+    #[serde(default, deserialize_with = "check_limits_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_limits_label")]
+    pub label: String,
+    #[serde(
+        default = "default_limits_code",
+        deserialize_with = "check_limits_code"
+    )]
+    pub code: String,
+    #[serde(default, deserialize_with = "check_limits_count")]
+    pub count: i64,
+}
+
+impl From<rt::pydantic::Object<LimitsWire>> for Limits {
+    fn from(w: rt::pydantic::Object<LimitsWire>) -> Self {
+        let LimitsWire {
+            top,
+            ratio,
+            step,
+            name,
+            tags,
+            label,
+            code,
+            count,
+        } = w.0;
+        Limits {
+            top,
+            ratio,
+            step,
+            name,
+            tags,
+            label,
+            code,
+            count,
+        }
+    }
 }
 
 pub fn default_limits_top() -> i64 {

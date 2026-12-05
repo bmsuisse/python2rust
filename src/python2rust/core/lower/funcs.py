@@ -156,8 +156,11 @@ def lower_function(
     ctx: Ctx, mapper: TypeMapper, node: Func, sig: FuncSig, ana: Analysis
 ) -> list[ir.Item]:
     first_todo = len(ctx.col.todos)
-    items: list[ir.Item] = [
-        todo_item(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator")
+    items: list[ir.Item] = []
+    # A decorator's effect is not translated: the TODO is the first statement of the body, so
+    # calling the function reaches it (deleting it accepts the undecorated behaviour).
+    decorators = [
+        ir.TodoS(ctx.col.todo("PY2RS014", d, f"decorator @{ast.unparse(d)}", kind="decorator"))
         for d in node.decorator_list
     ]
     doc, body_nodes = docstring(node.body)
@@ -167,6 +170,7 @@ def lower_function(
         body = [ir.TodoS(ctx.col.todo("PY2RS027", gen, f"generator {node.name}"))]
     else:
         body = _body(ctx, mapper, node, body_nodes, sig, ana)
+    body = [*decorators, *body]
     params = [
         ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable)
         for p in sig.params
@@ -195,6 +199,7 @@ def _body(
     lw.mutated, lw.hoist, lw.leaky = ana.mutated, ana.hoist, ana.leaky_for
     lw.container_mut = ana.method_mut | ana.attr_mut
     lw.reassigned = ana.reassigned
+    lw.late_bound = ana.late_bound
     lw.fallible = sig.fallible
     for p in sig.params:
         lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)

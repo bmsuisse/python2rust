@@ -19,6 +19,7 @@ import doctest
 import json
 import os
 import random
+import re
 import shutil
 from collections import Counter
 from dataclasses import dataclass, field
@@ -778,6 +779,8 @@ def _run(
     for i, (u, fl) in enumerate(zip(units, files, strict=True)):
         mod = crate_module_name(modules, i)
         harness.modules.append(mod)
+        if re.search(r"\bpub fn py2rs_module_init\s*\(\s*\)", u.module.rust):
+            harness.init_calls.append(f"{mod}::py2rs_module_init")
         tree = None
         with contextlib.suppress(SyntaxError):
             tree = ast.parse(u.module.python or "")

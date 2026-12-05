@@ -1,0 +1,60 @@
+"""Module-level code: Python runs it once at import, so the Rust harness runs `py2rs_module_init`
+(never `py2rs_main_block`, which is the `if __name__ == "__main__":` body) before any call."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from python2rust.verify.equiv.harness import HarnessPlan, harness_source
+from tests.conftest import run_cli
+
+needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
+
+STATEFUL = (
+    "LIMITS = {'a': 1, 'b': 2}\n"
+    "TOTAL: int = sum([1, 2, 3])\n"
+    "\n\n"
+    "def bump(x: int) -> int:\n"
+    "    return x + TOTAL + LIMITS['a']\n"
+    "\n\n"
+    "print('imported')\n"
+    "\n"
+    "if __name__ == '__main__':\n"
+    "    print(bump(1))\n"
+)
+
+
+def test_the_harness_calls_every_module_init_and_never_the_main_block():
+    plan = HarnessPlan(
+        modules=["m000", "app::util"],
+        init_calls=["m000::py2rs_module_init", "app::util::py2rs_module_init"],
+    )
+    src = harness_source(plan)
+    assert "m000::py2rs_module_init();" in src and "app::util::py2rs_module_init();" in src
+    assert src.index("m000::py2rs_module_init") < src.index(
+        "app::util::py2rs_module_init"
+    )  # module order
+    assert "py2rs_main_block" not in src
+    assert "catch_unwind" in src.split("fn module_init")[1].split("fn dispatch")[0]
+    assert "use python2rust_check::{app, m000};" in src
+
+
+def test_without_module_init_the_harness_has_an_empty_init():
+    src = harness_source(HarnessPlan(modules=["m000"]))
+    assert "fn module_init() -> bool" in src and "py2rs_module_init" not in src
+
+
+@needs_cargo
+def test_a_function_that_reads_module_state_is_equivalent(tmp_path, target_dir):
+    py = tmp_path / "stateful.py"
+    py.write_text(STATEFUL, encoding="utf-8")
+    r = run_cli(
+        "verify", str(py), "--level", "equiv", "--run-python", "--json", "--quiet",
+        "--equiv-inputs", "15", "--project", str(tmp_path), "--target-dir", target_dir,
+    )  # fmt: skip
+    doc = r.json
+    fns = {f["function"]: f for f in doc["files"][0]["functions"] if f["kind"] == "function"}
+    assert fns["bump"]["equiv"] == "passed", fns["bump"]
+    assert fns["bump"]["equiv_inputs"] >= 15

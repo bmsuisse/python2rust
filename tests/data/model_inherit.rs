@@ -5,6 +5,7 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<BaseWire>")]
 pub struct Base {
     #[serde(deserialize_with = "check_base_id")]
     pub id: i64,
@@ -12,11 +13,27 @@ pub struct Base {
     pub name: String,
 }
 
+#[derive(Deserialize)]
+struct BaseWire {
+    #[serde(deserialize_with = "check_base_id")]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl From<rt::pydantic::Object<BaseWire>> for Base {
+    fn from(w: rt::pydantic::Object<BaseWire>) -> Self {
+        let BaseWire { id, name } = w.0;
+        Base { id, name }
+    }
+}
+
 pub fn check_base_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     rt::pydantic::field(d, &[])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<ChildWire>")]
 pub struct Child {
     #[serde(deserialize_with = "check_base_id")]
     pub id: i64,
@@ -29,6 +46,26 @@ pub struct Child {
     pub extra: f64,
 }
 
+#[derive(Deserialize)]
+struct ChildWire {
+    #[serde(deserialize_with = "check_base_id")]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(
+        default = "default_child_extra",
+        deserialize_with = "check_child_extra"
+    )]
+    pub extra: f64,
+}
+
+impl From<rt::pydantic::Object<ChildWire>> for Child {
+    fn from(w: rt::pydantic::Object<ChildWire>) -> Self {
+        let ChildWire { id, name, extra } = w.0;
+        Child { id, name, extra }
+    }
+}
+
 pub fn default_child_extra() -> f64 {
     1.5
 }
@@ -38,6 +75,7 @@ pub fn check_child_extra<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, 
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<GrandChildWire>")]
 pub struct GrandChild {
     #[serde(deserialize_with = "check_base_id")]
     pub id: i64,
@@ -50,6 +88,38 @@ pub struct GrandChild {
     pub extra: f64,
     #[serde(default, deserialize_with = "check_grand_child_flag")]
     pub flag: bool,
+}
+
+#[derive(Deserialize)]
+struct GrandChildWire {
+    #[serde(deserialize_with = "check_base_id")]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(
+        default = "default_child_extra",
+        deserialize_with = "check_child_extra"
+    )]
+    pub extra: f64,
+    #[serde(default, deserialize_with = "check_grand_child_flag")]
+    pub flag: bool,
+}
+
+impl From<rt::pydantic::Object<GrandChildWire>> for GrandChild {
+    fn from(w: rt::pydantic::Object<GrandChildWire>) -> Self {
+        let GrandChildWire {
+            id,
+            name,
+            extra,
+            flag,
+        } = w.0;
+        GrandChild {
+            id,
+            name,
+            extra,
+            flag,
+        }
+    }
 }
 
 pub fn check_grand_child_flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

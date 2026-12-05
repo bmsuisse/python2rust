@@ -133,3 +133,50 @@ def test_decimal_literal_default_is_its_string_form_and_not_counted_clean() -> N
     result = translate_source(source, "m.py")
     assert not result.todos and '"0".to_string()' in result.rust
     assert result.stats["models_clean"] == 0  # accepted input formats differ: drift, not clean
+
+
+def test_untranslated_module_statements_are_reached_by_the_entry_point() -> None:
+    """A TODO that nothing calls would let the program run as if the statement was not there."""
+    rust = translate_source('LIMIT = len(str(print("x")))\n\nprint("y")\n', "m.py").rust
+    init = rust[rust.index("pub fn py2rs_module_init") :]
+    assert "py2rs_todo_t" in init.split("}")[0] and 'println!("{}", "y")' in init
+
+
+def test_decorated_function_reaches_its_todo_when_called() -> None:
+    source = "import functools\n\n\n@functools.lru_cache(maxsize=None)\ndef f(n: int) -> int:\n    return n\n"
+    rust = translate_source(source, "m.py").rust
+    body = rust[rust.index("pub fn f(") :]
+    assert body.index("todo!(") < body.index("n\n") and "PY2RS014" in body
+
+
+def test_subclass_of_a_model_with_a_validator_is_not_clean() -> None:
+    source = (
+        MODEL
+        + "    s: str = 'a'\n\n    @field_validator('s')\n    @classmethod\n    def up(cls, v: str) -> str:\n        return v\n\n\n"
+        + "class Sub(A):\n    extra: str = 'e'\n"
+    )
+    result = translate_source(source, "m.py")
+    assert result.stats["models_total"] == 2 and result.stats["models_clean"] == 0
+    assert any(d.code == "PY2RS018" and "inherits" in d.message for d in result.diagnostics)
+
+
+def test_subclass_of_a_drifting_model_is_not_clean() -> None:
+    source = MODEL + "    n: int = 1\n\n\nclass Sub(A):\n    extra: str = 'e'\n"
+    assert translate_source(source, "m.py").stats["models_clean"] == 0
+    assert translate_source(source, "m.py", Config(i64_models=True)).stats["models_clean"] == 2
+
+
+def test_frozen_models_only_fail_where_they_are_assigned() -> None:
+    result = translate_source((DATA / "neg_frozen_assign.py").read_text(), "m.py")
+    assert [t.code for t in result.todos] == ["PY2RS018", "PY2RS018"]
+    assert result.stats["functions_clean"] == 1  # `reading` is fine
+
+
+def test_unmapped_program_has_no_skipped_statement() -> None:
+    """Imports that are not mapped, a dropped decorator and sys.exit: nothing is silently skipped."""
+    result = translate_source((DATA / "untranslatable" / "unmapped.py").read_text(), "m.py")
+    rust = result.rust
+    assert "pub fn py2rs_module_init" in rust and "main();" in rust  # the call is not dropped
+    cached = rust[rust.index("pub fn cached(") :].split("\n}\n")[0]
+    assert cached.lstrip().index("todo!(") < cached.index("computing")  # reached before the body
+    assert result.stats["functions_clean"] < result.stats["functions_total"]

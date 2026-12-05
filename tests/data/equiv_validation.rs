@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub type Name = String;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "rt::pydantic::Object<RowWire>")]
 pub struct Row {
     #[serde(deserialize_with = "check_row_name")]
     pub name: String,
@@ -16,6 +16,24 @@ pub struct Row {
     pub title: Option<String>,
     #[serde(default = "default_row_code", deserialize_with = "check_row_code")]
     pub code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowWire {
+    #[serde(deserialize_with = "check_row_name")]
+    pub name: String,
+    #[serde(default, deserialize_with = "check_row_title")]
+    pub title: Option<String>,
+    #[serde(default = "default_row_code", deserialize_with = "check_row_code")]
+    pub code: String,
+}
+
+impl From<rt::pydantic::Object<RowWire>> for Row {
+    fn from(w: rt::pydantic::Object<RowWire>) -> Self {
+        let RowWire { name, title, code } = w.0;
+        Row { name, title, code }
+    }
 }
 
 pub fn check_row_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -42,6 +60,7 @@ pub fn check_row_code<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, 
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<ReqWire>")]
 pub struct Req {
     #[serde(deserialize_with = "check_req_content")]
     pub content: String,
@@ -62,6 +81,54 @@ pub struct Req {
     pub maybe: Option<i64>,
     #[serde(default = "default_req_label", deserialize_with = "check_req_label")]
     pub label: String,
+}
+
+#[derive(Deserialize)]
+struct ReqWire {
+    #[serde(deserialize_with = "check_req_content")]
+    pub content: String,
+    #[serde(
+        default = "default_req_timeout",
+        deserialize_with = "check_req_timeout"
+    )]
+    pub timeout: i64,
+    #[serde(default = "default_req_ratio", deserialize_with = "check_req_ratio")]
+    pub ratio: f64,
+    #[serde(default = "default_req_step", deserialize_with = "check_req_step")]
+    pub step: i64,
+    #[serde(default, deserialize_with = "check_req_tags")]
+    pub tags: Vec<String>,
+    #[serde(default, deserialize_with = "check_req_flag")]
+    pub flag: bool,
+    #[serde(deserialize_with = "check_req_maybe")]
+    pub maybe: Option<i64>,
+    #[serde(default = "default_req_label", deserialize_with = "check_req_label")]
+    pub label: String,
+}
+
+impl From<rt::pydantic::Object<ReqWire>> for Req {
+    fn from(w: rt::pydantic::Object<ReqWire>) -> Self {
+        let ReqWire {
+            content,
+            timeout,
+            ratio,
+            step,
+            tags,
+            flag,
+            maybe,
+            label,
+        } = w.0;
+        Req {
+            content,
+            timeout,
+            ratio,
+            step,
+            tags,
+            flag,
+            maybe,
+            label,
+        }
+    }
 }
 
 pub fn check_req_content<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -138,6 +205,7 @@ pub fn check_req_label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<ShownWire>")]
 pub struct Shown {
     #[serde(
         rename(deserialize = "Shown"),
@@ -152,6 +220,30 @@ pub struct Shown {
         deserialize_with = "check_shown_camel_out"
     )]
     pub camel_out: i64,
+}
+
+#[derive(Deserialize)]
+struct ShownWire {
+    #[serde(
+        rename(deserialize = "Shown"),
+        alias = "shown",
+        default = "default_shown_shown"
+    )]
+    pub shown: String,
+    #[serde(
+        rename(deserialize = "camelIn"),
+        alias = "camel_out",
+        default = "default_shown_camel_out",
+        deserialize_with = "check_shown_camel_out"
+    )]
+    pub camel_out: i64,
+}
+
+impl From<rt::pydantic::Object<ShownWire>> for Shown {
+    fn from(w: rt::pydantic::Object<ShownWire>) -> Self {
+        let ShownWire { shown, camel_out } = w.0;
+        Shown { shown, camel_out }
+    }
 }
 
 pub fn default_shown_shown() -> String {

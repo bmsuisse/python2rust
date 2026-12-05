@@ -17,7 +17,7 @@ import ast
 from ..ir import nodes as ir
 from ..ir.rtypes import BOOL, UNIT, RType, T
 from ..ir.types import dotted
-from ..passes.raises import class_name, handler_kinds, kind_ref, parents
+from ..passes.raises import class_name, handler_kinds, is_a, kind_ref, parents
 from .lowerer import Unsupported, Var, local_name
 from .modelcalls import ModelCalls
 
@@ -93,6 +93,11 @@ class ExceptionLowerer(ModelCalls):
         shown = self._shown(arg0, exc)
         return shown
 
+    def _is_str(self, node: ast.expr) -> bool:
+        from ..ir.rtypes import STR, peel
+
+        return peel(self.expr(node).ty) == STR
+
     def _shown(self, e: ir.RExpr, node: ast.AST) -> ir.RExpr:
         from ..ir.rtypes import INT, peel
         from .fstrings import display
@@ -109,11 +114,19 @@ class ExceptionLowerer(ModelCalls):
         if isinstance(s.exc, ast.Name) and (var := self.lookup(s.exc.id)) and var.ty == PYERR:
             return [self.propagate(self.var(var), s)]  # `raise e` re-raises the caught error
         name = class_name(s.exc)
-        err: ir.RExpr = ir.Call(
-            func=ir.Path(path="rt::PyError::new"),
-            args=[self.kind_expr(name, s), self._message(s.exc)],
-            ty=PYERR,
-        )
+        kind = self.kind_expr(name, s)
+        if not isinstance(s.exc, ast.Call) or not s.exc.args:
+            err: ir.RExpr = ir.Call(func=ir.Path(path="rt::PyError::bare"), args=[kind], ty=PYERR)
+        else:
+            if (
+                name
+                and is_a(name, "KeyError", parents(self.ctx))
+                and not self._is_str(s.exc.args[0])
+            ):
+                raise Unsupported("PY2RS024", "KeyError with an argument that is not a str", s)
+            err = ir.Call(
+                func=ir.Path(path="rt::PyError::new"), args=[kind, self._message(s.exc)], ty=PYERR
+            )
         if s.cause is not None and not (
             isinstance(s.cause, ast.Constant) and s.cause.value is None
         ):

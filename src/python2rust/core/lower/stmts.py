@@ -222,7 +222,11 @@ class StmtLowerer(ExceptionLowerer):
             return [ir.Assign(self.var(hv), e)]
         ty = declared or et
         new = self.declare(name, ty)
-        note = ty if ty.name not in ("?", "Fn", "Iter") and "impl " not in ty.rust() else None
+        note = (
+            ty
+            if ty.name not in ("?", "Fn", "Iter", "Future") and "impl " not in ty.rust()
+            else None
+        )
         return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
 
     def assign_to(self, target: ast.expr, e: ir.RExpr) -> list[ir.RStmt]:
@@ -235,10 +239,20 @@ class StmtLowerer(ExceptionLowerer):
                 value = self.coerce(e, arg(base.ty, 1))
                 self._refine(target.value, T(MAP, peel(key.ty), peel(value.ty)))
                 return [ir.ExprS(ir.method(base, "insert", key, value))]
+        if isinstance(target, ast.Attribute):
+            self._frozen_check(target)
         if isinstance(target, (ast.Subscript, ast.Attribute)):
             pre, lhs = self._place(self.expr(target))
             return [*pre, ir.Assign(lhs, self.coerce(e, lhs.ty))]
         raise Unsupported("PY2RS003", f"assignment to {type(target).__name__}", target)
+
+    def _frozen_check(self, target: ast.Attribute) -> None:
+        """Assigning to a field of a frozen model or dataclass raises in Python."""
+        model = self.ctx.model_by_rust(peel(self.expr(target.value).ty).name)
+        if model is not None and model.frozen:
+            raise Unsupported(
+                "PY2RS018", f"assignment to {target.attr} of a frozen {model.rust} raises", target
+            )
 
     def _place(self, lhs: ir.RExpr) -> tuple[list[ir.RStmt], ir.RExpr]:
         """`xs[f(i)] = v` through a `&mut Vec` does not borrow-check; compute the index first."""
@@ -328,6 +342,8 @@ class StmtLowerer(ExceptionLowerer):
                 if arg(base.ty, 1) == INT and self.ctx.cfg.int_overflow != "native":
                     return [ir.Assign(slot, self.int_op(ARITH_SYM[op], ir.dup(slot), value, s))]
                 return [ir.Assign(slot, value, f"{ARITH_SYM[op]}=")]
+        if isinstance(tgt, ast.Attribute):
+            self._frozen_check(tgt)
         pre, cur = self._place(self.expr(tgt))
         tc, tr = peel(cur.ty), peel(rhs.ty)
         if pre:

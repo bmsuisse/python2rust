@@ -98,6 +98,7 @@ class Lowerer:
         self.closure_depth = (
             0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
         )
+        self.late_bound: set[str] = set()  # names a lambda would read at call time, not creation
         self._labels = 0
 
     def catches(self, kind: str) -> bool:
@@ -148,8 +149,11 @@ class Lowerer:
         return ir.Var(name=v.rust, ty=v.ty)
 
     # -- conversions ----------------------------------------------------------------------
-    def coerce(self, e: ir.RExpr, target: RType) -> ir.RExpr:
-        """`e` converted to `target`: Some(..), int -> f64, Literal variant, untagged union, Value."""
+    def coerce(self, e: ir.RExpr, target: RType, *, promote: bool = False) -> ir.RExpr:
+        """`e` converted to `target`: Some(..), int -> f64, Literal variant, untagged union, Value.
+
+        `promote=True` is arithmetic promotion (the result is a float in Python too); otherwise an
+        int that becomes a float is a stored value that Python would keep as an int (PY2RS057)."""
         if target.unknown:
             return e
         if target == VALUE and is_none(e):
@@ -166,7 +170,16 @@ class Lowerer:
                 span=e.span,
             )
         ty = peel(e.ty)
+        if target.name == "Vec" and isinstance(e, ir.Macro) and e.name == "vec" and e.args:
+            return ir.Macro(
+                name="vec",
+                args=[self.coerce(i, arg(target)) for i in e.args],
+                ty=target,
+                span=e.span,
+            )
         if target == FLOAT and ty == INT:
+            if not promote:
+                self.ctx.col.drift("PY2RS057", e.span, "an int where a float is annotated")
             if (n := ir.lit_int(e)) is not None:
                 return ir.lit("float", float(n), FLOAT, e.span)
             return ir.Cast(operand=e, ty=FLOAT, span=e.span)

@@ -6,6 +6,7 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<PointWire>")]
 pub struct Point {
     #[serde(deserialize_with = "check_point_x")]
     pub x: i64,
@@ -15,6 +16,25 @@ pub struct Point {
     pub label: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct PointWire {
+    #[serde(deserialize_with = "check_point_x")]
+    pub x: i64,
+    #[serde(default, deserialize_with = "check_point_y")]
+    pub y: i64,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl From<rt::pydantic::Object<PointWire>> for Point {
+    fn from(w: rt::pydantic::Object<PointWire>) -> Self {
+        let PointWire { x, y, label, tags } = w.0;
+        Point { x, y, label, tags }
+    }
 }
 
 pub fn check_point_x<'de, D: serde::Deserializer<'de>>(d: D) -> Result<i64, D::Error> {

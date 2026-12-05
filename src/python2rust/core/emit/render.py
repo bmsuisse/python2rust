@@ -6,6 +6,7 @@ Markers survive rustfmt, then `extract_markers` strips them and records the fina
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TypedDict
 
@@ -44,7 +45,9 @@ def _prec(e: ir.RExpr) -> int:
         case ir.Un() | ir.Ref() | ir.Deref():
             return UNARY
         case ir.Lit() if (
-            isinstance(e.value, int | float) and not isinstance(e.value, bool) and e.value < 0
+            isinstance(e.value, int | float)
+            and not isinstance(e.value, bool)
+            and math.copysign(1, e.value) < 0  # also -0.0, which `-0.0_f64.abs()` would negate
         ):
             return UNARY
         case ir.Path() if e.path.startswith("&"):
@@ -138,7 +141,7 @@ def _expr(e: ir.RExpr) -> str:
             return f"*{expr(e.operand, UNARY)}"
         case ir.Closure():
             body = _expr(e.body) if not isinstance(e.body, ir.StructLit) else f"({_expr(e.body)})"
-            return f"|{', '.join(pat(p) for p in e.params)}| {body}"
+            return f"{'move ' if e.move else ''}|{', '.join(pat(p) for p in e.params)}| {body}"
         case ir.IfX():
             return f"if {head(e.cond)} {{ {expr(e.then)} }} else {{ {expr(e.other)} }}"
         case ir.BlockX():
@@ -448,6 +451,16 @@ def item_lines(item: ir.Item) -> list[str]:
             body = list(item.lines)
         case ir.Validator():
             body = _validator(item)
+        case ir.WireImpl():
+            names = ", ".join(item.fields)
+            body = [
+                f"impl From<rt::pydantic::Object<{item.wire}>> for {item.target} {{",
+                f"    fn from(w: rt::pydantic::Object<{item.wire}>) -> Self {{",
+                f"        let {item.wire} {{ {names} }} = w.0;",
+                f"        {item.target} {{ {names} }}",
+                "    }",
+                "}",
+            ]
         case ir.ModItem():
             body = _mod(item)
         case ir.ClassDef():

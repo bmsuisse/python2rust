@@ -62,6 +62,15 @@ def _bases(node: ast.ClassDef) -> list[str]:
     return [dotted(b).split(".")[-1] for b in node.bases]
 
 
+def _frozen_dataclass(node: ast.ClassDef) -> bool:
+    return any(
+        isinstance(d, ast.Call)
+        and _tail(d) == "dataclass"
+        and any(k.arg == "frozen" and _const(k.value) is True for k in d.keywords)
+        for d in node.decorator_list
+    )
+
+
 def _is_dataclass(node: ast.ClassDef) -> bool:
     return any(_tail(d) == "dataclass" for d in node.decorator_list)
 
@@ -280,11 +289,20 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
             )
     info.ir_fields = list(fields)
     info.source = kind
+    info.frozen = flags.frozen or any(p.frozen for p in parents) or _frozen_dataclass(node)
     if flags.problems:
         info.unchecked = True
         extra += [
             todo_item(ctx, "PY2RS018", node, f"{node.name}: {p}", "config") for p in flags.problems
         ]
+    for p in parents:  # what a base class does not do, the subclass does not do either
+        if p.dirty or p.unchecked:
+            ctx.col.diag(
+                "PY2RS018",
+                node,
+                f"{node.name} inherits untranslated or unenforced behaviour from {p.rust}",
+                construct=node.name,
+            )
     info.unchecked = info.unchecked or any(p.unchecked for p in parents)
     info.validated = info.validated or any(p.validated for p in parents)
     info.inexact = info.inexact or any(p.inexact for p in parents)
@@ -307,6 +325,16 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         extra.append(
             todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class")
         )
+    wire = kind == "model" and node.name not in ctx.cfg.query_models
+    if wire and ctx.cfg.vendor_runtime:  # the vendored runtime has no optional features
+        ctx.col.diag(
+            "PY2RS043",
+            node,
+            f"{node.name} accepts JSON arrays and duplicate keys, unlike Pydantic",
+            severity="info",
+            construct=node.name,
+        )
+        wire = False
     struct = ir.Struct(
         info.rust,
         fields,
@@ -316,7 +344,19 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         "pub ",
         span=ir.span_of(node, ctx.col.file),
     )
-    return [struct, *mapper.flush(), *extra]
+    if not wire:
+        return [struct, *mapper.flush(), *extra]
+    # Pydantic only accepts a JSON object, and the last of duplicate keys wins. serde's derive
+    # accepts arrays and rejects duplicates, so the public struct reads through `Object<Wire>`.
+    ctx.features.add("pydantic")
+    wire_name = f"{info.rust}Wire"
+    wire_fields = [
+        ir.FieldDef(f.name, f.ty, [], [a for a in f.attrs if a.name == "serde"]) for f in fields
+    ]
+    wire_struct = ir.Struct(wire_name, wire_fields, ["Deserialize"], [], attrs, "")
+    struct.attrs = [ir.Attribute("serde", [("from", f"rt::pydantic::Object<{wire_name}>")])]
+    impl = ir.WireImpl(info.rust, wire_name, [f.name for f in fields])
+    return [struct, wire_struct, impl, *mapper.flush(), *extra]
 
 
 def _is_generic(node: ast.ClassDef) -> bool:

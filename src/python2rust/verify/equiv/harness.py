@@ -275,6 +275,7 @@ fn kind_of(dbg: &str) -> String {
 fn emit(v: Value) { println!("@@P2R {}", v); }
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
+    let init_ok = module_init();
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let line = match line { Ok(l) => l, Err(_) => break };
@@ -283,6 +284,7 @@ fn main() {
             Ok(v) => v,
             Err(e) => { emit(json!({"skip": format!("bad request: {}", e)})); continue; }
         };
+        if !init_ok { emit(json!({"skip": "a module's top-level code panicked when it was initialised"})); continue; }
         let f = req["fn"].as_str().unwrap_or("").to_string();
         let args: Vec<Value> = req["args"].as_array().cloned().unwrap_or_default();
         emit(dispatch(&f, &args));
@@ -311,6 +313,11 @@ class HarnessPlan:
     fns: list[PlanFn] = field(default_factory=list)
     models: list[PlanModel] = field(default_factory=list)
     modules: list[str] = field(default_factory=list)
+    # `<module>::py2rs_module_init` of every module that has one: the translation of the module's
+    # top-level statements, which Python runs once when the module is imported. The harness runs
+    # them at startup, in module order. `py2rs_main_block` (`if __name__ == "__main__":`) is never
+    # called: importing a module does not run it.
+    init_calls: list[str] = field(default_factory=list)
 
     def uses_indexmap(self) -> bool:
         def walk(t: RTy) -> bool:
@@ -367,11 +374,19 @@ def harness_source(plan: HarnessPlan, *, debug_err: bool = True) -> str:
         + arms
         + '        _ => json!({"skip": format!("unknown function {}", f)}),\n    }\n}\n'
     )
+    init = "".join(f"    {c}();\n" for c in plan.init_calls)
+    module_init = (
+        "fn module_init() -> bool {\n"
+        "    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {\n"
+        + init
+        + "    })).is_ok()\n}\n"
+    )
     return (
         "#![allow(unused, dead_code, unused_imports)]\n"
         f"use python2rust_check::{{{uses}}};\n"
         + PRELUDE
         + (INDEXMAP_IMPLS if plan.uses_indexmap() else "")
+        + module_init
         + dispatch
         + MAIN
     )

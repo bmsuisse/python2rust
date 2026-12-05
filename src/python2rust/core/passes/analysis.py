@@ -34,6 +34,7 @@ class Analysis:
     attr_mut: set[str] = field(default_factory=set)  # attribute assigned
     hoist: set[str] = field(default_factory=set)  # first bound in a nested block, used outside
     leaky_for: set[str] = field(default_factory=set)  # for-loop target read after the loop
+    late_bound: set[str] = field(default_factory=set)  # loop targets and reassigned names
     hoist_default: set[str] = field(
         default_factory=set
     )  # hoisted out of a try: needs an initial value
@@ -185,5 +186,6 @@ def analyze(fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -> Ana
         (out.leaky_for if leaks else out.hoist).add(name)
         if name not in w.for_targets and any(p in w.try_ids for p in first):
             out.hoist_default.add(name)  # rustc cannot see that a break skips the assignment
-    out.mutated = out.reassigned | out.method_mut
+    out.mutated = out.reassigned | out.method_mut | out.attr_mut
+    out.late_bound = out.reassigned | w.for_targets
     return out

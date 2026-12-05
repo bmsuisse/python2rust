@@ -5,6 +5,7 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<ProfileWire>")]
 pub struct Profile {
     pub name: String,
     #[serde(default)]
@@ -27,6 +28,56 @@ pub struct Profile {
     pub ratio: f64,
     #[serde(default = "default_profile_greeting")]
     pub greeting: String,
+}
+
+#[derive(Deserialize)]
+struct ProfileWire {
+    pub name: String,
+    #[serde(default)]
+    pub nickname: Option<String>,
+    #[serde(default, deserialize_with = "check_profile_age")]
+    pub age: Option<i64>,
+    #[serde(default, deserialize_with = "check_profile_score")]
+    pub score: f64,
+    #[serde(default)]
+    pub bio: String,
+    #[serde(
+        default = "default_profile_level",
+        deserialize_with = "check_profile_level"
+    )]
+    pub level: i64,
+    #[serde(
+        default = "default_profile_ratio",
+        deserialize_with = "check_profile_ratio"
+    )]
+    pub ratio: f64,
+    #[serde(default = "default_profile_greeting")]
+    pub greeting: String,
+}
+
+impl From<rt::pydantic::Object<ProfileWire>> for Profile {
+    fn from(w: rt::pydantic::Object<ProfileWire>) -> Self {
+        let ProfileWire {
+            name,
+            nickname,
+            age,
+            score,
+            bio,
+            level,
+            ratio,
+            greeting,
+        } = w.0;
+        Profile {
+            name,
+            nickname,
+            age,
+            score,
+            bio,
+            level,
+            ratio,
+            greeting,
+        }
+    }
 }
 
 pub fn check_profile_age<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {

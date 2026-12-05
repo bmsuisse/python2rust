@@ -5,11 +5,8 @@ use python2rust_rt as rt;
 
 // python2rust PY2RS010: import functools is not mapped
 
-fn py2rs_todo_t607b53e9() {
-    todo!("python2rust t607b53e9 PY2RS014: decorator @functools.cache at neg_decorator.py:4")
-}
-
 pub fn slow(n: i64) -> i64 {
+    todo!("python2rust t607b53e9 PY2RS014: decorator @functools.cache at neg_decorator.py:4");
     rt::mul(n, 2)
 }
 

@@ -18,6 +18,7 @@ pub fn default_item_qty() -> i64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<OrderWire>")]
 pub struct Order {
     #[serde(deserialize_with = "check_order_ident")]
     pub ident: i64,
@@ -25,6 +26,31 @@ pub struct Order {
     pub status: OrderStatus,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OrderWire {
+    #[serde(deserialize_with = "check_order_ident")]
+    pub ident: i64,
+    #[serde(default = "default_order_status")]
+    pub status: OrderStatus,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl From<rt::pydantic::Object<OrderWire>> for Order {
+    fn from(w: rt::pydantic::Object<OrderWire>) -> Self {
+        let OrderWire {
+            ident,
+            status,
+            note,
+        } = w.0;
+        Order {
+            ident,
+            status,
+            note,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "rt::pydantic::Object<WireWire>")]
 pub struct Wire {
     #[serde(rename(deserialize = "displayName"), alias = "display_name")]
     pub display_name: String,
@@ -15,6 +15,36 @@ pub struct Wire {
     pub r#match: bool,
     #[serde(rename = "userId", default, deserialize_with = "check_wire_user_id")]
     pub user_id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireWire {
+    #[serde(rename(deserialize = "displayName"), alias = "display_name")]
+    pub display_name: String,
+    #[serde(default = "default_wire_type")]
+    pub r#type: String,
+    #[serde(default, deserialize_with = "check_wire_match")]
+    pub r#match: bool,
+    #[serde(rename = "userId", default, deserialize_with = "check_wire_user_id")]
+    pub user_id: i64,
+}
+
+impl From<rt::pydantic::Object<WireWire>> for Wire {
+    fn from(w: rt::pydantic::Object<WireWire>) -> Self {
+        let WireWire {
+            display_name,
+            r#type,
+            r#match,
+            user_id,
+        } = w.0;
+        Wire {
+            display_name,
+            r#type,
+            r#match,
+            user_id,
+        }
+    }
 }
 
 pub fn default_wire_type() -> String {

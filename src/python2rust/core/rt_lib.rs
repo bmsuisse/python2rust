@@ -60,7 +60,7 @@ pub fn sum<I: IntoIterator<Item = i64>>(it: I) -> i64 {
 
 pub fn floordiv(a: i64, b: i64) -> i64 {
     if b == 0 {
-        panic!("ZeroDivisionError: integer division or modulo by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     let (q, r) = (a.checked_div(b).expect(OVERFLOW), a % b);
     if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
@@ -68,7 +68,7 @@ pub fn floordiv(a: i64, b: i64) -> i64 {
 
 pub fn floormod(a: i64, b: i64) -> i64 {
     if b == 0 {
-        panic!("ZeroDivisionError: integer division or modulo by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     let r = a.checked_rem(b).unwrap_or(0);
     if r != 0 && ((r < 0) != (b < 0)) { r + b } else { r }
@@ -77,7 +77,7 @@ pub fn floormod(a: i64, b: i64) -> i64 {
 /// CPython's float_divmod (fmod-based, sign follows the divisor, signed zeros preserved).
 fn float_divmod(a: f64, b: f64) -> (f64, f64) {
     if b == 0.0 {
-        panic!("ZeroDivisionError: float division or modulo by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     let mut m = a % b;
     let mut div = (a - m) / b;
@@ -109,7 +109,7 @@ pub fn floormod_f(a: f64, b: f64) -> f64 {
 /// `a / b` on floats: Python raises for a zero divisor instead of returning inf or nan.
 pub fn div(a: f64, b: f64) -> f64 {
     if b == 0.0 {
-        panic!("ZeroDivisionError: float division by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     a / b
 }
@@ -154,9 +154,14 @@ pub fn range(start: i64, stop: i64, step: i64) -> impl Iterator<Item = i64> {
 
 /// Resolve a possibly negative Python index; panics like IndexError when out of range.
 pub fn idx(i: i64, len: usize) -> usize {
+    idx_in(i, len, "list")
+}
+
+/// `idx` for another sequence type: CPython says "<what> index out of range".
+pub fn idx_in(i: i64, len: usize, what: &str) -> usize {
     let j = if i < 0 { i + len as i64 } else { i };
     if j < 0 || j >= len as i64 {
-        panic!("IndexError: index out of range");
+        panic!("IndexError: {what} index out of range");
     }
     j as usize
 }
@@ -182,7 +187,7 @@ pub fn str_slice(s: &str, start: Option<i64>, stop: Option<i64>) -> String {
 
 pub fn str_index(s: &str, i: i64) -> String {
     let chars: Vec<char> = s.chars().collect();
-    chars[idx(i, chars.len())].to_string()
+    chars[idx_in(i, chars.len(), "string")].to_string()
 }
 
 /// Index (in characters) of the first occurrence of `sub`, or -1.
@@ -404,8 +409,17 @@ impl std::fmt::Debug for ExcKind {
 }
 
 impl PyError {
+    /// `message` is the exception's single argument. `message` of the result is `str(e)`: for a
+    /// KeyError that is the repr of the argument (`KeyError("k")` prints `'k'`).
     pub fn new(kind: &'static ExcKind, message: impl Into<String>) -> Self {
-        PyError { kind, message: message.into(), cause: None }
+        let message = message.into();
+        let message = if kind.is_a(&kinds::KEY_ERROR) { repr_str(&message) } else { message };
+        PyError { kind, message, cause: None }
+    }
+
+    /// An exception raised without arguments: `str(e)` is empty.
+    pub fn bare(kind: &'static ExcKind) -> Self {
+        PyError { kind, message: String::new(), cause: None }
     }
 
     pub fn with_cause(mut self, cause: PyError) -> Self {
@@ -493,21 +507,21 @@ pub fn try_float(s: &str) -> Result<f64, PyError> {
 pub fn try_idx(i: i64, len: usize) -> Result<usize, PyError> {
     let j = if i < 0 { i + len as i64 } else { i };
     if j < 0 || j >= len as i64 {
-        return Err(PyError::new(&kinds::INDEX_ERROR, "index out of range"));
+        return Err(PyError::new(&kinds::INDEX_ERROR, "list index out of range"));
     }
     Ok(j as usize)
 }
 
 pub fn try_floordiv(a: i64, b: i64) -> Result<i64, PyError> {
     if b == 0 {
-        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer division or modulo by zero"));
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "division by zero"));
     }
     Ok(floordiv(a, b))
 }
 
 pub fn try_floormod(a: i64, b: i64) -> Result<i64, PyError> {
     if b == 0 {
-        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer modulo by zero"));
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "division by zero"));
     }
     Ok(floormod(a, b))
 }
@@ -529,9 +543,63 @@ pub fn try_div(a: f64, b: f64) -> Result<f64, PyError> {
     Ok(a / b)
 }
 
-/// The KeyError for a missing `key` (`d.get(&key).cloned().ok_or_else(|| rt::key_error(&key))?`).
-pub fn key_error(key: &dyn std::fmt::Debug) -> PyError {
-    PyError::new(&kinds::KEY_ERROR, format!("{key:?}"))
+/// `repr()` of the Python values that can be dictionary keys.
+pub trait PyRepr {
+    fn py_repr(&self) -> String;
+}
+
+impl PyRepr for str {
+    fn py_repr(&self) -> String {
+        repr_str(self)
+    }
+}
+
+impl PyRepr for String {
+    fn py_repr(&self) -> String {
+        repr_str(self)
+    }
+}
+
+impl PyRepr for i64 {
+    fn py_repr(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl PyRepr for bool {
+    fn py_repr(&self) -> String {
+        fmt_bool(*self)
+    }
+}
+
+impl PyRepr for f64 {
+    fn py_repr(&self) -> String {
+        fmt_float(*self)
+    }
+}
+
+impl<T: PyRepr + ?Sized> PyRepr for &T {
+    fn py_repr(&self) -> String {
+        (**self).py_repr()
+    }
+}
+
+impl<A: PyRepr, B: PyRepr> PyRepr for (A, B) {
+    fn py_repr(&self) -> String {
+        format!("({}, {})", self.0.py_repr(), self.1.py_repr())
+    }
+}
+
+impl<A: PyRepr, B: PyRepr, C: PyRepr> PyRepr for (A, B, C) {
+    fn py_repr(&self) -> String {
+        format!("({}, {}, {})", self.0.py_repr(), self.1.py_repr(), self.2.py_repr())
+    }
+}
+
+/// The KeyError for a missing `key` (`d.get(&key).cloned().ok_or_else(|| rt::key_error(&key))?`);
+/// `str(e)` is the repr of the key, like CPython.
+pub fn key_error<K: PyRepr + ?Sized>(key: &K) -> PyError {
+    PyError { kind: &kinds::KEY_ERROR, message: key.py_repr(), cause: None }
 }
 
 /// Unwrap a Result outside any `try`: Python would raise, here it panics with the exception class
@@ -1171,6 +1239,13 @@ pub mod pydantic {
         Ok(out)
     }
 
+    /// pydantic-core's float check: the remainder may be off by one part in 1e9 of the value.
+    fn is_multiple(x: f64, b: f64) -> bool {
+        let rem = x % b;
+        let threshold = x.abs() / 1e9;
+        !(rem.abs() > threshold && (rem - b).abs() > threshold)
+    }
+
     fn number(x: f64, rule: &Rule) -> Result<(), String> {
         let bad = |text: &str, bound: f64| Err(format!("Input should be {text} {bound}"));
         match *rule {
@@ -1178,7 +1253,7 @@ pub mod pydantic {
             Rule::Gt(b) if !(x > b) => bad("greater than", b),
             Rule::Le(b) if !(x <= b) => bad("less than or equal to", b),
             Rule::Lt(b) if !(x < b) => bad("less than", b),
-            Rule::MultipleOf(b) if x % b != 0.0 => bad("a multiple of", b),
+            Rule::MultipleOf(b) if !is_multiple(x, b) => bad("a multiple of", b),
             _ => Ok(()),
         }
     }
@@ -1225,7 +1300,7 @@ pub mod pydantic {
             match v {
                 Value::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
                 Value::Number(n) => n.as_f64().ok_or_else(invalid),
-                Value::String(s) => s.trim().parse::<f64>().map_err(|_| invalid()),
+                Value::String(s) => super::try_float(&s).map_err(|_| invalid()),
                 _ => Err(invalid()),
             }
         }
@@ -1306,6 +1381,20 @@ pub mod pydantic {
 
         fn apply(&mut self, rule: &Rule) -> Result<(), String> {
             length(self.len(), "List", rule)
+        }
+    }
+
+    /// What Pydantic accepts as a model: a JSON object (never an array), where the last of several
+    /// equal keys wins. `W` is a private struct that derives Deserialize.
+    pub struct Object<W>(pub W);
+
+    impl<'de, W: serde::de::DeserializeOwned> Deserialize<'de> for Object<W> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let value = Value::deserialize(d)?;
+            if !value.is_object() {
+                return Err(D::Error::custom("Input should be a valid dictionary or object to extract fields from"));
+            }
+            W::deserialize(value).map(Object).map_err(D::Error::custom)
         }
     }
 
@@ -1422,7 +1511,7 @@ mod b64_tests {
 
 #[cfg(all(test, feature = "pydantic"))]
 mod pydantic_tests {
-    use super::pydantic::{field, Rule};
+    use super::pydantic::{field, Object, Rule};
     use serde_json::json;
 
     fn run<T: super::pydantic::Field>(v: serde_json::Value, rules: &[Rule]) -> Result<T, String> {
@@ -1447,10 +1536,27 @@ mod pydantic_tests {
     }
 
     #[test]
+    fn models_read_objects_only_and_the_last_duplicate_wins() {
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        struct W {
+            a: String,
+            b: i64,
+        }
+        let parse = |s: &str| serde_json::from_str::<Object<W>>(s).map(|o| o.0).map_err(|e| e.to_string());
+        assert_eq!(parse(r#"{"a": "x", "b": 1}"#), Ok(W { a: "x".into(), b: 1 }));
+        assert_eq!(parse(r#"{"a": "x", "b": 1, "b": 2}"#), Ok(W { a: "x".into(), b: 2 }));
+        assert!(parse(r#"["x", 1]"#).is_err() && parse("3").is_err() && parse("null").is_err());
+    }
+
+    #[test]
     fn constraints_and_transforms_apply_in_order() {
         assert!(run::<i64>(json!(0), &[Rule::Ge(1.0)]).is_err() && run::<i64>(json!(60), &[Rule::Le(60.0)]).is_ok());
         assert!(run::<i64>(json!(60), &[Rule::Lt(60.0)]).is_err() && run::<i64>(json!(1), &[Rule::Gt(1.0)]).is_err());
         assert!(run::<i64>(json!(7), &[Rule::MultipleOf(5.0)]).is_err());
+        for ok in [0.3, 0.7, 1.1, 0.0, 12.3] {
+            assert!(run::<f64>(json!(ok), &[Rule::MultipleOf(0.1)]).is_ok(), "{ok}");
+        }
+        assert!(run::<f64>(json!(0.25), &[Rule::MultipleOf(0.1)]).is_err());
         let rules = [Rule::Strip, Rule::MinLength(1)];
         assert!(run::<String>(json!("   "), &rules).is_err());
         assert_eq!(run::<String>(json!(" Ab "), &[Rule::Strip, Rule::Lower]), Ok("ab".to_string()));
@@ -1511,7 +1617,7 @@ mod tests {
         assert!(INDEX_ERROR.is_a(&LOOKUP_ERROR) && INDEX_ERROR.is_a(&EXCEPTION));
         assert!(ZERO_DIVISION_ERROR.is_a(&ARITHMETIC_ERROR) && !KEY_ERROR.is_a(&INDEX_ERROR));
         static MY_ERROR: ExcKind = ExcKind { name: "MyError", parent: Some(&VALUE_ERROR) };
-        let err = PyError::new(&MY_ERROR, "boom").with_cause(PyError::new(&KEY_ERROR, "'k'"));
+        let err = PyError::new(&MY_ERROR, "boom").with_cause(PyError::new(&KEY_ERROR, "k"));
         assert!(err.is_a(&VALUE_ERROR) && err.is_a(&EXCEPTION) && !err.is_a(&TYPE_ERROR));
         assert_eq!(err.to_string(), "boom");
         assert_eq!(err.cause.as_ref().map(|c| c.kind.name), Some("KeyError"));
@@ -1519,6 +1625,14 @@ mod tests {
         assert!(try_int("x").unwrap_err().is_a(&VALUE_ERROR));
         assert!(try_float("1.5").is_ok() && try_float("z").is_err());
         assert!(try_idx(-1, 3).is_ok() && try_idx(3, 3).unwrap_err().is_a(&LOOKUP_ERROR));
+        assert_eq!(try_idx(3, 3).unwrap_err().message, "list index out of range");
+        assert_eq!(try_floordiv(1, 0).unwrap_err().message, "division by zero");
+        assert_eq!(key_error("b").message, "'b'");
+        assert_eq!(key_error(&2_i64).message, "2");
+        assert_eq!(key_error(&("a".to_string(), 1_i64)).message, "('a', 1)");
+        assert_eq!(PyError::new(&KEY_ERROR, "k").message, "'k'");
+        assert_eq!(PyError::new(&VALUE_ERROR, "k").message, "k");
+        assert_eq!((PyError::new(&KEY_ERROR, "").message, PyError::bare(&KEY_ERROR).message), ("''".into(), String::new()));
         assert!(try_floordiv(1, 0).unwrap_err().is_a(&ARITHMETIC_ERROR));
         assert_eq!((try_floordiv(-7, 2).unwrap(), try_floormod(-7, 2).unwrap()), (-4, 1));
         assert!(try_div(1.0, 0.0).is_err() && try_div(3.0, 2.0).unwrap() == 1.5);

@@ -2,12 +2,39 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 use indexmap::IndexMap;
+use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<BlobWire>")]
 pub struct Blob {
     pub payload: serde_json::Value,
     pub raw: IndexMap<String, serde_json::Value>,
     pub items: Vec<serde_json::Value>,
     pub meta: IndexMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct BlobWire {
+    pub payload: serde_json::Value,
+    pub raw: IndexMap<String, serde_json::Value>,
+    pub items: Vec<serde_json::Value>,
+    pub meta: IndexMap<String, serde_json::Value>,
+}
+
+impl From<rt::pydantic::Object<BlobWire>> for Blob {
+    fn from(w: rt::pydantic::Object<BlobWire>) -> Self {
+        let BlobWire {
+            payload,
+            raw,
+            items,
+            meta,
+        } = w.0;
+        Blob {
+            payload,
+            raw,
+            items,
+            meta,
+        }
+    }
 }

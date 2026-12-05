@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// A support ticket.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<TicketWire>")]
 pub struct Ticket {
     /// Short summary
     #[serde(deserialize_with = "check_ticket_title")]
@@ -20,6 +21,38 @@ pub struct Ticket {
     pub done: bool,
     #[serde(default)]
     pub tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct TicketWire {
+    #[serde(deserialize_with = "check_ticket_title")]
+    pub title: String,
+    #[serde(
+        default = "default_ticket_priority",
+        deserialize_with = "check_ticket_priority"
+    )]
+    pub priority: i64,
+    #[serde(default, deserialize_with = "check_ticket_done")]
+    pub done: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl From<rt::pydantic::Object<TicketWire>> for Ticket {
+    fn from(w: rt::pydantic::Object<TicketWire>) -> Self {
+        let TicketWire {
+            title,
+            priority,
+            done,
+            tags,
+        } = w.0;
+        Ticket {
+            title,
+            priority,
+            done,
+            tags,
+        }
+    }
 }
 
 pub fn check_ticket_title<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
