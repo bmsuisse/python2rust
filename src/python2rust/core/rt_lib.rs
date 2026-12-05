@@ -958,6 +958,65 @@ pub fn split_whitespace(s: &str) -> Vec<String> {
     s.split(is_space).filter(|p| !p.is_empty()).map(String::from).collect()
 }
 
+/// `s.title()`: a cased character after an uncased one is upper-cased, the rest lower-cased.
+pub fn title(s: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for c in s.chars() {
+        let cased = c.is_lowercase() || c.is_uppercase();
+        if inside {
+            out.extend(c.to_lowercase());
+        } else {
+            out.extend(c.to_uppercase());
+        }
+        inside = cased;
+    }
+    out
+}
+
+/// `s.capitalize()`: first character upper-cased, the rest lower-cased.
+pub fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
+        None => String::new(),
+    }
+}
+
+/// `round(x, n)` for floats: correctly rounded (ties to even) on the exact binary value.
+pub fn round_digits(x: f64, n: i64) -> f64 {
+    if !x.is_finite() || n > 323 {
+        return x;
+    }
+    format!("{x:.*}", n as usize).parse().unwrap_or(x)
+}
+
+fn group(number: &str) -> String {
+    let (sign, body) = number.strip_prefix('-').map_or(("", number), |b| ("-", b));
+    let (int_part, frac) = body.find('.').map_or((body, ""), |i| body.split_at(i));
+    let mut grouped = String::new();
+    for (i, c) in int_part.chars().enumerate() {
+        if i > 0 && (int_part.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{sign}{grouped}{frac}")
+}
+
+/// `f"{n:,}"`.
+pub fn group_int(n: i64) -> String {
+    group(&n.to_string())
+}
+
+/// `f"{x:,.2f}"`.
+pub fn group_float(x: f64, digits: i64) -> String {
+    if !x.is_finite() {
+        return if x.is_nan() { "nan".into() } else if x > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    group(&format!("{x:.*}", digits.max(0) as usize))
+}
+
 /// `str.casefold()`: upper- then lower-casing folds ß -> ss and ligatures like Python does.
 pub fn casefold(s: &str) -> String {
     s.to_uppercase().to_lowercase()
@@ -1540,6 +1599,14 @@ mod tests {
         assert_eq!(format!("{:08.2}|{:+.1}", Fixed(-3.5), Fixed(2.0)), "-0003.50|+2.0");
         assert_eq!(strip("\u{1c}x\u{1f}"), "x");
         assert_eq!(split_whitespace("a\u{1c}b  c"), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn title_capitalize_round_and_grouping() {
+        assert_eq!((title("hello world-wide o'neil 2nd"), capitalize("hELLO")), ("Hello World-Wide O'Neil 2Nd".into(), "Hello".into()));
+        assert_eq!((round_digits(2.675, 2), round_digits(0.125, 2), round_digits(2.5, 0)), (2.67, 0.12, 2.0));
+        assert_eq!((group_int(1234567), group_int(-1000), group_int(999)), ("1,234,567".into(), "-1,000".into(), "999".into()));
+        assert_eq!(group_float(-1234567.891, 2), "-1,234,567.89");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 """Regressions found by porting trials: outputs that compiled but were wrong."""
 
+from collections.abc import Callable
+
 
 def cell(value: object) -> str:
     if value is None:
@@ -96,3 +98,47 @@ def lazy(xs: list[int]) -> int:
 
 def pick(d: dict[str, int | None], k: str) -> int | None:
     return d.get(k)
+
+
+def narrow(s: str | None) -> int:
+    if s is None:
+        return -1
+    return len(s)
+
+
+def narrow_assert(n: int | None) -> int:
+    assert n is not None
+    return n + 1
+
+
+def narrow_loop(xs: list[int | None]) -> int:
+    total = 0
+    for x in xs:
+        if x is None:
+            continue
+        total += x
+    return total
+
+
+def titles(s: str) -> list[str]:
+    return [s.title(), s.capitalize()]
+
+
+def rounding(x: float) -> list[float]:
+    return [round(x, 2), round(x, 0)]
+
+
+def grouped(n: int, x: float) -> str:
+    return f"{n:,}|{x:,.2f}|{n:>12,}"
+
+
+def prefixes(s: str) -> list[bool]:
+    return [s.startswith(("a", "b")), s.endswith(("x", "yz"))]
+
+
+def apply(f: Callable[[int], int], n: int) -> int:
+    return f(n)
+
+
+def use_apply(n: int) -> int:
+    return apply(lambda v: v * 3, n)

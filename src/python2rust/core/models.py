@@ -10,8 +10,8 @@ import re
 from dataclasses import dataclass, field
 
 from . import ir, ownership
+from .calls import CallLowerer
 from .context import Ctx, EnumInfo, FieldInfo, ModelInfo
-from .exprs import ExprLowerer
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
 from .names import camel, const_name, snake, wire_name
@@ -363,6 +363,9 @@ def _field(
     if head == "ClassVar":
         return None
     ty, meta = mapper.map_meta(stmt.annotation, f"{struct}_{py}")
+    if "impl Fn" in ty.rust():  # a stored callable needs a design decision (Box<dyn Fn>)
+        marker = ctx.col.todo("PY2RS005", stmt, f"{struct}.{py}: a callable field", kind="type")
+        ty = T(f"Py2rsUnmapped_Callable /* {marker} */")
     kw: dict[str, ast.expr] = {}
     for name in (
         n.id
@@ -558,7 +561,7 @@ def _default(
         ast.copy_location(source, factory)
         ast.fix_missing_locations(source)
     fn = f"default_{wire_name(snake(struct))}_{wire_name(snake(py))}"
-    lw = ExprLowerer(ctx, mapper)
+    lw = CallLowerer(ctx, mapper)
     try:
         assert source is not None
         value = lw.coerce(lw.expr(source), ty)

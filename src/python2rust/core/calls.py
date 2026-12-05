@@ -577,8 +577,30 @@ class CallLowerer(ExprLowerer):
         )
 
     def b_round(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
-        x = self.coerce(self._argc(node, args, 1)[0], FLOAT)
+        args = self._argc(node, args, 1, 2)
+        digits_node = kw.get("ndigits")
+        digits = args[1] if len(args) == 2 else self.expr(digits_node) if digits_node else None
+        if digits is not None:
+            if (
+                peel(args[0].ty) != FLOAT
+                or (ir.lit_int(digits) or 0) < 0
+                or ir.lit_int(digits) is None
+            ):
+                raise Unsupported(
+                    "PY2RS019", "round(x, n) needs a float and a literal n >= 0", node
+                )
+            self.drift("PY2RS042", node, "round(x, n)")
+            return ir.rt("round_digits", args[0], digits, ty=FLOAT)
+        x = self.coerce(args[0], FLOAT)
+        self.drift("PY2RS045", node, "round() of nan/inf or beyond i64 panics")
         return ir.rt("round", x, ty=INT)
+
+    def b_Decimal(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        """A Decimal literal as its String (JSON) form; arithmetic on it is not translated."""
+        (x,) = self._argc(node, args, 1)
+        if isinstance(x, ir.Lit) and x.kind in ("int", "str"):
+            return lit_str(str(x.value))
+        raise Unsupported("PY2RS019", "Decimal() of a computed value", node)
 
     def b_int(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         x = self._argc(node, args, 1)[0]
@@ -844,6 +866,12 @@ class CallLowerer(ExprLowerer):
 
     def _affix(self, rust: str, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr]) -> ir.RExpr:
         (x,) = self._argc(node, args, 1)
+        if isinstance(x, ir.TupleX) and x.elems and all(peel(e.ty) == STR for e in x.elems):
+            tests = [self._affix(rust, node, ir.dup(s), [e]) for e in x.elems]  # any of them
+            out = tests[0]
+            for t in tests[1:]:
+                out = bin_("||", out, t, BOOL)
+            return out
         if peel(x.ty) != STR:
             raise Unsupported("PY2RS019", f"{rust} with a {peel(x.ty).rust()} argument", node)
         return ir.method(s, rust, self.ref_of(x), ty=BOOL)

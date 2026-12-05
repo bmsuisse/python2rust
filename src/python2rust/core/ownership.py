@@ -11,6 +11,8 @@ from .rtypes import NOT_CLONED, STR, is_copy, is_ref, peel
 
 
 def _needs_clone(ty) -> bool:
+    if ty.name.startswith("impl "):  # a closure parameter is passed on, never cloned
+        return False
     return is_ref(ty) or not (is_copy(ty) or ty.name in NOT_CLONED)
 
 

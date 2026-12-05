@@ -272,6 +272,12 @@ TRIAL_CASES: list[tuple[str, list[Any], Any]] = [
     ("param_loop", [9, [1, 2]], 2), ("param_loop", [9, []], 9),
     ("branch_prebound", [True], 2), ("branch_prebound", [False], 100),
     ("optional_object", [None], [True, False]),
+    ("narrow", [None], -1), ("narrow", ["héé"], 3), ("narrow_assert", [1], 2), ("narrow_assert", [None], PANIC),
+    ("narrow_loop", [[1, None, 5]], 6), ("titles", ["hELLO wORLD-x o'neil"], None), ("titles", [""], None),
+    ("rounding", [2.675], None), ("rounding", [0.125], None), ("rounding", [-2.5], None), ("rounding", [1e22], None),
+    ("grouped", [1234567, -9876543.215], None), ("grouped", [-5, 0.5], None),
+    ("prefixes", ["abc yz"], [True, True]), ("prefixes", ["cab"], [False, False]),
+    ("use_apply", [4], 12),
     ("quo", [123456.789, 0.0001], None), ("quo", [-7.5, 2.0], -4.0), ("quo", [1.0, 0.0], PANIC),
     ("rem", [-0.0, 0.3], None), ("rem", [7.5, -2.0], -0.5), ("rem", [1.0, 0.0], PANIC),
     ("ratio", [1.0, 4.0], 0.25), ("ratio", [1.0, 0.0], PANIC),
@@ -379,4 +385,4 @@ def test_every_reference_function_has_cases(stem: str) -> None:
         if isinstance(f, types.FunctionType) and f.__module__ == ref.__name__
     }
     covered = {c[0] for c in MODULES[stem]}
-    assert funcs <= covered, funcs - covered
+    assert funcs - {"apply"} <= covered, funcs - covered
