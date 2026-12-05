@@ -31,6 +31,7 @@ NEGATIVE = {
     "neg_walrus_late": {"PY2RS021"},
     "neg_loop_leak": {"PY2RS039"},
     "neg_format_hex": {"PY2RS022"},
+    "neg_mutable_default": {"PY2RS033"},
     "neg_optional_narrowing": {"PY2RS019"},
     "schema_recursive": {"PY2RS048"},
     "hostile_unicode": {"PY2RS013"},
@@ -70,10 +71,9 @@ def test_todo_expectations(name: str) -> None:
         )
     for t in result.todos:  # every TODO is locatable in the output
         assert t.rust_line > 0 and t.python_snippet and t.id.startswith("t"), (name, t)
-        assert t.rust_context and "python2rust" in result.rust.splitlines()[t.rust_line - 1], (
-            name,
-            t,
-        )
+        line = result.rust.splitlines()[t.rust_line - 1]
+        assert t.rust_context and ("todo!(" in line or f"python2rust {t.id} " in line), (name, t)
+        assert f"python2rust {t.id} {t.code}:" in result.rust, (name, t)
 
 
 def test_corpus_size() -> None:

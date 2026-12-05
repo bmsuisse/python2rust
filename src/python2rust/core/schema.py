@@ -57,46 +57,60 @@ def _first_example(kw: Mapping[str, ast.expr]) -> ast.expr | None:
     return None
 
 
-def value_type(ty: RType) -> list[str]:
+def _object(ty: RType) -> RType:
+    """`ty` with serde_json::Value spelled `Object`, the name utoipa's `value_type` understands."""
+    if ty.name == "serde_json::Value":
+        return RType("Object")
+    return RType(ty.name, tuple(_object(a) for a in ty.args))
+
+
+def value_type(ty: RType) -> list[ir.Arg]:
     """`value_type`/`format` attributes for types utoipa cannot derive (Value, bytes)."""
-    text = ty.rust()
-    if "serde_json::Value" in text:
-        return [f"value_type = {text.replace('serde_json::Value', 'Object')}"]
+    if "serde_json::Value" in ty.rust():
+        return [("value_type", _object(ty))]
     inner = peel(ty.args[0]) if ty.name == "Option" else ty
     if inner.name == "Vec" and inner.args and inner.args[0].name == "u8":
-        return [
-            f"value_type = {'Option<String>' if ty.name == 'Option' else 'String'}",
-            "format = Binary",
-        ]
+        wire = RType("Option", (STR,)) if ty.name == "Option" else STR
+        return [("value_type", wire), ("format", ir.Ident("Binary"))]
     return []
+
+
+def literal_value(node: ast.expr | None) -> int | float | str | bool | None:
+    """The value of a scalar literal (numbers, strings, bools, negated numbers), else None."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = literal_value(node.operand)
+        return -inner if isinstance(inner, int | float) and not isinstance(inner, bool) else None
+    if isinstance(node, ast.Constant) and isinstance(node.value, int | float | str | bool):
+        return node.value
+    return None
 
 
 def field_items(
     ty: RType, kw: Mapping[str, ast.expr], default: ast.expr | None
-) -> tuple[list[str], list[str]]:
-    """(attribute items, names of constraints that serde will not enforce) for one field."""
+) -> tuple[list[ir.Arg], list[str]]:
+    """(attribute args, constraints that serde will not enforce) for one field."""
     inner = ty.args[0] if ty.name == "Option" else ty
     on_collection = peel(inner).name in ("Vec", SET, MAP)
-    items: list[str] = []
+    items: list[ir.Arg] = []
     constraints: list[str] = []
     for py, attr in CONSTRAINT_ATTRS.items():
-        text = literal_text(kw.get(py))
-        if text is None:
+        value = literal_value(kw.get(py))
+        if value is None:
             continue
-        constraints.append(f"{py}={text}")
+        constraints.append(f"{py}={value!r}")
         if on_collection and py in ("min_length", "max_length"):
             attr = attr.replace("length", "items")
-        items.append(f"{attr} = {text}")
-    scalar = peel(inner) in (STR,) or peel(inner).name in ("i64", "f64", "bool")
-    shown = literal_text(default)
+        items.append((attr, value))
+    scalar = peel(inner) == STR or peel(inner).name in ("i64", "f64", "bool")
+    shown = literal_value(default)
     if shown is not None and scalar:
-        items.append(f"default = {shown}")
-    example = literal_text(_first_example(kw))
+        items.append(("default", shown))
+    example = literal_value(_first_example(kw))
     if example is not None:
-        items.append(f"example = {example}")
+        items.append(("example", example))
     deprecated = kw.get("deprecated")
     if isinstance(deprecated, ast.Constant) and deprecated.value:
-        items.append("deprecated")
+        items.append(("deprecated", None))
     return items + value_type(ty), constraints
 
 

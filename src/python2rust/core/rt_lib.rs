@@ -83,9 +83,33 @@ pub fn floormod_f(a: f64, b: f64) -> f64 {
     if r != 0.0 && ((r < 0.0) != (b < 0.0)) { r + b } else { r }
 }
 
+/// `int(x)` for a float: truncates toward zero; NaN, infinities and values outside i64 panic
+/// (Python returns a bigint or raises), instead of saturating like an `as` cast.
+pub fn float_to_int(x: f64) -> i64 {
+    if !x.is_finite() || x >= 9_223_372_036_854_775_808.0 || x < -9_223_372_036_854_775_808.0 {
+        panic!("OverflowError: cannot convert float to an i64 integer");
+    }
+    x as i64
+}
+
 /// Python round(): banker's rounding to an int.
 pub fn round(x: f64) -> i64 {
-    x.round_ties_even() as i64
+    float_to_int(x.round_ties_even())
+}
+
+/// Python sum() over floats: CPython 3.12+ uses Neumaier compensated summation.
+pub fn sum_f64<I: IntoIterator<Item = f64>>(it: I, start: f64) -> f64 {
+    let (mut total, mut comp) = (start, 0.0_f64);
+    for x in it {
+        let t = total + x;
+        if total.abs() >= x.abs() {
+            comp += (total - t) + x;
+        } else {
+            comp += (x - t) + total;
+        }
+        total = t;
+    }
+    if comp != 0.0 && comp.is_finite() { total + comp } else { total }
 }
 
 /// `range(start, stop, step)` for a step only known at run time.
@@ -259,6 +283,22 @@ mod tests {
         assert!(std::panic::catch_unwind(|| pow(2, -1)).is_err());
         assert!(std::panic::catch_unwind(|| floordiv(i64::MIN, -1)).is_err());
         assert_eq!(floormod(i64::MIN, -1), 0);
+    }
+
+    #[test]
+    fn float_sum_is_compensated_like_python() {
+        assert_eq!(sum_f64([0.1, 0.2, 0.3], 0.0), 0.6);
+        assert_eq!([0.1, 0.2, 0.3].iter().sum::<f64>(), 0.6000000000000001);
+        assert_eq!(sum_f64([1e100, 1.0, -1e100], 0.0), 1.0);
+        assert_eq!(sum_f64(Vec::<f64>::new(), 0.5), 0.5);
+    }
+
+    #[test]
+    fn float_to_int_refuses_what_python_would_bigint() {
+        assert_eq!((float_to_int(-3.7), float_to_int(3.99), round(2.5)), (-3, 3, 2));
+        for bad in [1e30, f64::NAN, f64::INFINITY, -1e30] {
+            assert!(std::panic::catch_unwind(|| float_to_int(bad)).is_err());
+        }
     }
 
     #[test]

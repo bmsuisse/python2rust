@@ -87,7 +87,9 @@ def check_modules(
     return {**{n: [] for n in modules}, **failed}
 
 
-def run_binary(modules: dict[str, str], main_rs: str, workdir: Path, target_dir: Path) -> list[str]:
+def run_binary(
+    modules: dict[str, str], main_rs: str, workdir: Path, target_dir: Path, release: bool = False
+) -> list[str]:
     """Build a binary crate (modules + main.rs) and return the lines it prints."""
     (workdir / "src").mkdir(parents=True, exist_ok=True)
     dep = f'python2rust-rt = {{ path = "{(REPO / "rt").as_posix()}" }}\n'
@@ -97,7 +99,7 @@ def run_binary(modules: dict[str, str], main_rs: str, workdir: Path, target_dir:
     (workdir / "src" / "main.rs").write_text(main_rs)
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
     done = subprocess.run(
-        ["cargo", "run", "--quiet", "--color=never"],
+        ["cargo", "run", "--quiet", "--color=never", *(["--release"] if release else [])],
         cwd=workdir,
         env=env,
         capture_output=True,

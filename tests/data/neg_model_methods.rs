@@ -5,18 +5,26 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Box {
-    #[serde(default = "default_box__size")]
+    #[serde(default = "default_box_size")]
     pub size: i64,
 }
 
-fn default_box__size() -> i64 {
+fn default_box_size() -> i64 {
     1
 }
 
-// todo!("python2rust PY2RS018: nested class Box.Config at neg_model_methods.py:15")
+fn py2rs_todo_t01b3b94f() {
+    todo!("python2rust t01b3b94f PY2RS018: nested class Box.Config at neg_model_methods.py:15")
+}
 
-// todo!("python2rust PY2RS013: class attribute in Box at neg_model_methods.py:18")
+fn py2rs_todo_t5c5b23b6() {
+    todo!("python2rust t5c5b23b6 PY2RS013: class attribute in Box at neg_model_methods.py:18")
+}
 
-// todo!("python2rust PY2RS018: method Box.positive at neg_model_methods.py:9")
+fn py2rs_todo_t7448c431() {
+    todo!("python2rust t7448c431 PY2RS018: method Box.positive at neg_model_methods.py:9")
+}
 
-// todo!("python2rust PY2RS013: method Box.area at neg_model_methods.py:12")
+fn py2rs_todo_t3f4f7349() {
+    todo!("python2rust t3f4f7349 PY2RS013: method Box.area at neg_model_methods.py:12")
+}

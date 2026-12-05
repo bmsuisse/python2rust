@@ -164,7 +164,9 @@ class StmtLowerer(CallLowerer):
             base, key = self.expr(t.value), self.expr(t.slice)
             kind = peel(base.ty).name
             if kind == MAP:
-                out.append(ir.ExprS(ir.method(base, "shift_remove", self.ref_of(key))))
+                self.drift("PY2RS045", s, "del d[k] panics instead of raising KeyError")
+                removed = ir.method(base, "shift_remove", self.ref_of(key))
+                out.append(ir.ExprS(expect(removed, "KeyError", arg(base.ty, 1))))
             elif kind == "Vec":
                 pos = ir.rt(
                     "idx", key, ir.method(ir.dup(base), "len", ty=T("usize")), ty=T("usize")

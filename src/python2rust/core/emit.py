@@ -7,6 +7,7 @@ Markers survive rustfmt, then `extract_markers` strips them and records the fina
 from __future__ import annotations
 
 import re
+from typing import TypedDict
 
 from . import ir
 from .diagnostics import rust_escape
@@ -160,7 +161,16 @@ def _expr(e: ir.RExpr) -> str:
             )
         case ir.TodoX():
             return f'todo!("{rust_escape(e.marker)}")'
+        case ir.AwaitX():
+            return _unlowered("PY2RS011", "await")
+        case ir.YieldX():
+            return _unlowered("PY2RS027", "yield")
     raise TypeError(f"cannot emit {type(e).__name__}")
+
+
+def _unlowered(code: str, what: str) -> str:
+    """A 0.2 node nobody lowered into yet: an explicit TODO, never silently dropped."""
+    return f'todo!("python2rust {code}: {what} is not lowered yet")'
 
 
 def _macro(e: ir.Macro) -> str:
@@ -271,6 +281,12 @@ def stmt_lines(s: ir.RStmt, item: str) -> list[str]:
             return [f'todo!("{rust_escape(s.marker)}");']
         case ir.CommentS():
             return [f"// {s.text}".rstrip()]
+        case ir.TryS():
+            return [f"{_unlowered('PY2RS012', 'try/except')};"]
+        case ir.RaiseS():
+            return [f"{_unlowered('PY2RS024', 'raise')};"]
+        case ir.WithS():
+            return [f"{_unlowered('PY2RS025', 'with')};"]
     raise TypeError(type(s).__name__)
 
 
@@ -287,18 +303,39 @@ def _if(s: ir.IfS, item: str) -> list[str]:
 
 
 # -- items ------------------------------------------------------------------------------
+def _value(v: ir.AttrValue) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return f'"{rust_escape(v)}"'
+    if isinstance(v, ir.Ident):
+        return v.name
+    if isinstance(v, int | float):
+        return repr(v)
+    return v.rust()
+
+
+def attr_line(a: ir.Attribute) -> str:
+    args = ", ".join(k if v is None else f"{k} = {_value(v)}" for k, v in a.args)
+    return f"#[{a.name}({args})]" if a.args else f"#[{a.name}]"
+
+
+def _attrs(attrs: list[ir.Attribute]) -> list[str]:
+    return [attr_line(a) for a in attrs]
+
+
 def _docs(doc: list[str], pad: str = "") -> list[str]:
     return [f"{pad}/// {line}".rstrip() for line in doc]
 
 
 def _struct(s: ir.Struct) -> list[str]:
-    out = [*_docs(s.doc), f"#[derive({', '.join(s.derives)})]", *s.attrs]
+    out = [*_docs(s.doc), f"#[derive({', '.join(s.derives)})]", *_attrs(s.attrs)]
     if s.tuple_inner is not None:
         return [*out, f"{s.vis}struct {s.name}(pub {s.tuple_inner.rust()});"]
     out.append(f"{s.vis}struct {s.name} {{")
     for f in s.fields:
         out += [
-            *indent(_marker(f, s.name) + _docs(f.doc) + f.attrs),
+            *indent(_marker(f, s.name) + _docs(f.doc) + _attrs(f.attrs)),
             f"    pub {f.name}: {f.ty.rust()},",
         ]
     return [*out, "}"]
@@ -308,11 +345,11 @@ def _enum(e: ir.EnumDef) -> list[str]:
     out = [
         *_docs(e.doc),
         f"#[derive({', '.join(e.derives)})]",
-        *e.attrs,
+        *_attrs(e.attrs),
         f"{e.vis}enum {e.name} {{",
     ]
     for v in e.variants:
-        out += indent(_docs(v.doc) + v.attrs)
+        out += indent(_docs(v.doc) + _attrs(v.attrs))
         text = v.name + (f"({v.payload.rust()})" if v.payload else "")
         out.append(f"    {text}{f' = {v.discriminant}' if v.discriminant else ''},")
     return [*out, "}"]
@@ -351,9 +388,12 @@ def item_lines(item: ir.Item) -> list[str]:
         case ir.TypeAlias():
             body = [f"{item.vis}type {item.name} = {item.target.rust()};"]
         case ir.TodoItem():
-            body = [f'// todo!("{rust_escape(item.marker)}")']
+            ident = "".join(c if c.isalnum() else "_" for c in item.marker.split()[1])
+            body = [f'fn py2rs_todo_{ident}() {{ todo!("{rust_escape(item.marker)}") }}']
         case ir.CommentItem():
             body = list(item.lines)
+        case ir.ClassDef():
+            body = [f"fn py2rs_todo_class_{item.name}() {{ {_unlowered('PY2RS013', 'class')} }}"]
         case _:
             raise TypeError(type(item).__name__)
     return _marker(item, name or "<module>") + body
@@ -366,10 +406,18 @@ def _auto_uses(body: str) -> list[str]:
         if found:
             crate = "utoipa" if found[0] in ("IntoParams", "ToSchema") else "indexmap"
             uses.append(text or f"use {crate}::{{{', '.join(found)}}};")
+    std = sorted(set(re.findall(r"\b(?:BTreeSet|HashSet)\b", body)))
+    if std:
+        uses.append(f"use std::collections::{{{', '.join(std)}}};")
     return uses
 
 
-def render_module(module: ir.Module, path: str, runtime: str | None = None) -> str:
+SET_TYPES = {"indexset": "IndexSet", "btreeset": "BTreeSet", "hashset": "HashSet"}
+
+
+def render_module(
+    module: ir.Module, path: str, runtime: str | None = None, set_type: str = "indexset"
+) -> str:
     """Render `module` (with source-map markers); `use` lines come from the names the body mentions."""
     body: list[str] = []
     for item in module.items:
@@ -377,6 +425,9 @@ def render_module(module: ir.Module, path: str, runtime: str | None = None) -> s
             body.append("")
         body += item_lines(item)
     text = "\n".join(body)
+    chosen = SET_TYPES.get(set_type, "IndexSet")
+    if chosen != "IndexSet":  # lowering always speaks IndexSet; the configured type is a spelling
+        text = re.sub(r"\bIndexSet\b", chosen, text)
     head_lines = [HEADER.format(path=path), ALLOW, *[f"//! {d}".rstrip() for d in module.doc]]
     uses = module.uses + _auto_uses(text)
     if runtime is not None:
@@ -391,11 +442,21 @@ def render_module(module: ir.Module, path: str, runtime: str | None = None) -> s
     return "\n\n".join(parts) + "\n"
 
 
-def extract_markers(text: str) -> tuple[str, list[dict[str, object]]]:
+class SourceMapEntry(TypedDict):
+    """One row of `TranslateResult.source_map`: a Rust line and the Python lines it came from."""
+
+    rust_line: int
+    py_file: str
+    py_line: int
+    py_end_line: int
+    item: str
+
+
+def extract_markers(text: str, py_file: str) -> tuple[str, list[SourceMapEntry]]:
     """Strip `//@py` marker lines; return clean text and the source map for its final lines."""
     out: list[str] = []
     pending: list[tuple[int, int, str]] = []
-    smap: list[dict[str, object]] = []
+    smap: list[SourceMapEntry] = []
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith(MARK):
@@ -405,7 +466,9 @@ def extract_markers(text: str) -> tuple[str, list[dict[str, object]]]:
         out.append(line)
         if pending and stripped:
             smap += [
-                {"rust_line": len(out), "py_line": a, "py_end_line": b, "item": item}
+                SourceMapEntry(
+                    rust_line=len(out), py_file=py_file, py_line=a, py_end_line=b, item=item
+                )
                 for a, b, item in pending
             ]
             pending = []

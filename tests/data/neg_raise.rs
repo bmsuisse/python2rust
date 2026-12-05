@@ -3,7 +3,7 @@
 
 pub fn check(n: i64) -> i64 {
     if n < 0 {
-        todo!("python2rust PY2RS024: raise at neg_raise.py:3");
+        todo!("python2rust tc40a507e PY2RS024: raise at neg_raise.py:3");
     }
     n
 }

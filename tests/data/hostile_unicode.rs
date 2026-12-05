@@ -8,4 +8,6 @@ pub fn straße(größe_: i64) -> String {
     format!("{}{}ß", 名前, größe_)
 }
 
-// todo!("python2rust PY2RS013: class Größe at hostile_unicode.py:9")
+fn py2rs_todo_tef34a51b() {
+    todo!("python2rust tef34a51b PY2RS013: class Größe at hostile_unicode.py:9")
+}

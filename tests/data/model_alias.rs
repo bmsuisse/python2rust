@@ -8,14 +8,14 @@ use serde::{Deserialize, Serialize};
 pub struct Wire {
     #[serde(rename = "displayName", alias = "display_name")]
     pub display_name: String,
-    #[serde(rename = "type", default = "default_wire_type_")]
-    pub type_: String,
-    #[serde(rename = "match", default)]
-    pub match_: bool,
+    #[serde(default = "default_wire_type")]
+    pub r#type: String,
+    #[serde(default)]
+    pub r#match: bool,
     #[serde(rename = "userId", default)]
     pub user_id: i64,
 }
 
-fn default_wire_type_() -> String {
+fn default_wire_type() -> String {
     "plain".to_string()
 }

@@ -68,13 +68,30 @@ def _words(name: str) -> list[str]:
     return _WORD.findall(name)
 
 
+NOT_RAW = frozenset({"self", "Self", "super", "crate"})  # the only keywords that cannot be `r#`
+
+
 def mangle(name: str) -> str:
-    """Make `name` a legal Rust identifier (keywords get a trailing underscore)."""
+    """Make `name` a legal Rust identifier: keywords become raw identifiers (`r#type`)."""
     if not name:
         return "_"
     if name[0].isdigit():
         name = "_" + name
-    return name + "_" if name in RUST_KEYWORDS else name
+    if name in NOT_RAW:
+        return name + "_"
+    return f"r#{name}" if name in RUST_KEYWORDS else name
+
+
+def wire_name(rust: str) -> str:
+    """The name serde uses for a field: raw identifiers lose their `r#`."""
+    return rust.removeprefix("r#")
+
+
+def fn_name(name: str) -> str:
+    """Function names stay as written when they are valid Rust; CamelCase-looking ones are snake_cased."""
+    if re.fullmatch(r"[^\W\d]\w*", name) and name == name.lower():
+        return mangle(name)
+    return snake(name)
 
 
 def snake(name: str) -> str:

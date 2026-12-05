@@ -5,5 +5,5 @@ pub fn length(name: Option<String>) -> i64 {
     if name.is_none() {
         return 0;
     }
-    todo!("python2rust PY2RS019: len() of Option<String> at neg_optional_narrowing.py:4");
+    todo!("python2rust t74306b4c PY2RS019: len() of Option<String> at neg_optional_narrowing.py:4");
 }

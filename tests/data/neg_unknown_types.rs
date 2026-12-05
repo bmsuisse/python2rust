@@ -3,12 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-// todo!("python2rust PY2RS010: import pathlib.Path at neg_unknown_types.py:1")
+fn py2rs_todo_t654e86b7() {
+    todo!("python2rust t654e86b7 PY2RS010: import pathlib.Path at neg_unknown_types.py:1")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
-    #[serde(rename = "where")]
-    pub where_: Py2rsUnmapped_Path, /* python2rust PY2RS005: type Path at neg_unknown_types.py:7 */
+    pub r#where: Py2rsUnmapped_Path, /* python2rust t863e62c4 PY2RS005: type Path at neg_unknown_types.py:7 */
     pub name: String,
 }
 

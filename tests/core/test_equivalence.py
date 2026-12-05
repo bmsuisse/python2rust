@@ -80,6 +80,16 @@ CASES: list[tuple[str, list[Any], Any]] = [  # (function, python args, expected 
     ("big_sum", [[1, 2, 3]], 6), ("big_sum", [[2**62, 2**62]], OVERFLOW), ("negate", [5], -5), ("negate", [-(2**63)], OVERFLOW),
     ("int_from", ["42", -3.9], [42, -3, 3]), ("int_from", ["x", 1.0], PANIC),
     ("char_codes", ["aé😀"], [97, 233, 128512]), ("unicode_len", ["straße"], None),
+    ("true_div", [10, 2], [5.0, 5]), ("true_div", [7, 2], [3.5, 3]), ("true_div", [-7, 2], [-3.5, -4]),
+    ("operands", ["", "b", [], [1], 0, 5], ["b", "", [1], [], 5, 0]),
+    ("operands", ["a", "b", [2], [1], 3, 4], ["a", "b", [2], [1], 3, 4]),
+    ("or_chain", [0, 0, 7], 7), ("or_chain", [0, 3, 7], 3), ("or_chain", [0, 0, 0], 0),
+    ("helper_len", ["abc"], 3), ("eager_default", [{"a": 1}, "a"], 1), ("eager_default", [{"a": 1}, "zz"], 2),
+    ("truncations", [-3.7], [-3, -4, -4, -3, -3]), ("truncations", [2.5], [2, 2, 2, 3, 2]),
+    ("truncations", [-2.5], [-2, -2, -3, -2, -2]), ("truncations", [1e30], OVERFLOW),
+    ("float_sum", [[0.1, 0.2, 0.3]], 0.6), ("float_sum", [[1e100, 1.0, -1e100]], 1.0),
+    ("int_big", [-3.9], -3), ("int_big", [1e30], OVERFLOW), ("int_big", [-0.5], 0),
+    ("del_key", [{"a": 1, "b": 2}, "a"], {"b": 2}), ("del_key", [{"a": 1}, "z"], PANIC),
     ("shadow_types", [3], "3!"), ("loop_else_free", [[1, 5, 2]], 1), ("loop_else_free", [[1]], -1),
 ]  # fmt: skip
 
@@ -143,27 +153,24 @@ def _harness() -> str:
     return "\n".join(lines) + "\n}\n"
 
 
-@pytest.mark.parametrize("mode", ["checked", "wrapping_is_not_default"])
-def test_rust_agrees_with_python(mode: str, tmp_path: Path, target_dir: Path) -> None:
-    if mode != "checked":
-        pytest.skip("only the default (checked) policy detects overflow")
+@pytest.mark.parametrize("release", [False, True], ids=["debug", "release"])
+def test_rust_agrees_with_python(release: bool, tmp_path: Path, target_dir: Path) -> None:
+    """Checked integers must behave identically in debug and release (no silent wrapping)."""
     ref = _load_reference()
-    result = translate_source(
-        (DATA / "equiv_semantics.py").read_text(encoding="utf-8"), "equiv_semantics.py", Config()
-    )
+    source = (DATA / "equiv_semantics.py").read_text(encoding="utf-8")
+    result = translate_source(source, "equiv_semantics.py", Config())
     assert not result.todos, [(t.code, t.line, t.python_snippet) for t in result.todos]
-    out = run_binary({"equiv_semantics": result.rust}, _harness(), tmp_path, target_dir)
+    out = run_binary({"equiv_semantics": result.rust}, _harness(), tmp_path, target_dir, release)
     assert len(out) == len(CASES), out
     mismatches = []
-    for (name, args, hand), got in zip(CASES, out, strict=False):
+    for (name, args, hand), got in zip(CASES, out, strict=True):
         want = expected(ref, name, args)
         if hand == OVERFLOW:  # Python succeeds; the Rust side must refuse instead of wrapping
             assert want != PANIC, (name, args)
             want = PANIC
         elif hand is not None:  # hand-computed value must equal what Python itself says
-            assert canonical(
-                json.dumps(hand, ensure_ascii=False) if hand != PANIC else PANIC
-            ) == canonical(want), (name, args, hand, want)
+            hand_json = json.dumps(hand, ensure_ascii=False) if hand != PANIC else PANIC
+            assert canonical(hand_json) == canonical(want), (name, args, hand, want)
         if canonical(got) != canonical(want):
             mismatches.append((name, args, got, want))
     assert not mismatches, "\n".join(map(str, mismatches[:15]))

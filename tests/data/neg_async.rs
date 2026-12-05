@@ -3,10 +3,12 @@
 
 use python2rust_rt as rt;
 
-// todo!("python2rust PY2RS010: import asyncio at neg_async.py:1")
+fn py2rs_todo_tf54adb57() {
+    todo!("python2rust tf54adb57 PY2RS010: import asyncio at neg_async.py:1")
+}
 
 pub async fn fetch(n: i64) -> i64 {
-    todo!("python2rust PY2RS011: async def fetch at neg_async.py:4");
+    todo!("python2rust ta9e2b29c PY2RS011: async def fetch at neg_async.py:4");
 }
 
 pub fn runner(n: i64) -> i64 {

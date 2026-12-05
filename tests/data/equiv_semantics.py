@@ -1,5 +1,7 @@
 """Pure functions whose Rust translation must give the same answers as Python."""
 
+import math
+
 
 def fib(n: int) -> int:
     a, b = 0, 1
@@ -270,3 +272,43 @@ def loop_else_free(xs: list[int]) -> int:
             found = i
             break
     return found
+
+
+def true_div(a: int, b: int) -> tuple[float, int]:
+    return (a / b, a // b)
+
+
+def operands(
+    a: str, b: str, xs: list[int], ys: list[int], n: int, m: int
+) -> tuple[str, str, list[int], list[int], int, int]:
+    return (a or b, a and b, xs or ys, xs and ys, n or m, n and m)
+
+
+def or_chain(a: int, b: int, c: int) -> int:
+    return a or b or c
+
+
+def helper_len(k: str) -> int:
+    return len(k)
+
+
+def eager_default(d: dict[str, int], k: str) -> int:
+    return d.get(k, helper_len(k))
+
+
+def truncations(x: float) -> tuple[int, int, int, int, int]:
+    return (int(x), round(x), math.floor(x), math.ceil(x), math.trunc(x))
+
+
+def float_sum(xs: list[float]) -> float:
+    return sum(xs)
+
+
+def int_big(x: float) -> int:
+    return int(x)
+
+
+def del_key(d: dict[str, int], k: str) -> dict[str, int]:
+    e = d.copy()
+    del e[k]
+    return e

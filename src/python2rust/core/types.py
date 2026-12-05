@@ -208,7 +208,7 @@ class TypeMapper:
             for i, value in enumerate(values):
                 vname = variant_name(value, i, taken)
                 table[value] = vname
-                attrs = [f'#[serde(rename = "{_esc(value)}")]'] if vname != value else []
+                attrs = [ir.Attribute("serde", [("rename", value)])] if vname != value else []
                 variants.append(ir.Variant(vname, attrs=attrs))
             self.ctx.lit_enums[name] = table
             self._enum_names[key] = name
@@ -256,7 +256,12 @@ class TypeMapper:
             ]
             derives = self.ctx.derives("Debug", "Clone", "Serialize", "Deserialize")
             self.generated.append(
-                ir.EnumDef(enum_name, variants, derives, attrs=["#[serde(untagged)]"])
+                ir.EnumDef(
+                    enum_name,
+                    variants,
+                    derives,
+                    attrs=[ir.Attribute("serde", [("untagged", None)])],
+                )
             )
             self._register(enum_name)
             self.ctx.col.diag(

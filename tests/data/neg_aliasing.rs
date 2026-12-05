@@ -3,8 +3,10 @@
 
 pub fn alias(xs: Vec<i64>) -> i64 {
     let mut ys = todo!(
-        "python2rust PY2RS040: aliasing of mutable Vec<i64> (ys is mutated in place) at neg_aliasing.py:2"
+        "python2rust t106b1090 PY2RS040: aliasing of mutable Vec<i64> (ys is mutated in place) at neg_aliasing.py:2"
     );
-    todo!("python2rust PY2RS019: method .append() on a value of type _ at neg_aliasing.py:3");
+    todo!(
+        "python2rust t772d8351 PY2RS019: method .append() on a value of type _ at neg_aliasing.py:3"
+    );
     xs.len() as i64
 }

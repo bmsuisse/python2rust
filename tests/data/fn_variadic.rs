@@ -20,7 +20,7 @@ pub fn build(name: String, extra: IndexMap<String, String>) -> IndexMap<String, 
     out
 }
 
-pub fn use_() -> i64 {
+pub fn r#use() -> i64 {
     let d: IndexMap<String, String> = build(
         "x".to_string(),
         IndexMap::from([

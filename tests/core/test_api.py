@@ -97,7 +97,7 @@ def test_collector_todo_paths() -> None:
     with col.enclosing("outer"):
         marker = col.todo("PY2RS003", node, "thing")
         none_marker = col.todo("PY2RS004", None, "no node", kind="expr", hint="try this")
-    assert marker == "python2rust PY2RS003: thing at f.py:1"
+    assert marker == f"python2rust {col.todos[0].id} PY2RS003: thing at f.py:1"
     assert none_marker.endswith("f.py:0")
     assert [t.enclosing for t in col.todos] == ["outer", "outer"]
     assert col.todos[0].snippet == "x = 1" and col.todos[1].snippet == ""
@@ -211,3 +211,113 @@ def test_drift_ledger_is_info_and_grouped() -> None:
     drift = {d.code for d in r.diagnostics if d.severity == "info"}
     assert {"PY2RS041", "PY2RS045", "PY2RS047"} <= drift
     assert r.stats["drift.PY2RS041"] == 1  # once per item, not per site
+
+
+def test_todo_ids_are_in_the_marker_and_item_todos_are_real_stubs() -> None:
+    src = "import something\n\n\ndef f(a: int) -> int:\n    raise ValueError('x')\n"
+    r = translate_source(src, "m.py")
+    for t in r.todos:
+        assert f'todo!("python2rust {t.id} {t.code}: ' in r.rust
+    stub = next(t for t in r.todos if t.code == "PY2RS010")
+    assert (
+        f"fn py2rs_todo_{stub.id}() " in r.rust
+        and "todo!(" in r.rust.splitlines()[stub.rust_line - 1]
+    )
+
+
+def test_long_todo_messages_survive_rustfmt_wrapping() -> None:
+    src = "def f(xs: list[int]) -> int:\n    ys = xs\n    ys.append(1)\n    return len(xs)\n"
+    cfg = Config()
+    r = translate_source(src, "a_rather_long_module_name_for_wrapping_the_marker_line.py", cfg)
+    lines = r.rust.splitlines()
+    wrapped = [t for t in r.todos if lines[t.rust_line - 1].strip().startswith("todo!(")]
+    assert r.todos and wrapped
+    for t in wrapped:
+        assert f"python2rust {t.id} " in "".join(lines[t.rust_line - 1 : t.rust_line + 2])
+
+
+def test_function_names_are_kept_and_renames_are_reported() -> None:
+    r = translate_source((DATA / "equiv_names.py").read_text(encoding="utf-8"), "equiv_names.py")
+    for kept in ("rnd2", "divmod_", "_helper"):
+        assert f"pub fn {kept}(" in r.rust, kept
+    assert "pub fn r#match(" in r.rust and "pub fn to_title(" in r.rust
+    renamed = {d.construct for d in r.diagnostics if d.code == "PY2RS051"}
+    assert renamed == {"match", "toTitle"}
+
+
+def test_raw_identifiers_for_keyword_fields() -> None:
+    src = "from pydantic import BaseModel\n\n\nclass A(BaseModel):\n    type: str\n    match: int = 0\n"
+    r = translate_source(src, "a.py")
+    assert "pub r#type: String" in r.rust and "rename" not in r.rust  # serde strips r#
+
+
+def test_set_type_is_configurable() -> None:
+    src = "def f(xs: list[int]) -> set[int]:\n    s = set(xs)\n    s.discard(1)\n    return s\n"
+    default = translate_source(src, "s.py")
+    assert "IndexSet<i64>" in default.rust and "shift_remove" in default.rust
+    btree = translate_source(src, "s.py", Config(set_type="btreeset"))
+    assert "BTreeSet<i64>" in btree.rust and "use std::collections::BTreeSet;" in btree.rust
+    assert "IndexSet" not in btree.rust and ".remove(&1)" in btree.rust
+    assert "HashSet<i64>" in translate_source(src, "s.py", Config(set_type="hashset")).rust
+
+
+def test_constructs_come_from_the_lowering_tables() -> None:
+    from python2rust.core import CONSTRUCTS
+
+    by_id = {c["id"]: c for c in CONSTRUCTS}
+    assert (
+        by_id["expr.ListComp"]["status"] == "supported"
+        and by_id["builtin.sorted"]["status"] == "supported"
+    )
+    assert by_id["stmt.Try"]["status"] == "todo" and by_id["stmt.Try"]["codes"] == ["PY2RS012"]
+    assert by_id["stmt.Match"]["status"] == "partial" and by_id["func.async"]["phase"] == "0.2"
+    assert all(set(c) == {"id", "name", "status", "phase", "codes"} for c in CONSTRUCTS)
+    assert len(by_id) == len(CONSTRUCTS)  # ids are unique
+    from python2rust.core import DIAGNOSTIC_CODES
+
+    assert all(code in DIAGNOSTIC_CODES for c in CONSTRUCTS for code in c["codes"])
+
+
+def test_drift_ledger_and_source_map_shape() -> None:
+    src = "def f(a: int, xs: list[float]) -> float:\n    return a * 2 + sum(xs) + xs[0]\n"
+    r = translate_source(src, "d.py")
+    assert r.drift and {d["code"] for d in r.drift} >= {"PY2RS041", "PY2RS042", "PY2RS045"}
+    assert all(set(d) == {"code", "file", "line", "message", "construct"} for d in r.drift)
+    assert all(r.stats[f"drift.{c}"] >= 1 for c in {d["code"] for d in r.drift})
+    entry = r.source_map[0]
+    assert set(entry) == {"rust_line", "py_file", "py_line", "py_end_line", "item"}
+    assert entry["py_file"] == "d.py"
+
+
+def test_ir_zero_point_two_nodes_render_as_todos() -> None:
+    from python2rust.core import ir
+    from python2rust.core.emit import render_module
+    from python2rust.core.rtypes import UNIT
+
+    body: list[ir.RStmt] = [
+        ir.TryS([], [ir.Handler(["ValueError"], "e", [])]),
+        ir.RaiseS("ValueError"),
+        ir.WithS([(ir.Var(name="f"), None)], []),
+        ir.ExprS(ir.AwaitX(operand=ir.Var(name="x"))),
+    ]
+    fn = ir.Function("g", [], UNIT, body, decorators=[ir.Decorator("cache")])
+    text = render_module(ir.Module(items=[fn, ir.ClassDef("Thing")]), "synthetic")
+    for code in ("PY2RS012", "PY2RS024", "PY2RS025", "PY2RS011", "PY2RS013"):
+        assert f"python2rust {code}:" in text
+
+
+def test_template_escape_hatch_is_counted_and_rare() -> None:
+    plain = translate_source("def f(a: int) -> int:\n    return a + 1\n", "p.py")
+    assert plain.stats["escape_hatch.template"] == 0
+    using = translate_source(
+        "import math\n\n\ndef f(x: float) -> float:\n    return math.sqrt(x) + math.pi\n", "p.py"
+    )
+    assert using.stats["escape_hatch.template"] == 2
+    for stem in ("fn_arith", "fn_strings", "fn_comprehensions", "model_basic"):
+        r = translate_source((DATA / f"{stem}.py").read_text(encoding="utf-8"), f"{stem}.py")
+        assert r.stats["escape_hatch.template"] == 0
+
+
+def test_mutable_defaults_that_are_mutated_are_a_todo() -> None:
+    r = translate_source((DATA / "neg_mutable_default.py").read_text(encoding="utf-8"), "m.py")
+    assert [t.code for t in r.todos] == ["PY2RS033"] and "pub fn read_only(" in r.rust

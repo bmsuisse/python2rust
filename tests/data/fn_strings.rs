@@ -45,7 +45,7 @@ pub fn check(text: String, prefix: String) -> bool {
     text.starts_with(&prefix) && !text.ends_with("!") && text.contains("x")
 }
 
-pub fn where_(text: String) -> i64 {
+pub fn r#where(text: String) -> i64 {
     rt::add(
         rt::str_find(text.as_str(), "ab"),
         text.matches("a").count() as i64,

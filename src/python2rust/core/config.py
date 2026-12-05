@@ -15,8 +15,9 @@ DEFAULT_REVIEW_PATTERNS: tuple[str, ...] = (
 # Name as written in Python source -> template. `{0}`, `{1}` are lowered positional arguments.
 DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
     "math.sqrt": {"rust": "({0} as f64).sqrt()", "returns": "float"},
-    "math.floor": {"rust": "({0} as f64).floor() as i64", "returns": "int"},
-    "math.ceil": {"rust": "({0} as f64).ceil() as i64", "returns": "int"},
+    "math.floor": {"rust": "rt::float_to_int(({0} as f64).floor())", "returns": "int"},
+    "math.ceil": {"rust": "rt::float_to_int(({0} as f64).ceil())", "returns": "int"},
+    "math.trunc": {"rust": "rt::float_to_int(({0} as f64).trunc())", "returns": "int"},
     "math.pi": {"rust": "std::f64::consts::PI", "returns": "float"},
     "math.e": {"rust": "std::f64::consts::E", "returns": "float"},
 }
@@ -53,6 +54,7 @@ class Config:
     ] = ()  # models used as query parameters: IntoParams instead of ToSchema
     format: bool = True
     vendor_runtime: bool = False
+    set_type: str = "indexset"  # "indexset" | "btreeset" | "hashset" (Python sets are unordered)
     int_overflow: str = (
         "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
     )
@@ -93,6 +95,7 @@ def load_config(path: str | None) -> Config:
         query_models=tuple(data.get("query_models", ())),
         format=bool(data.get("format", True)),
         vendor_runtime=bool(data.get("vendor_runtime", False)),
+        set_type=str(data.get("set_type", "indexset")),
         int_overflow=str(data.get("int_overflow", "checked")),
         max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),
         max_depth=int(data.get("max_depth", 250)),
