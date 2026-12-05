@@ -319,10 +319,7 @@ class ExprLowerer(Lowerer):
         nones = [x for x in (a, b) if is_none(x)]
         if nones and isinstance(op, (ast.Is, ast.IsNot, ast.Eq, ast.NotEq)):
             other = b if a is nones[0] else a
-            negate = isinstance(op, (ast.IsNot, ast.NotEq))
-            if peel(other.ty).name != "Option":
-                return ir.lit("bool", negate, BOOL)
-            return ir.method(other, "is_some" if negate else "is_none", ty=BOOL)
+            return self._none_test(node, other, isinstance(op, (ast.IsNot, ast.NotEq)))
         sym = CMP.get(type(op))
         if sym is None:
             raise Unsupported("PY2RS038", f"comparison {type(op).__name__}", node)
@@ -342,6 +339,23 @@ class ExprLowerer(Lowerer):
             return self.as_str(a), self.as_str(b)
         a, b, _ = self.numeric(a, b)
         return a, b
+
+    def _none_test(self, node: ast.AST, value: ir.RExpr, negate: bool) -> ir.RExpr:
+        """`x is None` for Option, JSON values (null) and nested Option<Value>."""
+        ty = peel(value.ty)
+        if ty == VALUE:
+            test = ir.method(value, "is_null", ty=BOOL)
+            return not_(test) if negate else test
+        if ty.name == "Option" and arg(ty) == VALUE:
+            is_value = ir.method(ir.Var(name="v", ty=T("&", VALUE)), "is_null", ty=BOOL)
+            closure = ir.Closure(params=[ir.PVar("v")], body=not_(is_value))
+            some = ir.method(ir.method(value, "as_ref"), "is_some_and", closure, ty=BOOL)
+            return some if negate else not_(some)
+        if ty.name == "Option":
+            return ir.method(value, "is_some" if negate else "is_none", ty=BOOL)
+        if not ty.known or ty.name.startswith("Py2rsUnmapped") or is_none(value):
+            raise Unsupported("PY2RS036", "`is None` on a value of unknown type", node)
+        return ir.lit("bool", negate, BOOL)  # a typed non-Optional value is never None
 
     def _cmp(self, a: ir.RExpr, sym: str, b: ir.RExpr) -> ir.RExpr:
         a, b = self._pair(a, b)
