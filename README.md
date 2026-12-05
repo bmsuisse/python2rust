@@ -240,6 +240,10 @@ Plan
 5. Verify: `uvx python2rust check <rust crate>/src/ --deps-from <rust crate>/Cargo.toml --json`, then
    `cargo test`. Fix by category until both pass. `apply` rejects `todo!`, `unwrap`, `expect`, `panic!`,
    `#[allow]`, `Default::default()` stand-ins and `unsafe`: do not try to get around that, and never edit or delete a
+   `apply` accepts a fix only if it compiles, every translated test that uses the module passes (tests are never
+   fixed: a TODO inside a test is refused) and, for a pure function with a JSON-able signature, the output equals
+   the Python's: that needs `--run-python` (the Python runs in a sandbox: ask your human first); without it the
+   fix is stored as `unverified`. `--no-equiv` opts out and is recorded as "check+tests, not equivalence".
    test to make the Rust pass.
 6. Port the Python tests for the module and make them pass against the Rust code.
 7. Commit one module at a time, then repeat from step 1.

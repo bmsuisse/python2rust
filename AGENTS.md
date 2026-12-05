@@ -64,9 +64,14 @@ human text is on stderr. Nothing is interactive. `-` reads stdin.
    `unimplemented!`, `unreachable!`, `unwrap`/`expect` (also as `Option::unwrap`), `panic!`, `loop {}`,
    `#[allow]`/`#[expect]`, `Default::default()`/`T::default()` stand-ins, `process::exit`, `unsafe`,
    `transmute`, `asm!`, `include*!`, `env!`, `#[path]` and build-script directives, and accepts one only if the
-   function it touches compiles and the module's translated tests pass (`unverified`, not accepted, when cargo
-   is missing or the tests cannot run; `--require-equiv` also demands the equivalence rung). Do not look for ways around
-   the gate, and NEVER edit or delete a test to make the Rust pass. Put project knowledge into
+   function it touches compiles, every translated test that uses the module passes (tests that reach another
+   open TODO are listed as `skipped-todo`; a TODO inside a test is refused) and, wherever it can be compared (a pure
+   function with a JSON-able signature), the output equals the Python's. That comparison runs the Python, so it
+   needs `--run-python` and the human's yes: without it an applicable function is `unverified` (stored, not
+   accepted). `--no-equiv` accepts at check+tests and records `equiv: opted-out` and a lower `verified_level`;
+   `not-applicable` (I/O, async, methods, non-JSON parameters) is accepted at check+tests and says why. `unverified`
+   is also what you get when cargo is missing or the tests cannot run. `cfg!` / `#[cfg(...)]` are rejected: a
+   patch must not behave differently under test. Do not look for ways around the gate, and NEVER edit or delete a test to make the Rust pass. Put project knowledge into
    the `--config` TOML (`import_map`, `library_map`, `type_map`, `review_patterns`) and re-translate,
    so the fix applies to every file and survives regeneration. Commit the hand-written Rust, not the
    raw generator output.

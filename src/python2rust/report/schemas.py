@@ -862,7 +862,8 @@ _A = SCHEMAS["apply"]
 _A["properties"]["equiv"] = {
     "type": "object",
     "properties": {
-        "status": {"enum": ["not-run", *_EQUIV["enum"]]},
+        # not-run: the comparison was needed but not asked for (--run-python); opted-out: --no-equiv
+        "status": {"enum": ["not-run", "opted-out", *_EQUIV["enum"]]},
         "decision": {"enum": ["accepted", "failed", "unverified"]},
         "reason": _STR_OR_NULL,
         "inputs": _INT,
@@ -878,3 +879,8 @@ _A["required"].append("equiv")
 from python2rust.workflow import schemas as workflow_schemas  # noqa: E402
 
 SCHEMAS.update(workflow_schemas.build(_head, _obj))
+_A["properties"]["verified_level"] = {
+    "type": ["string", "null"],
+    "description": "what an accepted fix was verified by, e.g. 'check+tests+equivalence' or "
+    "'check+tests, not equivalence' (--no-equiv); null when not accepted",
+}

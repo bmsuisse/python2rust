@@ -521,7 +521,9 @@ def test_apply_cannot_accept_a_patch_that_would_fall_into_the_filler(tmp_path):
     tid = todo_id(py, tmp_path)
     bad = apply_cli(tmp_path, py, tid, "-", stdin="let _ignored = x;")
     assert bad.code == 4 and bad.json["status"] == "failed"  # compile error, not a runtime panic
-    good = apply_cli(tmp_path, py, tid, "-", stdin="x + 1")
+    good = apply_cli(
+        tmp_path, py, tid, "-", "--no-equiv", stdin="x + 1"
+    )  # not what this test is about
     assert good.code == 0 and good.json["status"] == "accepted"
     out = run_cli("translate", str(py), "--json", "--project", str(tmp_path)).json["files"][0][
         "rust"

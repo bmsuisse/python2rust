@@ -201,8 +201,13 @@ def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
             help="accept a judged-only equivalence pass for this needs_review TODO",
         )  # fmt: skip
         g.add_argument(
+            "--no-equiv", action="store_true",
+            help="accept the fix at check+tests without comparing it with the Python (recorded in the "
+            "document and the patch metadata). By default an applicable function needs --run-python",
+        )  # fmt: skip
+        g.add_argument(
             "--require-equiv", action="store_true",
-            help="refuse to accept the fix (unverified) unless the equivalence rung ran: needs --run-python",
+            help="alias of the default: equivalence is required whenever it is applicable",
         )  # fmt: skip
 
 
@@ -621,7 +626,7 @@ def _summary_line(doc: dict[str, Any]) -> str:
 
 
 def _write_all(args: argparse.Namespace, sources: list[Any], entries: list[dict[str, Any]]) -> None:
-    from python2rust.agent import patches
+    from python2rust.agent import apply, patches
     from python2rust.cli import inputs, ops
 
     inputs.check_rel_collisions(sources)
@@ -630,6 +635,7 @@ def _write_all(args: argparse.Namespace, sources: list[Any], entries: list[dict[
     ops.write_crate_glue(entries, Path(args.out))
     if not args.no_patches:
         patches.update_index(Path(args.project), entries)
+        apply.remember_roots(Path(args.project), sources)
 
 
 def cmd_translate(args: argparse.Namespace) -> Outcome:
@@ -793,8 +799,8 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
     doc, code = apply.apply_patch(
         args.todo_id, patch, paths=args.source, config_path=args.config, project=args.project,
         author=args.author, equiv=equiv_opts, ack_review=args.ack_review,
-        require_equiv=args.require_equiv, allow_constant_body=args.allow_constant_body,
-        **_cargo_kwargs(args),
+        require_equiv=args.require_equiv, no_equiv=args.no_equiv,
+        allow_constant_body=args.allow_constant_body, **_cargo_kwargs(args),
     )  # fmt: skip
     text = (
         f"{doc['status']}: {args.todo_id}" + (f" ({doc['reason']})" if doc["reason"] else "") + "\n"

@@ -44,6 +44,7 @@ def make_core(
     *,
     tests: Sequence[Any] = (),
     ids: tuple[str, ...] = ("fn1abc",),
+    needs_review: bool = False,
 ) -> Any:
     """A core that returns `rust` with one TODO per id in `ids` (todo!() carrying the id)."""
     mod: Any = types.ModuleType("scripted_core")
@@ -66,8 +67,8 @@ def make_core(
                     "pub fn f() {",
                     line,
                     "function-body",
-                    False,
-                    None,
+                    needs_review,
+                    "review floor: test" if needs_review else None,
                 )
             )
         mapped: Any = [dict(e, py_file=path) for e in smap]
@@ -140,16 +141,6 @@ def test_tests_that_cannot_run_mean_unverified_never_accepted(scripted, tmp_path
     meta = json.loads((tmp_path / ".python2rust/patches/fn1abc.json").read_text())
     assert meta["status"] == "unverified"
     assert PatchStore(tmp_path).load("fn1abc") is not None
-
-
-@needs_cargo
-def test_require_equiv_without_run_python_is_unverified(scripted, tmp_path):
-    doc, code = run(tmp_path, "x * 2", require_equiv=True)
-    assert code == 1 and doc["status"] == "unverified" and "--run-python" in doc["reason"]
-    assert (
-        json.loads((tmp_path / ".python2rust/patches/fn1abc.json").read_text())["status"]
-        == "unverified"
-    )
 
 
 # --- a doctest block is documentation, and a failing test run is a test failure ---------------------

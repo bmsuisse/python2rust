@@ -70,10 +70,13 @@ Error document (exit 2 and 3, with `--json`): `{"schema_version": 1, "ok": false
    generated file. `apply` rejects `todo!`, `unimplemented!`, `unreachable!`, `unwrap`/`expect`, `panic!`,
    `loop {}`, `#[allow]`, `Default::default()` stand-ins, `process::exit`, `unsafe`, `transmute`, `include*!`,
    `env!` and build-script tricks (exit 1, JSON reason), and accepts a fix only if the function compiles
-   and the module's translated `#[test]`s pass (`unverified`, not accepted, when cargo is missing or the tests
-   cannot run; exit 4 on compile errors or a failing test; `--require-equiv --run-python` also demands the
-   equivalence rung). Never edit or delete a test to
-   make the Rust pass.
+   every translated `#[test]` that uses the module passes (tests that reach another open TODO are listed as
+   `skipped-todo`; a TODO inside a test is refused; `unverified`, not accepted, when cargo is missing or the tests
+   cannot run; exit 4 on compile errors or a failing test) and, for a pure function with a JSON-able signature,
+   the output equals the Python's: that needs `--run-python` (it executes the Python in a sandbox; only with the
+   human's yes), otherwise the fix is `unverified`. `--no-equiv` accepts at check+tests and records it
+   (`verified_level`: "check+tests, not equivalence"). `cfg!`/`#[cfg]` are rejected. Never edit or delete a test
+   to make the Rust pass.
 4. **Check**: `python2rust check rust_out/ --json [--deps-from Cargo.toml] [--offline]`
    Compiles the Rust in a throwaway crate and groups errors by category with the Python line.
 5. **Iterate** until `check` exits 0 and `todos` lists nothing you have not handled. If an edit

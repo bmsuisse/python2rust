@@ -739,26 +739,74 @@ def _not_run(fn: dict[str, Any], why: str) -> None:
     fn["rungs"]["equiv"] = "skipped"
 
 
+def _plan_for(
+    fn: dict[str, Any], u: Any, mod: str, top: dict[str, Any], model_names: set[str]
+) -> FnPlan | str:
+    """A plan for comparing the function (a ladder verdict entry), or why it is `not-applicable`."""
+    rungs = fn["rungs"]
+    if rungs.get("check") != "pass":
+        return f"did not pass cargo check ({rungs.get('check')})"
+    if not fn["has_item"] or fn["has_todo"]:
+        return "no translated Rust function (missing or todo!())"
+    if fn["function"] not in top:
+        return "method or nested function (needs an instance)"
+    return analyze_function(
+        top[fn["function"]], u.module.python or "", u.module.rust, mod, model_names
+    )
+
+
+def static_applicability(module: CheckModule, fl: dict[str, Any], function: str) -> str | None:
+    """None when `function` can be compared with the Python (a pure, module-level function with a
+    JSON-able signature), else the reason it cannot. Reads the sources only; nothing is executed.
+
+    `fl` is the module's ladder verdict (`has_item`, `has_todo` and the `check` rung of its functions).
+    """
+    from python2rust.verify.ladder import Unit
+
+    fn = next((f for f in fl["functions"] if f["function"] == function), None)
+    if fn is None:
+        return "function not found"
+    tree = None
+    with contextlib.suppress(SyntaxError):
+        tree = ast.parse(module.python or "")
+    top = {
+        n.name: n
+        for n in (tree.body if tree else [])
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    mod = crate_module_name([module], 0)
+    models = set(analyze_models(tree, module.rust, mod)) if tree else set()
+    plan = _plan_for(fn, Unit(module), mod, top, models)
+    return plan if isinstance(plan, str) else None
+
+
 def run_equiv(
     units: list[Any],
     files: list[dict[str, Any]],
     opts: EquivOptions,
     only: str | None = None,
+    only_file: int | None = None,
 ) -> dict[str, Any]:
     """Fill in the equiv fields of every function in `files`; returns the document-level parts.
 
-    `units` are `ladder.Unit`s aligned with `files`. `only` restricts the run to one function
-    (used by `apply`).
+    `units` are `ladder.Unit`s aligned with `files`. `only` restricts the run to one function and
+    `only_file` to the file at that index (used by `apply`: the other files are in the crate so
+    that `use crate::...` resolves, but are not compared).
     """
     work = make_workdir()
     try:
-        return _run(units, files, opts, only, work)
+        return _run(units, files, opts, only, only_file, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
 def _run(
-    units: list[Any], files: list[dict[str, Any]], opts: EquivOptions, only: str | None, work: Path
+    units: list[Any],
+    files: list[dict[str, Any]],
+    opts: EquivOptions,
+    only: str | None,
+    only_file: int | None,
+    work: Path,
 ) -> dict[str, Any]:
     notes: list[str] = []
     judge = (
@@ -801,31 +849,23 @@ def _run(
         for fn in fl["functions"]:
             if fn["kind"] != "function" or (only is not None and fn["function"] != only):
                 continue
+            if only_file is not None and i != only_file:
+                continue
             name = fn["function"]
-            rungs = fn["rungs"]
-            if rungs.get("check") != "pass":
-                _not_run(fn, f"did not pass cargo check ({rungs.get('check')})")
-            elif not fn["has_item"] or fn["has_todo"]:
-                _not_run(fn, "no translated Rust function (missing or todo!())")
-            elif name not in top:
-                _not_run(fn, "method or nested function (needs an instance)")
+            plan = _plan_for(fn, u, mod, top, model_names)
+            if isinstance(plan, str):
+                _not_run(fn, plan)
             else:
-                plan = analyze_function(
-                    top[name], u.module.python or "", u.module.rust, mod, model_names
-                )
-                if isinstance(plan, str):
-                    _not_run(fn, plan)
-                else:
-                    plans[i][name] = plan
-                    harness.fns.append(
-                        PlanFn(
-                            plan.key,
-                            mod,
-                            plan.rsig.ident,
-                            [t for _, t in plan.rsig.params],
-                            plan.rsig.ret,
-                        )
+                plans[i][name] = plan
+                harness.fns.append(
+                    PlanFn(
+                        plan.key,
+                        mod,
+                        plan.rsig.ident,
+                        [t for _, t in plan.rsig.params],
+                        plan.rsig.ret,
                     )
+                )
         if only is None:
             fl["models"] = []
             for name, m in model_defs.items():
@@ -1088,15 +1128,21 @@ def summary_fields(files: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def apply_decision(
-    eq: dict[str, Any], *, needs_review: bool, acked: bool
+    eq: dict[str, Any], *, needs_review: bool, acked: bool, comparable: bool = False
 ) -> tuple[str, str | None]:
     """How `apply` treats an equiv result: (accepted | failed | unverified, reason).
 
     A rules-level pass is always accepted; a judged pass is accepted unless the TODO is flagged
     needs_review (then it needs a rules pass or an explicit `--ack-review`); not-applicable does
     not block (it is reported); failed and needs-judgement block.
+
+    `comparable` says the function was judged comparable beforehand (see `static_applicability`):
+    a `not-applicable` result at run time (the Python would not load, the harness did not build)
+    then means the comparison could not be done, which is `unverified`, never a free pass.
     """
     st = eq["status"]
+    if st == "not-applicable" and comparable:
+        return "unverified", f"equivalence could not be checked ({eq.get('reason')})"
     if st in ("passed", "not-applicable"):
         return "accepted", None
     if st == "passed-judged":
@@ -1112,12 +1158,21 @@ def apply_decision(
 
 
 def equiv_for_function(
-    module: CheckModule, fl: dict[str, Any], function: str, opts: EquivOptions
+    modules: list[CheckModule],
+    index: int,
+    files: list[dict[str, Any]],
+    function: str,
+    opts: EquivOptions,
 ) -> dict[str, Any]:
-    """Equivalence of one function of one module (the `apply` gate): the `equiv` apply fields."""
+    """Equivalence of one function of `modules[index]` (the `apply` gate): the `equiv` apply fields.
+
+    `modules` is the whole crate the function lives in (project mode: its import component) and
+    `files` its ladder verdicts; only the one function is compared.
+    """
     from python2rust.verify.ladder import Unit
 
-    doc = run_equiv([Unit(module)], [fl], opts, only=function)
+    fl = files[index]
+    doc = run_equiv([Unit(m) for m in modules], files, opts, only=function, only_file=index)
     fn = next((f for f in fl["functions"] if f["function"] == function), None)
     if fn is None or "equiv" not in fn:
         return {

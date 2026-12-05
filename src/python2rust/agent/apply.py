@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
 from python2rust.agent.patches import (
+    STATE_DIR,
     PatchStore,
     SpliceError,
     check_id,
@@ -31,6 +33,7 @@ def _doc(todo_id: str, status: str, code: int, **fields: Any) -> tuple[dict[str,
         "verification": None,
         "patch_path": None,
         "reason": None,
+        "verified_level": None,
         "equiv": {"status": "not-run"},
     }
     return ops.envelope(
@@ -49,24 +52,142 @@ def _meta(todo: dict[str, Any], src: Any, author: str, rungs: dict[str, Any]) ->
     }
 
 
-def _run_tests(module: CheckModule, rungs: dict[str, Any], **cargo: Any) -> dict[str, Any]:
-    """The `test` rung for the patched module (see `verify.testrun`).
-
-    Translated tests are the project's oracle: a fix that breaks one is rejected, and a fix whose
-    tests cannot run is `unverified`, never accepted. Tests that reach another open TODO are listed
-    as `skipped-todo` and neither pass nor fail; a module without tests reports "none".
-    """
-    if rungs.get("check") != "pass":
-        return {"status": "none", "detail": None}
-    return testrun.run_tests([module], 0, **cargo)
-
-
 def _test_failure(tested: dict[str, Any]) -> str:
     named = [
         f"{t['test']}" + (f" [{t['py_id']}]" if t["py_id"] else "") + f": {t['message']}"
         for t in tested["failed"][:3]
     ]
     return "; ".join(named) or tested["detail"] or "unknown"
+
+
+ROOTS_FILE = "roots.json"
+
+
+def remember_roots(root: Path, sources: list[Any]) -> None:
+    """Remember the directories `translate` was given, so `apply ID` can translate the whole
+    project (and run every test that uses the patched module), not only the file holding the TODO."""
+    found = {s.root for s in sources if s.root}
+    if not found:
+        return
+    path = root / STATE_DIR / "cache" / ROOTS_FILE
+    known = _read_roots(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"roots": sorted({*known, *found})}, indent=1) + "\n", "utf-8")
+
+
+def _read_roots(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    try:
+        roots = json.loads(path.read_text(encoding="utf-8"))["roots"]
+        if not isinstance(roots, list):
+            raise TypeError("`roots` is not a list")
+        return [str(r) for r in roots]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise UsageError(
+            f"{path} is unreadable or corrupt ({exc}); delete it and re-run translate -o DIR"
+        ) from exc
+
+
+def project_root_of(root: Path, file: str) -> str | None:
+    """The outermost remembered translate directory that contains `file` (None: it was a lone file)."""
+    here = Path(file).resolve()
+    inside = [
+        r
+        for r in _read_roots(root / STATE_DIR / "cache" / ROOTS_FILE)
+        if Path(r).is_dir() and here.is_relative_to(Path(r).resolve())
+    ]
+    return min(inside, key=lambda r: len(Path(r).resolve().parts), default=None)
+
+
+def _scope(
+    sources: list[Any], entries: list[dict[str, Any]], index: int, patched: CheckModule
+) -> tuple[list[CheckModule], int]:
+    """The modules compiled and tested together for the patched one, and its position among them.
+
+    Flat translation: the module alone. Project mode: its connected component in the import graph,
+    so the tests of every module that uses it (and of what those use) run against the fix, in the
+    real crate tree.
+    """
+    mod = entries[index].get("module")
+    if mod is None:
+        return [patched], 0
+    by_name = {e["module"]["name"]: i for i, e in enumerate(entries) if e.get("module")}
+    edges: dict[int, set[int]] = {i: set() for i in by_name.values()}
+    for i in by_name.values():
+        for dep in entries[i]["module"]["depends_on"]:
+            if (j := by_name.get(dep)) is not None:
+                edges[i].add(j)
+                edges[j].add(i)
+    seen, todo = {index}, [index]
+    while todo:
+        for j in edges[todo.pop()] - seen:
+            seen.add(j)
+            todo.append(j)
+    keep = [i for i in sorted(seen) if i == index or entries[i]["rust"]]
+    mods = [patched if i == index else _module_of(sources[i], entries[i]) for i in keep]
+    return mods, keep.index(index)
+
+
+def _module_of(src: Any, entry: dict[str, Any]) -> CheckModule:
+    return ops.modules_for([src], [entry])[0]
+
+
+def _stored(store: PatchStore, todo_id: str, patch: str, meta: dict[str, Any], status: str) -> str:
+    return store.save(todo_id, patch, {**meta, "status": status}).as_posix()
+
+
+def _level(tested: dict[str, Any], equiv: dict[str, Any]) -> str:
+    """What was established for an accepted fix, in words (stored with the patch)."""
+    base = "check+tests" if tested["status"] == "pass" else "check"
+    status = equiv["status"]
+    if status == "passed":
+        return f"{base}+equivalence"
+    if status == "passed-judged":
+        return f"{base}+equivalence (judged)"
+    if status == "opted-out":
+        return f"{base}, not equivalence"
+    return f"{base} (equivalence not applicable)"
+
+
+def _equivalence(
+    modules: list[CheckModule],
+    index: int,
+    files: list[dict[str, Any]],
+    function: str,
+    *,
+    equiv: Any,
+    no_equiv: bool,
+    needs_review: bool,
+    acked: bool,
+) -> tuple[dict[str, Any], str | None]:
+    """The equivalence rung of `apply`: (equiv document, why-not-accepted).
+
+    Equivalence is required whenever it is applicable (a pure function with a JSON-able signature).
+    Running the Python needs consent (`--run-python`), so without it an applicable function is
+    `unverified`; `--no-equiv` is the explicit opt-out and is recorded as such.
+    """
+    from python2rust.verify import equiv as eqv
+
+    if function == ladder.MODULE:
+        inapplicable = "the TODO is outside every Python function (module-level code)"
+    else:
+        inapplicable = eqv.static_applicability(modules[index], files[index], function)
+    if inapplicable:
+        return {"status": "not-applicable", "reason": inapplicable, "decision": "accepted"}, None
+    if no_equiv:
+        why = "--no-equiv: the fix was not compared with the Python"
+        return {"status": "opted-out", "reason": why, "decision": "accepted"}, None
+    if equiv is None:
+        why = (
+            f"equivalence applies to {function} but was not checked: pass --run-python (it executes "
+            "the Python in a sandbox) to compare outputs, or --no-equiv to accept at check+tests only"
+        )
+        return {"status": "not-run", "reason": why, "decision": "unverified"}, why
+    eq = eqv.equiv_for_function(modules, index, files, function, equiv)
+    decision, why = eqv.apply_decision(eq, needs_review=needs_review, acked=acked, comparable=True)
+    doc = {**eq, "decision": decision}
+    return doc, why if decision != "accepted" else None
 
 
 def apply_patch(
@@ -84,18 +205,25 @@ def apply_patch(
     equiv: Any = None,
     ack_review: str | None = None,
     require_equiv: bool = False,
+    no_equiv: bool = False,
     allow_constant_body: bool = False,
 ) -> tuple[dict[str, Any], int]:
-    """Gate, splice, verify (parse, fmt, check) and store one fix. Exit: 0 accepted, 1 rejected by
-    the gate or unverified, 2 unknown TODO, 4 the Rust does not compile.
+    """Gate, splice and verify one fix, then store it. Exit: 0 accepted, 1 rejected by the gate,
+    refused (a TODO inside tests) or unverified, 2 unknown TODO, 4 the Rust does not compile, a
+    test fails or the output differs from the Python.
 
-    With `equiv` (an `EquivOptions`, i.e. `--run-python`) the patched function must also give the
-    Python's output (see `equiv.apply_decision`); without it only `check` runs and the document
-    says `equiv: not-run`.
+    Accepted means: the patched function compiles, every translated test that lives in the module
+    or reaches its functions passes (tests that reach another open TODO are listed, not run), and
+    the output equals the Python's wherever that can be compared. The comparison needs `equiv` (an
+    `EquivOptions`, i.e. `--run-python`); without it an applicable function is `unverified`, unless
+    `no_equiv` (`--no-equiv`) opts out, which is recorded and lowers `verified_level`.
+    `require_equiv` is the old spelling of the default and changes nothing.
     """
     check_id(todo_id)
     if not patch.strip():
         raise UsageError("the patch is empty")
+    if no_equiv and (equiv is not None or require_equiv):
+        raise UsageError("--no-equiv contradicts --run-python and --require-equiv")
     root = Path(project)
     if not paths:
         known = index_lookup(root, todo_id)
@@ -104,16 +232,11 @@ def apply_patch(
                 f"do not know which Python file holds {todo_id}: pass --source PATH, "
                 "or run `python2rust translate -o DIR` first so the TODO is indexed"
             )
-        paths = [known]
+        paths = [project_root_of(root, known) or known]
     sources = inputs.collect(paths)
     entries = ops.run_translate(sources, config_path, project=project, skip=frozenset({todo_id}))
     hit = next(
-        (
-            (s, e, t)
-            for s, e in zip(sources, entries, strict=True)
-            for t in e["todos"]
-            if t["id"] == todo_id
-        ),
+        ((i, t) for i, e in enumerate(entries) for t in e["todos"] if t["id"] == todo_id),
         None,
     )
     if hit is None:
@@ -121,8 +244,17 @@ def apply_patch(
             f"no TODO with id {todo_id} in {', '.join(paths)}: ids change when the Python snippet "
             "changes; run `python2rust todos` for the current ids"
         )
-    src, entry, todo = hit
+    pi, todo = hit
+    src, entry = sources[pi], entries[pi]
 
+    if testrun.is_test_file(src.display) or testrun.todo_in_tests(
+        entry["rust"] or "", todo["rust_line"]
+    ):
+        return _doc(
+            todo_id, "rejected", EXIT_FINDINGS, file=src.display,
+            reason="the TODO is inside translated test code: a fix must not be applied to tests "
+            "(a test is the oracle; fix the code under test, or leave the test TODO for a human)",
+        )  # fmt: skip
     allow = gate_allowlist(config_path)
     violations = gate(patch, allow)
     warnings: list[dict[str, Any]] = []
@@ -164,17 +296,18 @@ def apply_patch(
     todos = [{**t, "state": "patched"} if t["id"] == todo_id else t for t in todos]
     module = CheckModule(
         src.display, rust, todos, src.text, smap, entry.get("required_crates"),
-        tests=entry.get("tests") or [],
+        (entry.get("module") or {}).get("crate_path"), entry.get("tests") or [],
     )  # fmt: skip
+    modules, mi = _scope(sources, entries, pi, module)
     verdict = ladder.verify_units(
-        [module],
+        modules,
         "check",
         deps_from=deps_from,
         offline=offline,
         timeout=timeout,
         target_dir=target_dir,
     )
-    fl = verdict["files"][0]
+    fl = verdict["files"][mi]
     function = ladder.Unit(module).fn_of(marker_line) or ladder.MODULE
     fn = next((f for f in fl["functions"] if f["function"] == function), None)
     rungs = fn["rungs"] if fn else {k: v["status"] for k, v in fl["rungs"].items()}
@@ -196,68 +329,56 @@ def apply_patch(
             todo_id, "failed", EXIT_COMPILE, **common,
             reason="the patched function does not pass the ladder; nothing was stored",
         )  # fmt: skip
-    tested = _run_tests(
-        module, rungs, deps_from=deps_from, offline=offline, timeout=timeout, target_dir=target_dir
-    )
-    common["verification"]["test_rung"] = tested["status"]
+    store = PatchStore(root)
+    meta = _meta(todo, src, author, rungs)
+    if rungs.get("check") != "pass":
+        why = fl["rungs"]["check"]["detail"] or "cargo is not available"
+        return _doc(
+            todo_id, "unverified", EXIT_FINDINGS, **common,
+            patch_path=_stored(store, todo_id, patch, meta, "unverified"),
+            reason=f"could not verify ({why}); stored but NOT accepted and NOT applied by translate",
+        )  # fmt: skip
+    cargo = {
+        "deps_from": deps_from,
+        "offline": offline,
+        "timeout": timeout,
+        "target_dir": target_dir,
+    }
+    tested = testrun.run_tests(modules, mi, **cargo)
+    verification["test_rung"] = tested["status"]
     if tested.get("scope"):
-        common["verification"]["tests"] = {
+        verification["tests"] = {
             k: tested[k] for k in ("scope", "passed", "failed", "skipped_todo", "out_of_scope")
         }
     if tested["status"] == "fail":
         return _doc(
             todo_id, "failed", EXIT_COMPILE, **common,
-            reason=f"the module's tests fail with this fix ({_test_failure(tested)}); nothing was stored",
+            reason=f"the project's tests fail with this fix ({_test_failure(tested)}); nothing was stored",
         )  # fmt: skip
     if tested["status"] == "unverified":
-        path = PatchStore(root).save(
-            todo_id, patch, {**_meta(todo, src, author, rungs), "status": "unverified"}
-        )
         return _doc(
-            todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
+            todo_id, "unverified", EXIT_FINDINGS, **common,
+            patch_path=_stored(store, todo_id, patch, meta, "unverified"),
             reason=f"the module has tests but they could not run ({tested['detail']}); stored but NOT "
             "accepted and NOT applied by translate",
         )  # fmt: skip
-    if require_equiv and equiv is None and function != ladder.MODULE:
-        path = PatchStore(root).save(
-            todo_id, patch, {**_meta(todo, src, author, rungs), "status": "unverified"}
-        )
+    eq_doc, why = _equivalence(
+        modules, mi, verdict["files"], function, equiv=equiv, no_equiv=no_equiv,
+        needs_review=bool(todo["needs_review"]),
+        acked=ack_review == todo_id,
+    )  # fmt: skip
+    common["equiv"] = eq_doc
+    if eq_doc["decision"] == "failed":
+        return _doc(todo_id, "failed", EXIT_COMPILE, **common, reason=why)
+    if eq_doc["decision"] == "unverified":
         return _doc(
-            todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
-            reason="equivalence is required (--require-equiv) but --run-python was not given; stored but "
-            "NOT accepted and NOT applied by translate",
+            todo_id, "unverified", EXIT_FINDINGS, **common,
+            patch_path=_stored(store, todo_id, patch, meta, "unverified"),
+            reason=f"{why}; stored but NOT accepted and NOT applied by translate",
         )  # fmt: skip
-    equiv_meta = None
-    if equiv is not None and rungs.get("check") == "pass" and function != ladder.MODULE:
-        from python2rust.verify import equiv as eqv
-
-        eq = eqv.equiv_for_function(module, fl, function, equiv)
-        decision, why = eqv.apply_decision(
-            eq, needs_review=bool(todo["needs_review"]), acked=ack_review == todo_id
-        )
-        common["equiv"] = {**eq, "decision": decision}
-        equiv_meta = eq["status"]
-        if decision == "failed":
-            return _doc(todo_id, "failed", EXIT_COMPILE, **common, reason=why)
-        if decision == "unverified":
-            path = PatchStore(root).save(
-                todo_id, patch, {**_meta(todo, src, author, rungs), "status": "unverified"}
-            )
-            return _doc(
-                todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
-                reason=f"{why}; stored but NOT accepted and NOT applied by translate",
-            )  # fmt: skip
-    meta = {
-        **_meta(todo, src, author, rungs),
-        **({"equiv": equiv_meta} if equiv_meta else {}),
-    }
-    store = PatchStore(root)
-    if rungs.get("check") != "pass":
-        why = fl["rungs"]["check"]["detail"] or "cargo is not available"
-        path = store.save(todo_id, patch, {**meta, "status": "unverified"})
-        return _doc(
-            todo_id, "unverified", EXIT_FINDINGS, **common, patch_path=path.as_posix(),
-            reason=f"could not verify ({why}); stored but NOT accepted and NOT applied by translate",
-        )  # fmt: skip
-    path = store.save(todo_id, patch, {**meta, "status": "accepted"})
-    return _doc(todo_id, "accepted", EXIT_OK, **common, patch_path=path.as_posix())
+    level = _level(tested, eq_doc)
+    meta = {**meta, "verified_level": level, "equiv": eq_doc["status"]}
+    return _doc(
+        todo_id, "accepted", EXIT_OK, **common, verified_level=level,
+        patch_path=_stored(store, todo_id, patch, meta, "accepted"),
+    )  # fmt: skip

@@ -135,12 +135,41 @@ def _setup(tmp_path: Path, text: str) -> tuple[Path, Path, str]:
 
 
 @needs_cargo
-def test_apply_without_run_python_reports_equiv_not_run(schema_check, tmp_path, target_dir):
+def test_apply_without_run_python_is_unverified_for_a_function_that_can_be_compared(
+    schema_check, tmp_path, target_dir
+):
     project, py, tid = _setup(tmp_path, BUMP)
-    r = _apply(project, py, tid, "x.abs() + 2", target_dir=target_dir)  # wrong, but only check runs
+    r = _apply(project, py, tid, "x.abs() + 2", target_dir=target_dir)  # wrong, and nobody compared
     doc = r.json
     schema_check("apply", doc)
-    assert r.code == 0 and doc["status"] == "accepted" and doc["equiv"] == {"status": "not-run"}
+    assert r.code == 1 and doc["status"] == "unverified" and doc["verified_level"] is None
+    assert doc["equiv"]["status"] == "not-run" and doc["equiv"]["decision"] == "unverified"
+    assert "--run-python" in doc["reason"] and "--no-equiv" in doc["reason"]
+    meta = json.loads((project / ".python2rust" / "patches" / f"{tid}.json").read_text())
+    assert meta["status"] == "unverified"  # stored, never accepted
+    again = _apply(project, py, tid, "x.abs() + 2", "--require-equiv", target_dir=target_dir)
+    assert again.code == 1 and again.json["status"] == "unverified"  # the alias of the default
+
+
+@needs_cargo
+def test_apply_no_equiv_is_an_explicit_recorded_opt_out(schema_check, tmp_path, target_dir):
+    project, py, tid = _setup(tmp_path, BUMP)
+    r = _apply(project, py, tid, "x.abs() + 1", "--no-equiv", target_dir=target_dir)
+    doc = r.json
+    schema_check("apply", doc)
+    assert r.code == 0 and doc["status"] == "accepted"
+    assert doc["equiv"]["status"] == "opted-out" and doc["equiv"]["decision"] == "accepted"
+    assert doc["verified_level"] == "check, not equivalence"  # lowered: nobody compared the output
+    meta = json.loads((project / ".python2rust" / "patches" / f"{tid}.json").read_text())
+    assert meta["status"] == "accepted" and meta["equiv"] == "opted-out"
+    assert meta["verified_level"] == "check, not equivalence"
+
+
+def test_apply_no_equiv_cannot_be_combined_with_run_python(tmp_path, target_dir):
+    project, py, tid = _setup(tmp_path, BUMP)
+    r = _apply(project, py, tid, "x.abs() + 1", "--no-equiv", "--run-python", target_dir=target_dir)
+    assert r.code == 2 and "--no-equiv" in r.err
+    assert not (project / ".python2rust" / "patches").exists()
 
 
 @needs_cargo
