@@ -33,11 +33,15 @@ def _skip(part: str) -> bool:
 
 
 def _walk(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """Files below `root`, never following a symlink out of it (a link could point anywhere)."""
+    real = root.resolve()
     return sorted(
         p
         for p in root.rglob("*")
         if p.suffix in suffixes
+        and not p.is_symlink()
         and p.is_file()
+        and p.resolve().is_relative_to(real)
         and not any(_skip(part) for part in p.relative_to(root).parts[:-1])
     )
 

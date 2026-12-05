@@ -260,3 +260,20 @@ def test_mcp_without_sdk_prints_json_error_and_exits_3():
     doc = json.loads(p.stdout)
     assert doc["ok"] is False and doc["error"]["kind"] == "missing_dependency"
     assert "python2rust[mcp]" in doc["error"]["message"]
+
+
+def test_directory_walk_does_not_follow_symlinks_out_of_the_tree(cli, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.py").write_text("SECRET: int = 1\n", encoding="utf-8")
+    tree = tmp_path / "tree"
+    (tree / "sub").mkdir(parents=True)
+    (tree / "real.py").write_text(CLEAN, encoding="utf-8")
+    (tree / "link.py").symlink_to(outside / "secret.py")  # a file link out of the tree
+    (tree / "sub" / "dirlink").symlink_to(outside, target_is_directory=True)  # a directory link
+    doc = cli("translate", str(tree), "--json").json
+    assert [f["file"].rsplit("/", 1)[-1] for f in doc["files"]] == ["real.py"]
+    assert "SECRET" not in json.dumps(doc)
+    # an explicit file argument is the caller's own choice and is still honoured
+    explicit = cli("translate", str(tree / "link.py"), "--json").json
+    assert explicit["files"][0]["file"].endswith("link.py")
