@@ -1,0 +1,1935 @@
+{
+  "about": "Input Python and REFERENCE-ONLY Rust copied from py2many (MIT, see NOTICE). The .py2many.rs files are what py2many produced; they are not verified translations and several contain placeholder text. `reference_parses` only says rustfmt can parse the file.",
+  "source_project": "py2many",
+  "source_version": "0.9",
+  "blocker_policy": {
+    "class": "class definitions are out of P0/P1 scope",
+    "async": "async def / await / async for / async with",
+    "try": "try/except/finally",
+    "with": "context managers",
+    "yield": "generators",
+    "global": "global statement",
+    "nonlocal": "nonlocal statement",
+    "match": "structural pattern matching",
+    "walrus": "assignment expressions",
+    "starred": "starred expressions / unpacking",
+    "delete": "del statement",
+    "raise": "raise statement",
+    "decorator": "decorated functions",
+    "py2many-dialect": "imports py2many/ctypes/adt/pytest helpers that are not plain Python",
+    "non-core-import": "imports a module outside typing/__future__/math/sys (stdlib mapping not in P0/P1)"
+  },
+  "plain_p0_p1_rule": "no blocker construct present",
+  "parse_checker": "rustfmt 1.11.0-stable (0ef1bc3860 2026-11-09) --edition 2021 --emit stdout (stdin)",
+  "totals": {
+    "cases": 73,
+    "plain_p0_p1": 35,
+    "references": 39,
+    "references_parse": 39,
+    "references_with_markers": 1
+  },
+  "cases": [
+    {
+      "name": "assert",
+      "file": "assert.py",
+      "sha256": "2ff00ff8038c0183e1b8bb29c0015afba039c89d5a38056717b5c8c266a87425",
+      "lines": 19,
+      "py2many_path": "tests/cases/assert.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "assert",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "assert.py2many.rs",
+      "py2many_expected_path": "tests/expected/assert.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "async",
+      "file": "async.py",
+      "sha256": "5ee1c48ec85e0ee5e25cbff32be85b4d4e9a4f913c0d0eeb04294396b2ed02f2",
+      "lines": 24,
+      "py2many_path": "tests/cases/async.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "async",
+        "yield",
+        "non-core-import"
+      ],
+      "constructs": [
+        "async",
+        "for",
+        "main_guard",
+        "non-core-import",
+        "yield"
+      ],
+      "imports": [
+        "asyncio"
+      ],
+      "counts": {
+        "functions": 3,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "asyncio_case",
+      "file": "asyncio_case.py",
+      "sha256": "5956ba868dcb5615cc7ba3b2449412bada70f3748465823cf7ccc39c4a81a674",
+      "lines": 17,
+      "py2many_path": "tests/cases/asyncio_case.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "async",
+        "non-core-import"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "async",
+        "main_guard",
+        "non-core-import"
+      ],
+      "imports": [
+        "asyncio"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": "asyncio_case.py2many.rs",
+      "py2many_expected_path": "tests/expected/asyncio_case.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "binit",
+      "file": "binit.py",
+      "sha256": "2f6bada5f57ca02958484bf33f1848d36870ee2627530344cb81664b902a07ec",
+      "lines": 88,
+      "py2many_path": "tests/cases/binit.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "assert",
+        "augassign",
+        "for",
+        "main_guard",
+        "while"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": "binit.py2many.rs",
+      "py2many_expected_path": "tests/expected/binit.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "bitops",
+      "file": "bitops.py",
+      "sha256": "eda40f849c1a70519805aac52a0128fd40b04c19c978686e0fd6362fff0eb8b7",
+      "lines": 23,
+      "py2many_path": "tests/cases/bitops.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "for",
+        "main_guard"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "bitops.py2many.rs",
+      "py2many_expected_path": "tests/expected/bitops.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "bubble_sort",
+      "file": "bubble_sort.py",
+      "sha256": "76803ea6e47bca6aac49527d1a223878ee4d70818bd598b7e1e928ccbcce1b86",
+      "lines": 21,
+      "py2many_path": "tests/cases/bubble_sort.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "assert",
+        "for",
+        "main_guard",
+        "tuple_unpack"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "bubble_sort.py2many.rs",
+      "py2many_expected_path": "tests/expected/bubble_sort.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "built_ins",
+      "file": "built_ins.py",
+      "sha256": "895e88c7273982a7cf634f8bd347d43a2abf3283ce19e24718043d3704709aac",
+      "lines": 22,
+      "py2many_path": "tests/cases/built_ins.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "built_ins.py2many.rs",
+      "py2many_expected_path": "tests/expected/built_ins.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "byte_literals",
+      "file": "byte_literals.py",
+      "sha256": "d444f42646ab580ad1c974599a5108efc027e0d4fee79095cc78925b82aa3a87",
+      "lines": 11,
+      "py2many_path": "tests/cases/byte_literals.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "bytes_literal",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "byte_literals.py2many.rs",
+      "py2many_expected_path": "tests/expected/byte_literals.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "classes",
+      "file": "classes.py",
+      "sha256": "9b7b4d04dfd2547e2fc09452368db1220dee3ad18885670b08e133d823033667",
+      "lines": 15,
+      "py2many_path": "tests/cases/classes.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "class",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 2,
+        "classes": 1
+      },
+      "expected_rust": "classes.py2many.rs",
+      "py2many_expected_path": "tests/expected/classes.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "cls",
+      "file": "cls.py",
+      "sha256": "53e0de37859436bf414c2d51786e46b668e06b8808994fc045c333823e3fd6f4",
+      "lines": 11,
+      "py2many_path": "tests/cases/cls.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class"
+      ],
+      "constructs": [
+        "class",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 1
+      },
+      "expected_rust": "cls.py2many.rs",
+      "py2many_expected_path": "tests/expected/cls.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "comb_sort",
+      "file": "comb_sort.py",
+      "sha256": "79a9488c7b61563e1203034cb75a08f15ebae28a3a06505936fff3a082111608",
+      "lines": 26,
+      "py2many_path": "tests/cases/comb_sort.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "assert",
+        "for",
+        "main_guard",
+        "tuple_unpack",
+        "while"
+      ],
+      "imports": [
+        "math",
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "comb_sort.py2many.rs",
+      "py2many_expected_path": "tests/expected/comb_sort.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "comment_unsupported",
+      "file": "comment_unsupported.py",
+      "sha256": "c00c34cd6b6203c4e46dda69a8bb2ce93274951eabe828a91ea276c74c924c04",
+      "lines": 16,
+      "py2many_path": "tests/cases/comment_unsupported.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "comprehension",
+        "dictcomp",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "comment_unsupported.py2many.rs",
+      "py2many_expected_path": "tests/expected/comment_unsupported.rs",
+      "reference_markers": [
+        "unsupported",
+        "unimplemented"
+      ],
+      "reference_parses": true
+    },
+    {
+      "name": "comparison",
+      "file": "comparison.py",
+      "sha256": "38c6eb167610f7f2368082a3f91196e9e3133ad7f90a3df503181cce61da3c3a",
+      "lines": 27,
+      "py2many_path": "tests/cases/comparison.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "complex",
+      "file": "complex.py",
+      "sha256": "2b32b457561e05631ec966cb0eafb8a9318808d4bac043fe3ab9270dcf02ae2c",
+      "lines": 20,
+      "py2many_path": "tests/cases/complex.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "complex_literal",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "coverage",
+      "file": "coverage.py",
+      "sha256": "9858ce05cceeff64bd16ce4eec3c8634e95aff575204bd410351b870e3419d72",
+      "lines": 96,
+      "py2many_path": "tests/cases/coverage.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "assert",
+        "augassign",
+        "for",
+        "ifexp",
+        "main_guard",
+        "tuple_unpack"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 5,
+        "classes": 0
+      },
+      "expected_rust": "coverage.py2many.rs",
+      "py2many_expected_path": "tests/expected/coverage.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "datatypes",
+      "file": "datatypes.py",
+      "sha256": "87326c13b3df5a117357307d83515b43929106408fd2376d1ded2592978c5305",
+      "lines": 18,
+      "py2many_path": "tests/cases/datatypes.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "adt",
+        "dataclasses"
+      ],
+      "counts": {
+        "functions": 0,
+        "classes": 2
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "datatypes_base",
+      "file": "datatypes_base.py",
+      "sha256": "37f454036a6c54de5f94a0ea67b8ac99f58f31dbf6d3c2615fda452719dab82c",
+      "lines": 10,
+      "py2many_path": "tests/cases/datatypes_base.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "adt",
+        "typing"
+      ],
+      "counts": {
+        "functions": 0,
+        "classes": 1
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "delete",
+      "file": "delete.py",
+      "sha256": "70f40133693ad8e2786aa8dc4ccea62f2ac8b3b248c4ec20f677823c65677d34",
+      "lines": 18,
+      "py2many_path": "tests/cases/delete.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "delete"
+      ],
+      "constructs": [
+        "delete",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "demorgan",
+      "file": "demorgan.py",
+      "sha256": "b021aa4b32331d903ca2ac783320e1d844d1c0525984ca5e22c0d1a41cfc42b7",
+      "lines": 15,
+      "py2many_path": "tests/cases/demorgan.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "py2many"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "demorgan2",
+      "file": "demorgan2.py",
+      "sha256": "b464fd3cfb302dd1e424781a0099b8929bc3d45fb900fd64661a3d456eb5c01c",
+      "lines": 17,
+      "py2many_path": "tests/cases/demorgan2.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "py2many"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "dependent_types",
+      "file": "dependent_types.py",
+      "sha256": "79a7b1669cf0fe0cedafe183dba3d2fef9acbbcfa900ac9521634d1df8c8fba1",
+      "lines": 16,
+      "py2many_path": "tests/cases/dependent_types.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "chained_compare",
+        "lambda",
+        "main_guard"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "dict",
+      "file": "dict.py",
+      "sha256": "472c449cc04e71ecaa8b664ef537fa571b3093f6ce3c463be0aed1941f4bcdb4",
+      "lines": 33,
+      "py2many_path": "tests/cases/dict.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "assert",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 5,
+        "classes": 0
+      },
+      "expected_rust": "dict.py2many.rs",
+      "py2many_expected_path": "tests/expected/dict.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "dict_comp",
+      "file": "dict_comp.py",
+      "sha256": "ad0f3bf05b1e1ce20d1a95027ab659e23bd5168d597979c93b84ad9c7cf53d92",
+      "lines": 16,
+      "py2many_path": "tests/cases/dict_comp.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "comprehension",
+        "dictcomp",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "equations",
+      "file": "equations.py",
+      "sha256": "0845275d6398ce4eec026a98679272935ab3ba59feb4731e6bfc2599e3bf98c8",
+      "lines": 28,
+      "py2many_path": "tests/cases/equations.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "py2many"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "equations2",
+      "file": "equations2.py",
+      "sha256": "8ee0b3cc95eee9beaeb96a7e3a1e0bba78af12d7c6db7adfe2176cdf0d037e4c",
+      "lines": 31,
+      "py2many_path": "tests/cases/equations2.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "py2many"
+      ],
+      "counts": {
+        "functions": 3,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "exception_names",
+      "file": "exception_names.py",
+      "sha256": "cf073193d806e4b19f189ce57de449faa23c96b96a523cc11e78f249c68b2d2d",
+      "lines": 13,
+      "py2many_path": "tests/cases/exception_names.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "try"
+      ],
+      "constructs": [
+        "main_guard",
+        "try"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "exceptions",
+      "file": "exceptions.py",
+      "sha256": "26ce7d3802f7ebf24d8769ea3f4e7773e2782b34ceeb8b2f35a297de651b9076",
+      "lines": 25,
+      "py2many_path": "tests/cases/exceptions.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "try",
+        "raise"
+      ],
+      "constructs": [
+        "assert",
+        "main_guard",
+        "raise",
+        "try"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "fib",
+      "file": "fib.py",
+      "sha256": "009d6e4808caf55ccaaa05fa6a603169404fbb4c36113c66f238e34e9263fc54",
+      "lines": 12,
+      "py2many_path": "tests/cases/fib.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "fib.py2many.rs",
+      "py2many_expected_path": "tests/expected/fib.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "fib_with_argparse",
+      "file": "fib_with_argparse.py",
+      "sha256": "cf27f3cbacc49337843e7088cd2cf0ad7c4e424ea860d7809b639d5f70b09244",
+      "lines": 25,
+      "py2many_path": "tests/cases/fib_with_argparse.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "class",
+        "decorator",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "argparse_dataclass"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 1
+      },
+      "expected_rust": "fib_with_argparse.py2many.rs",
+      "py2many_expected_path": "tests/expected/fib_with_argparse.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "fstring",
+      "file": "fstring.py",
+      "sha256": "e6982eeeef06fb2b6eeaf25d08cf3ba2cb5555ec6e791d6b69ff9a4e6eb4e6af",
+      "lines": 6,
+      "py2many_path": "tests/cases/fstring.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "fstring",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "fstring.py2many.rs",
+      "py2many_expected_path": "tests/expected/fstring.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "gen_exp",
+      "file": "gen_exp.py",
+      "sha256": "e3771593f58946f1cb054d36fdc05e031f9b8df85676ec7317ed0ee6d22755c0",
+      "lines": 13,
+      "py2many_path": "tests/cases/gen_exp.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "comprehension",
+        "for",
+        "genexp",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "gen_exp.py2many.rs",
+      "py2many_expected_path": "tests/expected/gen_exp.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "generator",
+      "file": "generator.py",
+      "sha256": "fa85d9655b1ef41e6db3f195cb6ba82fea6d3f5de744854bbab41e1b03fb036e",
+      "lines": 20,
+      "py2many_path": "tests/cases/generator.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "yield"
+      ],
+      "constructs": [
+        "for",
+        "main_guard",
+        "yield"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "global",
+      "file": "global.py",
+      "sha256": "09c154173e9697ac68811f921ca8527b4221f2b24fb2c471dcc9a723ce93ab39",
+      "lines": 21,
+      "py2many_path": "tests/cases/global.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "for",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "global.py2many.rs",
+      "py2many_expected_path": "tests/expected/global.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "global2",
+      "file": "global2.py",
+      "sha256": "b6c39fba39008af05f694a213cb7d553dded386455e409243a61838496ec89ea",
+      "lines": 20,
+      "py2many_path": "tests/cases/global2.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "global2.py2many.rs",
+      "py2many_expected_path": "tests/expected/global2.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "hello-wuffs",
+      "file": "hello-wuffs.py",
+      "sha256": "7ed76ca931fd2bb054f31baacc15c803a324c5e7dcdfec6be64d02ed606fc92b",
+      "lines": 59,
+      "py2many_path": "tests/cases/hello-wuffs.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "async",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "async",
+        "augassign",
+        "bytes_literal",
+        "class",
+        "decorator",
+        "main_guard",
+        "py2many-dialect",
+        "while"
+      ],
+      "imports": [
+        "ctypes",
+        "dataclasses",
+        "io",
+        "py2many",
+        "pytest"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 1
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "hello_world",
+      "file": "hello_world.py",
+      "sha256": "b3138b37a321e09bcf63f153f53904125cf46ccdff18faa191da78c69da96924",
+      "lines": 6,
+      "py2many_path": "tests/cases/hello_world.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "hello_world.py2many.rs",
+      "py2many_expected_path": "tests/expected/hello_world.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "ifexp",
+      "file": "ifexp.py",
+      "sha256": "3fbdf065bf97999f091b24fddd506c872d2e7d1535ef3c457c7e7cb533ea4e6b",
+      "lines": 13,
+      "py2many_path": "tests/cases/ifexp.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "ifexp",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "ifexp.py2many.rs",
+      "py2many_expected_path": "tests/expected/ifexp.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "import_tests",
+      "file": "import_tests.py",
+      "sha256": "1a669f8c0ffbf40a94ebc7653b8d0fa3a4c4dd731dd7539005550f9da3b293c1",
+      "lines": 15,
+      "py2many_path": "tests/cases/import_tests.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "main_guard"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "import_tests.py2many.rs",
+      "py2many_expected_path": "tests/expected/import_tests.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "infer",
+      "file": "infer.py",
+      "sha256": "584bcf516acc5abf0dbbed314a0e7d1136e886c1d6bfaa61e18d0032d1ddcc80",
+      "lines": 14,
+      "py2many_path": "tests/cases/infer.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "infer.py2many.rs",
+      "py2many_expected_path": "tests/expected/infer.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "infer_ops",
+      "file": "infer_ops.py",
+      "sha256": "f650d63bff1f38ad72d193ae6497ee5b50f699f7a11f5b5f3c3fe5d7845b7712",
+      "lines": 92,
+      "py2many_path": "tests/cases/infer_ops.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "ctypes"
+      ],
+      "counts": {
+        "functions": 14,
+        "classes": 0
+      },
+      "expected_rust": "infer_ops.py2many.rs",
+      "py2many_expected_path": "tests/expected/infer_ops.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "int_enum",
+      "file": "int_enum.py",
+      "sha256": "d123a5432b8b44fce3098169a61cd7cd33974c3acf8fd47c4f732a8995b7463d",
+      "lines": 35,
+      "py2many_path": "tests/cases/int_enum.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "non-core-import"
+      ],
+      "constructs": [
+        "assert",
+        "class",
+        "main_guard",
+        "non-core-import"
+      ],
+      "imports": [
+        "enum"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 2
+      },
+      "expected_rust": "int_enum.py2many.rs",
+      "py2many_expected_path": "tests/expected/int_enum.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "invariants",
+      "file": "invariants.py",
+      "sha256": "01e431c35569feb95aec49b722f87bf69587498f243ef3a70f40864cb19e029a",
+      "lines": 28,
+      "py2many_path": "tests/cases/invariants.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "class",
+        "decorator",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "dataclasses",
+        "py2many"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 1
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "lambda",
+      "file": "lambda.py",
+      "sha256": "9d7a842f57f1aa669f92972f51ad1c56db7c3d7aad2eb82ac434a49f9c3c5baa",
+      "lines": 19,
+      "py2many_path": "tests/cases/lambda.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "lambda",
+        "main_guard"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "lambda.py2many.rs",
+      "py2many_expected_path": "tests/expected/lambda.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "lambda_walrus",
+      "file": "lambda_walrus.py",
+      "sha256": "e0018d4e9c206f45d33c1dda47077936bd54683b95e4432c7b5970bbf757765a",
+      "lines": 17,
+      "py2many_path": "tests/cases/lambda_walrus.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "lambda",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "langcomp_bench",
+      "file": "langcomp_bench.py",
+      "sha256": "6929353e54ae9678c69ff98cff4a5928f360f01e58481c36703eb100c2bd45b6",
+      "lines": 25,
+      "py2many_path": "tests/cases/langcomp_bench.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "delete"
+      ],
+      "constructs": [
+        "annotated",
+        "augassign",
+        "comprehension",
+        "delete",
+        "listcomp",
+        "main_guard",
+        "while"
+      ],
+      "imports": [
+        "typing"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "langcomp_bench.py2many.rs",
+      "py2many_expected_path": "tests/expected/langcomp_bench.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "loop",
+      "file": "loop.py",
+      "sha256": "96b6352ebdc7536ef0f016382a8f9e3f07bbe3f1fbeeca23e41fa3d0013776e7",
+      "lines": 47,
+      "py2many_path": "tests/cases/loop.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "augassign",
+        "for",
+        "loop_else",
+        "main_guard",
+        "while"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 5,
+        "classes": 0
+      },
+      "expected_rust": "loop.py2many.rs",
+      "py2many_expected_path": "tests/expected/loop.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "math_func",
+      "file": "math_func.py",
+      "sha256": "94436e1a376ba0190721d30b821af1c1626aefb6710bb30c20532555e7225d1f",
+      "lines": 8,
+      "py2many_path": "tests/cases/math_func.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "nested_dict",
+      "file": "nested_dict.py",
+      "sha256": "837f8ea2b62463f9c9d57cf49af1a4b2bbd2e1fcda97caccd7771fa59012e59b",
+      "lines": 12,
+      "py2many_path": "tests/cases/nested_dict.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "nested_dict.py2many.rs",
+      "py2many_expected_path": "tests/expected/nested_dict.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "print",
+      "file": "print.py",
+      "sha256": "065c6926b71dc0906d2c1227ba668fe98dc73a67037a21acc234305ca8bad169",
+      "lines": 17,
+      "py2many_path": "tests/cases/print.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "print.py2many.rs",
+      "py2many_expected_path": "tests/expected/print.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "rect",
+      "file": "rect.py",
+      "sha256": "45482580dfbc56b87f1f885e6e32045a246566b199cdbd48b235ec766a08e7c0",
+      "lines": 33,
+      "py2many_path": "tests/cases/rect.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "non-core-import"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "class",
+        "decorator",
+        "main_guard",
+        "non-core-import"
+      ],
+      "imports": [
+        "dataclasses"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 1
+      },
+      "expected_rust": "rect.py2many.rs",
+      "py2many_expected_path": "tests/expected/rect.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "regex_methods",
+      "file": "regex_methods.py",
+      "sha256": "ffa0f4fad6a5175bb6ffcb46851d3933ef4f5fe4b509ba29ff934116b14129de",
+      "lines": 36,
+      "py2many_path": "tests/cases/regex_methods.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "non-core-import"
+      ],
+      "constructs": [
+        "main_guard",
+        "non-core-import"
+      ],
+      "imports": [
+        "re"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "scope",
+      "file": "scope.py",
+      "sha256": "ee31bf92bc1ecfb11cc7b4baf4804e516dc5fe836462bf430a08936a8803ad97",
+      "lines": 18,
+      "py2many_path": "tests/cases/scope.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "global"
+      ],
+      "constructs": [
+        "global",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "sealed",
+      "file": "sealed.py",
+      "sha256": "91ebb4a398078fcaae3fb2e9952d915f80b70a385b9d7334d43773100eac9b68",
+      "lines": 29,
+      "py2many_path": "tests/cases/sealed.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "assert",
+        "class",
+        "decorator",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "adt",
+        "dataclasses"
+      ],
+      "counts": {
+        "functions": 0,
+        "classes": 2
+      },
+      "expected_rust": "sealed.py2many.rs",
+      "py2many_expected_path": "tests/expected/sealed.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "simple_lambda",
+      "file": "simple_lambda.py",
+      "sha256": "fc46d11a6a90c8c752533d60dc4893a5517d76bbcdaa60c21ae30804f1fe29e0",
+      "lines": 8,
+      "py2many_path": "tests/cases/simple_lambda.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "lambda",
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "simple_lambda.py2many.rs",
+      "py2many_expected_path": "tests/expected/simple_lambda.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "smt_types",
+      "file": "smt_types.py",
+      "sha256": "2ea3157f21fc03e2d73c0e4b330d2a62c58e5e811420ce13d66e63e5b2d0f014",
+      "lines": 7,
+      "py2many_path": "tests/cases/smt_types.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "annotated"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "starred",
+      "file": "starred.py",
+      "sha256": "ec4d1ce2f5ff3f6ee6d13222210fcd7727575a058b5ed3e23bd128ccb60f2088",
+      "lines": 12,
+      "py2many_path": "tests/cases/starred.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "starred"
+      ],
+      "constructs": [
+        "main_guard",
+        "starred",
+        "tuple_unpack"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "stdio",
+      "file": "stdio.py",
+      "sha256": "9710ca6838e0d9806e27718c5e81955847da4540eec2ae62895a99a38150f8ee",
+      "lines": 15,
+      "py2many_path": "tests/cases/stdio.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [
+        "sys"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "stdlib_str",
+      "file": "stdlib_str.py",
+      "sha256": "4652a1646670d051ece638cff65991fcf91dc95bdf9767266a52ea4535b75f43",
+      "lines": 29,
+      "py2many_path": "tests/cases/stdlib_str.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": "stdlib_str.py2many.rs",
+      "py2many_expected_path": "tests/expected/stdlib_str.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "str_enum",
+      "file": "str_enum.py",
+      "sha256": "56664d3921245eae57a44554da5b01c8f16e188268cc0b8f265adbf4db45bf17",
+      "lines": 24,
+      "py2many_path": "tests/cases/str_enum.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "non-core-import"
+      ],
+      "constructs": [
+        "class",
+        "main_guard",
+        "non-core-import"
+      ],
+      "imports": [
+        "enum"
+      ],
+      "counts": {
+        "functions": 1,
+        "classes": 1
+      },
+      "expected_rust": "str_enum.py2many.rs",
+      "py2many_expected_path": "tests/expected/str_enum.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "sudoku",
+      "file": "sudoku.py",
+      "sha256": "8a58c7fbf5e9bf46dbf3ee202d30c6a986b3ce9c4b13d9c9fcf10fb55950513f",
+      "lines": 130,
+      "py2many_path": "tests/cases/sudoku.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "py2many"
+      ],
+      "counts": {
+        "functions": 12,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "sudoku2",
+      "file": "sudoku2.py",
+      "sha256": "0dc425de145a0baabee45a99ed4e00f6379e4376e124168535ba1e6ddcde5f1a",
+      "lines": 65,
+      "py2many_path": "tests/cases/sudoku2.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "main_guard",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "py2many",
+        "typing"
+      ],
+      "counts": {
+        "functions": 8,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "sys_argv",
+      "file": "sys_argv.py",
+      "sha256": "45321f2e0dc3418043652dd428bff7a71752b2bc818310424bd50a00a9a677ee",
+      "lines": 16,
+      "py2many_path": "tests/cases/sys_argv.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "assert",
+        "main_guard"
+      ],
+      "imports": [
+        "sys",
+        "typing"
+      ],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "sys_argv.py2many.rs",
+      "py2many_expected_path": "tests/expected/sys_argv.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "sys_exit",
+      "file": "sys_exit.py",
+      "sha256": "31fb58e6365a82f40e75b56a3d0e3cb4ba8fbad6daa0a4fa6ff897614d144c06",
+      "lines": 6,
+      "py2many_path": "tests/cases/sys_exit.py",
+      "parse_ok": true,
+      "plain_p0_p1": true,
+      "blockers": [],
+      "constructs": [
+        "main_guard"
+      ],
+      "imports": [
+        "sys"
+      ],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "sys_exit.py2many.rs",
+      "py2many_expected_path": "tests/expected/sys_exit.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "test_dunder",
+      "file": "test_dunder.py",
+      "sha256": "121661bfef6cde4ce456326de6a7d9082ec30013eff266c5ebb37ac3d7c17a08",
+      "lines": 43,
+      "py2many_path": "tests/cases/test_dunder.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "with",
+        "non-core-import"
+      ],
+      "constructs": [
+        "annotated",
+        "class",
+        "fstring",
+        "main_guard",
+        "non-core-import",
+        "with"
+      ],
+      "imports": [
+        "os"
+      ],
+      "counts": {
+        "functions": 6,
+        "classes": 2
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "test_generators",
+      "file": "test_generators.py",
+      "sha256": "a74c422527afafaa5b6570437dab7a5375aa9011a8d7d051a7b24c1553f00f17",
+      "lines": 52,
+      "py2many_path": "tests/cases/test_generators.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "yield"
+      ],
+      "constructs": [
+        "annotated",
+        "augassign",
+        "for",
+        "while",
+        "yield"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 7,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "test_star",
+      "file": "test_star.py",
+      "sha256": "78149ee292550ce996dc24c7ad77dfe84aa0a474353453df8d7a5d275bcad6e4",
+      "lines": 35,
+      "py2many_path": "tests/cases/test_star.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "starred"
+      ],
+      "constructs": [
+        "annotated",
+        "augassign",
+        "for",
+        "main_guard",
+        "starred",
+        "tuple_unpack",
+        "varargs"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 2,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "test_walrus_simple",
+      "file": "test_walrus_simple.py",
+      "sha256": "6b32bba99c3991f04de67f3f98dc285bcc8c183df4e4dedb5ac8dd2d7028dfa5",
+      "lines": 8,
+      "py2many_path": "tests/cases/test_walrus_simple.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "walrus"
+      ],
+      "constructs": [
+        "main_guard",
+        "walrus"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "triangle_buggy",
+      "file": "triangle_buggy.py",
+      "sha256": "898dd764c37a626f1ffd02478191c20dbc18291a7a8eb8411eeea04f5a61495c",
+      "lines": 97,
+      "py2many_path": "tests/cases/triangle_buggy.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "assert",
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "imports": [
+        "adt",
+        "py2many"
+      ],
+      "counts": {
+        "functions": 2,
+        "classes": 1
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "verified_sort",
+      "file": "verified_sort.py",
+      "sha256": "c35b184374a6da4354b14c2caa7139bb208f4b804b1692086b297155e3397954",
+      "lines": 109,
+      "py2many_path": "tests/cases/verified_sort.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "decorator",
+        "py2many-dialect"
+      ],
+      "constructs": [
+        "annotated",
+        "augassign",
+        "class",
+        "decorator",
+        "main_guard",
+        "py2many-dialect",
+        "while"
+      ],
+      "imports": [
+        "dataclasses",
+        "py2many",
+        "typing"
+      ],
+      "counts": {
+        "functions": 9,
+        "classes": 1
+      },
+      "expected_rust": "verified_sort.py2many.rs",
+      "py2many_expected_path": "tests/expected/verified_sort.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "walrus",
+      "file": "walrus.py",
+      "sha256": "a92c4338ac59d93d9d564391c067db757f7e8fbca4763406f6a26d5dc8f154de",
+      "lines": 18,
+      "py2many_path": "tests/cases/walrus.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "walrus"
+      ],
+      "constructs": [
+        "augassign",
+        "main_guard",
+        "walrus",
+        "while"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 1,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "with",
+      "file": "with.py",
+      "sha256": "35a08baef698cc9e02d90ed3fd294c65533319daa60a2a6793198251531e5fa0",
+      "lines": 30,
+      "py2many_path": "tests/cases/with.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "class",
+        "with"
+      ],
+      "constructs": [
+        "class",
+        "fstring",
+        "main_guard",
+        "with"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 5,
+        "classes": 1
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    },
+    {
+      "name": "with_open",
+      "file": "with_open.py",
+      "sha256": "fd920717c20b090dbccd48b0f9dd159859f650aaee1b096c0de5f49e1eb31812",
+      "lines": 14,
+      "py2many_path": "tests/cases/with_open.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "with",
+        "non-core-import"
+      ],
+      "constructs": [
+        "assert",
+        "main_guard",
+        "non-core-import",
+        "with"
+      ],
+      "imports": [
+        "tempfile"
+      ],
+      "counts": {
+        "functions": 0,
+        "classes": 0
+      },
+      "expected_rust": "with_open.py2many.rs",
+      "py2many_expected_path": "tests/expected/with_open.rs",
+      "reference_markers": [],
+      "reference_parses": true
+    },
+    {
+      "name": "yield_from",
+      "file": "yield_from.py",
+      "sha256": "cda859ac739d71ede1e391140df77593456151820ff820c33d7bc7441c31e4ae",
+      "lines": 24,
+      "py2many_path": "tests/cases/yield_from.py",
+      "parse_ok": true,
+      "plain_p0_p1": false,
+      "blockers": [
+        "yield"
+      ],
+      "constructs": [
+        "for",
+        "main_guard",
+        "yield"
+      ],
+      "imports": [],
+      "counts": {
+        "functions": 3,
+        "classes": 0
+      },
+      "expected_rust": null,
+      "reference_parses": null
+    }
+  ]
+}
