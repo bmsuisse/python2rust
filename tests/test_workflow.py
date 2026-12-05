@@ -7,6 +7,7 @@ conftest.py); cargo-dependent steps skip without cargo.
 from __future__ import annotations
 
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,6 @@ from python2rust.agent import finish
 from python2rust.workflow import interview
 from python2rust.workflow import state as workflow
 from tests.conftest import run_cli
-from tests.test_port import agent_cmd
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 
@@ -476,45 +476,105 @@ def test_done_passes_for_a_clean_unit_with_real_cargo(proj, target_dir):
     )  # draft tier needs no equiv
 
 
+AGENT = """\
+import json, sys
+
+req = json.load(sys.stdin)
+fn = req["task"]["rust"]["function"]  # the generated signature: answer with a body of its type
+ret = fn.split("->", 1)[1].split("{")[0].strip() if "->" in fn else ""
+body = "Ok(0)" if ret.startswith("Result<i64") else "0" if ret == "i64" else "()"
+print(json.dumps({"replacement": body, "tokens": 100}))
+"""
+
+
+def brief_argv(brief: dict[str, Any], step: str, target_dir: str) -> list[str]:
+    """A brief command exactly as printed, as an argv for this interpreter (+ offline cargo)."""
+    argv = shlex.split(next(c["command"] for c in brief["commands"] if c["step"] == step))
+    assert argv[0] == "python2rust"
+    extra = ["--offline", "--target-dir", target_dir] if step in ("port", "verify", "done") else []
+    return [sys.executable, "-m", "python2rust", *argv[1:], *extra]
+
+
+def run_brief(proj: Path, argv: list[str]) -> tuple[int, dict[str, Any]]:
+    r = subprocess.run(argv, cwd=proj, capture_output=True, text=True, timeout=600)
+    return r.returncode, json.loads(r.stdout) if r.stdout.lstrip().startswith("{") else {
+        "err": r.stderr
+    }
+
+
 @needs_cargo
-@pytest.mark.xfail(
-    reason="needs exception lowering from the newer core (merged next)", strict=False
-)
 def test_whole_flow_with_a_fake_agent(proj, tmp_path_factory, target_dir, schema_check):
-    work = tmp_path_factory.mktemp("agent")
-    cmd, _log = agent_cmd(work)
-    init(proj)  # draft tier
+    """init -> plan -> next -> port -> verify -> done, running the brief's own commands, real cargo."""
+    agent = tmp_path_factory.mktemp("agent") / "agent.py"
+    agent.write_text(AGENT, encoding="utf-8")
+    init(proj, backend="cmd", agent_cmd=f"{sys.executable} {agent}", budget_tokens=100000,
+         budget_seconds=600)  # fmt: skip
     assert p2r(proj, "status").json["phase"] == "plan needed"
     assert p2r(proj, "plan").code == 0
     assert p2r(proj, "status").json["phase"] == "porting"
     seen = []
+    with_todos = {"shop.cart", "shop.secure"}  # getattr and try/except; hashlib (needs a human)
     for _ in range(10):
         brief = p2r(proj, "next").json
+        schema_check("next", brief)
         if brief["complete"]:
             break
-        uid, files = brief["unit"]["id"], brief["unit"]["files"]
+        uid = brief["unit"]["id"]
         seen.append(uid)
-        done = p2r(proj, "done", uid, "--target-dir", target_dir, "--offline")
-        if done.code == 1 and any(m["rung"] == "todo" for m in done.json["missing"]):
-            assert p2r(proj, "status").json["phase"] == "verifying"
-            port = at_root(proj, "port", *files, "-o", "rust/ported", "--config", "python2rust.toml",
-                           "--agent", "cmd", "--agent-cmd", cmd, "--offline", "--target-dir", target_dir)  # fmt: skip
-            assert port.returncode == 0, (port.stdout, port.stderr)
-            done = p2r(proj, "done", uid, "--target-dir", target_dir, "--offline")
-        schema_check("done", done.json)
-        assert done.code == 0, (uid, done.json["missing"])
+        steps = {c["step"]: c["command"] for c in brief["commands"]}
+        assert "--agent cmd" in steps["port"] and "--budget-tokens 100000" in steps["port"]
+        if uid in with_todos:  # honest refusal before anything was ported
+            code, refused = run_brief(proj, brief_argv(brief, "done", target_dir))
+            schema_check("done", refused)
+            assert code == 1 and refused["recorded"] is False and refused["tier"] is None
+            assert refused["missing"] and {m["rung"] for m in refused["missing"]} == {"todo"}
+            assert uid not in read_json(proj, "state.json")["done"]
+            status = p2r(proj, "status").json
+            assert status["phase"] == "verifying" and uid in status["next_command"]
+            assert any("was refused" in b for b in status["blockers"])
+        code, port = run_brief(proj, brief_argv(brief, "port", target_dir))
+        assert code == 0 and port["status"] == "converged", port
+        _, verify = run_brief(proj, brief_argv(brief, "verify", target_dir))
+        # parse and check pass for every file (the `fmt` rung is not judged here: an applied patch
+        # body is spliced without rustfmt's indentation, a patch-pipeline matter outside `done`)
+        for fl in verify["files"]:
+            assert fl["rungs"]["parse"]["status"] == fl["rungs"]["check"]["status"] == "pass", uid
+        code, done = run_brief(proj, brief_argv(brief, "done", target_dir))
+        schema_check("done", done)
+        assert code == 0 and done["recorded"] is True, (uid, done["missing"])
+        assert done["rungs"] == {"check": "pass"} and done["not_verified"] == []
+        assert done["tier"] == "compiled" and done["requested_tier"] == "draft"
     assert seen == p2r(proj, "plan").json["order"]  # units were worked leaves first
     final = p2r(proj, "status").json
     schema_check("status", final)
     assert final["phase"] == "complete" and final["next_command"] is None
     assert final["progress"]["units_done"] == final["progress"]["units_total"] == 6
-    # the hashlib function was patched by an agent: it waits for a human
+    assert final["progress"]["units_by_tier"]["compiled"] == 6
+    # the hashlib function was patched by an agent: it waits for a human, who confirms with --reviewed
     assert final["review_queue"]["units"] == ["shop.secure"]
-    assert (
-        p2r(proj, "done", "shop.secure", "--reviewed", "--target-dir", target_dir, "--offline").code
-        == 0
-    )
+    assert any("wait for a human" in b for b in final["blockers"])
+    r = p2r(proj, "done", "shop.secure", "--reviewed", "--target-dir", target_dir, "--offline")
+    assert r.code == 0 and r.json["reviewed"] is True
     assert p2r(proj, "status").json["review_queue"]["units"] == []
+
+
+@needs_cargo
+def test_flow_with_the_equivalence_tier_records_what_ran(proj, target_dir, schema_check):
+    """A verified-tier unit is `verified` only when the equivalence rung really ran."""
+    ready(proj, output_tier="verified", run_python="yes")
+    brief = p2r(proj, "next").json
+    assert brief["unit"]["id"] == "shop"  # the empty package module comes first
+    for uid in ("shop.pricing",):
+        no_flag = p2r(proj, "done", uid, "--target-dir", target_dir, "--offline")
+        assert no_flag.code == 0, (no_flag.out, no_flag.err)
+        assert no_flag.json["tier"] == "compiled" and no_flag.json["rungs"] == {"check": "pass"}
+        assert "--run-python" in no_flag.json["not_verified"][0]["command"]
+        flagged = p2r(proj, "done", uid, "--run-python", "--target-dir", target_dir, "--offline")
+        schema_check("done", flagged.json)
+        assert flagged.code == 0, (flagged.out, flagged.err)
+        assert flagged.json["tier"] == "verified" and flagged.json["rungs"]["equiv"] == "pass"
+        assert flagged.json["not_verified"] == []
+        assert read_json(proj, "state.json")["done"][uid]["tier"] == "verified"
 
 
 # --- status -------------------------------------------------------------------------------------
@@ -679,3 +739,18 @@ def test_every_front_door_document_carries_the_whole_flow(doc):
     ):
         assert needle in text, f"{doc} lacks {needle!r}"
     assert "Planned for 0.1" not in text
+
+
+@pytest.mark.parametrize("doc", ["README.md", "AGENTS.md", "src/python2rust/skill/SKILL.md"])
+def test_docs_say_done_needs_run_python_and_that_tiers_reflect_what_ran(doc):
+    text = (Path(__file__).parent.parent / doc).read_text(encoding="utf-8")
+    assert "done UNIT --run-python" in text, doc
+    assert "compiled" in text and "tested" in text, doc
+
+
+def test_readme_todo_examples_use_real_core_ids():
+    import re
+
+    text = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    assert not re.search(r'"id": "T\d+"', text) and "for T1" not in text
+    assert re.search(r'"id": "t[0-9a-f]{8}"', text)
