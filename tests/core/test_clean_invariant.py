@@ -170,3 +170,13 @@ def test_frozen_models_only_fail_where_they_are_assigned() -> None:
     result = translate_source((DATA / "neg_frozen_assign.py").read_text(), "m.py")
     assert [t.code for t in result.todos] == ["PY2RS018", "PY2RS018"]
     assert result.stats["functions_clean"] == 1  # `reading` is fine
+
+
+def test_unmapped_program_has_no_skipped_statement() -> None:
+    """Imports that are not mapped, a dropped decorator and sys.exit: nothing is silently skipped."""
+    result = translate_source((DATA / "untranslatable" / "unmapped.py").read_text(), "m.py")
+    rust = result.rust
+    assert "pub fn py2rs_module_init" in rust and "main();" in rust  # the call is not dropped
+    cached = rust[rust.index("pub fn cached(") :].split("\n}\n")[0]
+    assert cached.lstrip().index("todo!(") < cached.index("computing")  # reached before the body
+    assert result.stats["functions_clean"] < result.stats["functions_total"]

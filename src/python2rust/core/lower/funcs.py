@@ -199,6 +199,7 @@ def _body(
     lw.mutated, lw.hoist, lw.leaky = ana.mutated, ana.hoist, ana.leaky_for
     lw.container_mut = ana.method_mut | ana.attr_mut
     lw.reassigned = ana.reassigned
+    lw.late_bound = ana.late_bound
     lw.fallible = sig.fallible
     for p in sig.params:
         lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)

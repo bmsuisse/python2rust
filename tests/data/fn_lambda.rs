@@ -4,7 +4,7 @@
 use python2rust_rt as rt;
 
 pub fn apply_all(xs: Vec<i64>) -> Vec<i64> {
-    let double = |x| x * 2;
+    let double = move |x| x * 2;
     xs.iter().cloned().map(|x| double(x)).collect::<Vec<_>>()
 }
 
@@ -13,6 +13,6 @@ pub fn ranked(words: Vec<String>) -> Vec<String> {
 }
 
 pub fn adder() -> i64 {
-    let add = |a, b| a + b;
+    let add = move |a, b| a + b;
     add(1_i64, 2_i64)
 }

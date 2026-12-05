@@ -98,6 +98,7 @@ class Lowerer:
         self.closure_depth = (
             0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
         )
+        self.late_bound: set[str] = set()  # names a lambda would read at call time, not creation
         self._labels = 0
 
     def catches(self, kind: str) -> bool:

@@ -19,14 +19,15 @@ pytestmark = pytest.mark.rustc
 def _clean_outputs() -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
     modules: dict[str, str] = {}
     schemas: dict[str, tuple[str, ...]] = {}
-    for py in sorted(DATA.glob("*.py")):
+    for py in [*sorted(DATA.glob("*.py")), *sorted((DATA / "programs").glob("*.py"))]:
         if py.stem.startswith("hostile_huge"):
             continue
+        name = f"prog_{py.stem}" if py.parent.name == "programs" else py.stem
         r = translate_source(py.read_text(encoding="utf-8"), py.name, config_for(py.stem))
         if not r.todos:
-            modules[py.stem] = r.rust
+            modules[name] = r.rust
             if r.schemas:
-                schemas[py.stem] = r.schemas
+                schemas[name] = r.schemas
     return modules, schemas
 
 
@@ -39,6 +40,38 @@ def test_zero_todo_outputs_compile(tmp_path: Path, target_dir: Path) -> None:
     assert not failed, (
         f"{len(failed)} of {len(modules)} zero-TODO outputs fail cargo check: {failed}"
     )
+
+
+def _enclosing_item(rust: str, line: int) -> str:
+    """The top-level item (from its first non-attribute line to the next blank line) of `line`."""
+    lines = rust.splitlines()
+    start = line - 1
+    while start > 0 and lines[start - 1].strip():
+        start -= 1
+    end = line
+    while end < len(lines) and lines[end].strip():
+        end += 1
+    return "\n".join(lines[start:end])
+
+
+def test_compile_errors_only_happen_in_items_with_a_todo(tmp_path: Path, target_dir: Path) -> None:
+    """A function or model that is counted clean must compile: every compiler error of a fixture
+    that has TODOs sits in an item that contains a TODO (or its unmapped-type marker)."""
+    outputs = {}
+    for py in sorted(DATA.glob("*.py")):
+        if py.stem.startswith("hostile_huge"):
+            continue
+        r = translate_source(py.read_text(encoding="utf-8"), py.name, config_for(py.stem))
+        if r.todos:
+            outputs[py.stem] = r.rust
+    errors = check_modules(outputs, tmp_path, target_dir)
+    bad = []
+    for name, found in errors.items():
+        for err in found:
+            item = _enclosing_item(outputs[name], int(err.split(":")[0]))
+            if "todo!(" not in item and "Py2rsUnmapped" not in item and "python2rust t" not in item:
+                bad.append(f"{name}:{err}")
+    assert not bad, bad[:10]
 
 
 def test_checker_detects_errors(tmp_path: Path, target_dir: Path) -> None:

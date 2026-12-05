@@ -141,7 +141,7 @@ def _expr(e: ir.RExpr) -> str:
             return f"*{expr(e.operand, UNARY)}"
         case ir.Closure():
             body = _expr(e.body) if not isinstance(e.body, ir.StructLit) else f"({_expr(e.body)})"
-            return f"|{', '.join(pat(p) for p in e.params)}| {body}"
+            return f"{'move ' if e.move else ''}|{', '.join(pat(p) for p in e.params)}| {body}"
         case ir.IfX():
             return f"if {head(e.cond)} {{ {expr(e.then)} }} else {{ {expr(e.other)} }}"
         case ir.BlockX():

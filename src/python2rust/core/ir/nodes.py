@@ -181,6 +181,7 @@ class Deref(Expr):
 class Closure(Expr):
     params: list[Pat] = field(default_factory=list)
     body: RExpr
+    move: bool = False  # the closure outlives the statement that makes it
 
 
 @dataclass(kw_only=True)

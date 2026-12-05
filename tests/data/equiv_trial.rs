@@ -193,7 +193,7 @@ pub fn apply(f: impl Fn(i64) -> i64, n: i64) -> i64 {
 }
 
 pub fn use_apply(n: i64) -> i64 {
-    apply(|v| v * 3, n)
+    apply(move |v| v * 3, n)
 }
 
 pub fn mixed(n: i64) -> String {

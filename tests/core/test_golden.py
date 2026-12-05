@@ -30,6 +30,7 @@ NEGATIVE = {
     "neg_format_hex": {"PY2RS022"},
     "neg_mutable_default": {"PY2RS033"},
     "neg_literal_int": {"PY2RS017"},
+    "neg_late_binding": {"PY2RS026"},
     "neg_frozen_assign": {"PY2RS018"},
     "neg_module_value": {"PY2RS032"},
     "neg_module_state": {"PY2RS032", "PY2RS004"},

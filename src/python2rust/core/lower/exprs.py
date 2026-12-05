@@ -531,6 +531,21 @@ class ExprLowerer(Lowerer):
         a = node.args
         if a.vararg or a.kwarg or a.kwonlyargs or a.defaults:
             raise Unsupported("PY2RS015", "lambda with defaults or variadic parameters", node)
+        if (
+            param_types is None
+        ):  # a stored or returned closure: Python reads names when it is called
+            own = {p.arg for p in a.posonlyargs + a.args}
+            late = {
+                n.id
+                for n in ast.walk(node.body)
+                if isinstance(n, ast.Name) and n.id not in own and n.id in self.late_bound
+            }
+            if late:
+                raise Unsupported(
+                    "PY2RS026",
+                    f"closure reads {sorted(late)[0]}, which changes after the closure is made",
+                    node,
+                )
         self.push()
         try:
             params = []
@@ -544,7 +559,7 @@ class ExprLowerer(Lowerer):
                 self.closure_depth -= 1
         finally:
             self.pop()
-        return ir.Closure(params=params, body=body, ty=T("Fn"))
+        return ir.Closure(params=params, body=body, ty=T("Fn"), move=param_types is None)
 
     def bind_target(self, target: ast.expr, ty: RType, allow_mut: bool = False) -> ir.Pat:
         """Declare the names bound by a for/comprehension target; return the Rust pattern."""
