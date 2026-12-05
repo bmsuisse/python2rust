@@ -312,7 +312,7 @@ class StmtLowerer(ExceptionLowerer):
         """`xs[f(i)] = v` through a `&mut Vec` does not borrow-check; compute the index first."""
         if isinstance(lhs, ir.Call | ir.Method | ir.Template | ir.Question):
             raise Unsupported("PY2RS003", "assignment into JSON data or a computed value", None)
-        if isinstance(lhs, ir.Index) and isinstance(lhs.index, ir.Call):
+        if isinstance(lhs, ir.Index) and isinstance(lhs.index, ir.Call | ir.Question):
             name = self._tmp_name()
             let = ir.Let(ir.PVar(name), None, lhs.index)
             lhs.index = ir.Var(name=name, ty=T("usize"))
