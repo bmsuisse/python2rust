@@ -22,7 +22,6 @@ from python2rust.core import translate_source
 PROGRAMS = DATA / "programs"
 # program -> the review item whose fix makes it match (strict xfail until then)
 KNOWN_FAILING: dict[str, str] = {
-    "08_multiple_of": "1 float multiple_of",
     "09_model_setattr": "6 attribute assignment needs let mut",
     "10_setattr_variants": "6 attribute assignment needs let mut",
     "11_dump": "2 int-ness of numbers",

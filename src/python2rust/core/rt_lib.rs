@@ -1171,6 +1171,13 @@ pub mod pydantic {
         Ok(out)
     }
 
+    /// pydantic-core's float check: the remainder may be off by one part in 1e9 of the value.
+    fn is_multiple(x: f64, b: f64) -> bool {
+        let rem = x % b;
+        let threshold = x.abs() / 1e9;
+        !(rem.abs() > threshold && (rem - b).abs() > threshold)
+    }
+
     fn number(x: f64, rule: &Rule) -> Result<(), String> {
         let bad = |text: &str, bound: f64| Err(format!("Input should be {text} {bound}"));
         match *rule {
@@ -1178,7 +1185,7 @@ pub mod pydantic {
             Rule::Gt(b) if !(x > b) => bad("greater than", b),
             Rule::Le(b) if !(x <= b) => bad("less than or equal to", b),
             Rule::Lt(b) if !(x < b) => bad("less than", b),
-            Rule::MultipleOf(b) if x % b != 0.0 => bad("a multiple of", b),
+            Rule::MultipleOf(b) if !is_multiple(x, b) => bad("a multiple of", b),
             _ => Ok(()),
         }
     }
@@ -1451,6 +1458,10 @@ mod pydantic_tests {
         assert!(run::<i64>(json!(0), &[Rule::Ge(1.0)]).is_err() && run::<i64>(json!(60), &[Rule::Le(60.0)]).is_ok());
         assert!(run::<i64>(json!(60), &[Rule::Lt(60.0)]).is_err() && run::<i64>(json!(1), &[Rule::Gt(1.0)]).is_err());
         assert!(run::<i64>(json!(7), &[Rule::MultipleOf(5.0)]).is_err());
+        for ok in [0.3, 0.7, 1.1, 0.0, 12.3] {
+            assert!(run::<f64>(json!(ok), &[Rule::MultipleOf(0.1)]).is_ok(), "{ok}");
+        }
+        assert!(run::<f64>(json!(0.25), &[Rule::MultipleOf(0.1)]).is_err());
         let rules = [Rule::Strip, Rule::MinLength(1)];
         assert!(run::<String>(json!("   "), &rules).is_err());
         assert_eq!(run::<String>(json!(" Ab "), &[Rule::Strip, Rule::Lower]), Ok("ab".to_string()));
