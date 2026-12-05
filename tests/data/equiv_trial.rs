@@ -23,3 +23,41 @@ pub fn optional_object(value: Option<serde_json::Value>) -> Vec<bool> {
         value.as_ref().is_some_and(|v| !v.is_null()),
     ]
 }
+
+pub fn last_seen(xs: Vec<i64>) -> i64 {
+    let mut x: i64 = 0;
+    for x_item in xs.iter().cloned() {
+        x = x_item;
+    }
+    x
+}
+
+pub fn last_pair(pairs: Vec<(i64, String)>) -> String {
+    let mut n: i64 = -1;
+    let mut s: String = "none".to_string();
+    for (n_item, s_item) in pairs.iter().cloned() {
+        n = n_item;
+        s = s_item.clone();
+        if n > 5 {
+            break;
+        }
+    }
+    format!("{}{}", n, s)
+}
+
+pub fn param_loop(mut x: i64, xs: Vec<i64>) -> i64 {
+    for x_item in xs.iter().cloned() {
+        x = x_item;
+    }
+    x
+}
+
+pub fn branch_prebound(flag: bool) -> i64 {
+    let mut i: i64 = 100;
+    if flag {
+        for i_item in 0..3 {
+            i = i_item;
+        }
+    }
+    i
+}
