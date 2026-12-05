@@ -99,7 +99,10 @@ def normalize_code(raw: str) -> str:
 
 
 def codes() -> dict[str, str]:
-    return dict(sorted(get_core().DIAGNOSTIC_CODES.items()))
+    from python2rust.contract import CODES
+
+    contract = {code: f"[contract, {sev}] {text}" for code, (sev, text) in CODES.items()}
+    return dict(sorted({**get_core().DIAGNOSTIC_CODES, **contract}.items()))
 
 
 def explain_doc(raw_code: str) -> dict[str, Any]:

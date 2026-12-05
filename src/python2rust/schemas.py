@@ -136,6 +136,30 @@ _DEFS: dict[str, Any] = {
             "todo_id": _STR_OR_NULL,
         }
     ),
+    "contract_side": {
+        "type": "object",
+        "properties": {
+            "source": {"enum": ["file", "crate", "command"]},
+            "path": {"type": "string"},
+            "openapi": _STR_OR_NULL,
+            "paths": _INT,
+            "operations": _INT,
+        },
+        "required": ["source", "path", "openapi", "paths", "operations"],
+    },
+    "contract_finding": _obj(
+        {
+            "code": {"type": "string", "pattern": "^PY2RS-C[0-9]{3}$"},
+            "severity": {"enum": ["error", "warning"]},
+            "operation": {
+                **_STR_OR_NULL,
+                "description": "`METHOD /path`, null for path-level findings.",
+            },
+            "message": {"type": "string"},
+            "python": {**_STR_OR_NULL, "description": "JSON pointer into the Python document."},
+            "rust": {**_STR_OR_NULL, "description": "JSON pointer into the Rust document."},
+        }
+    ),
     "rung": _obj(
         {
             "status": {"enum": ["pass", "fail", "skipped", "unverified"]},
@@ -262,6 +286,8 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                     "errors_by_category": {"type": "object", "additionalProperties": _INT},
                     "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/check_error"}},
                     "scratch_dir": _STR_OR_NULL,
+                    "dependencies": {"enum": ["custom", "default", "none"]},
+                    "notes": {"type": "array", "items": {"type": "string"}},
                 }
             ),
         },
@@ -447,6 +473,27 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "expectations_failed": {"type": "array", "items": {"type": "string"}},
             "baseline": {"type": ["object", "null"]},
             "files": {"type": "array", "items": {"type": "object"}},
+            "markdown": {"type": "string"},
+        },
+    ),
+    "contract": _head(
+        "contract",
+        {
+            "ok": {"type": "boolean"},
+            "python": {"$ref": "#/$defs/contract_side"},
+            "rust": {"$ref": "#/$defs/contract_side"},
+            "normalisation": {"type": "array", "items": {"type": "string"}},
+            "summary": _obj(
+                {
+                    "findings": _INT,
+                    "errors": _INT,
+                    "warnings": _INT,
+                    "operations_compared": _INT,
+                    "operations_identical": _INT,
+                    "by_code": {"type": "object", "additionalProperties": _INT},
+                }
+            ),
+            "findings": {"type": "array", "items": {"$ref": "#/$defs/contract_finding"}},
             "markdown": {"type": "string"},
         },
     ),

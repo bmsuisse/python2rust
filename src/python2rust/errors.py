@@ -22,3 +22,7 @@ class InternalError(Exception):
     def __init__(self, message: str, kind: str = "internal"):
         super().__init__(message)
         self.kind = kind
+
+
+class RustSideError(Exception):
+    """The Rust side could not produce what was asked of it (e.g. its OpenAPI hook failed): exit 4."""

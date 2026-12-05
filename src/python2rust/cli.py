@@ -21,10 +21,12 @@ from typing import Any, NoReturn
 
 from python2rust import __version__
 from python2rust.errors import (
+    EXIT_COMPILE,
     EXIT_INTERNAL,
     EXIT_OK,
     EXIT_USAGE,
     InternalError,
+    RustSideError,
     UsageError,
 )
 
@@ -207,6 +209,47 @@ def build_parser() -> argparse.ArgumentParser:
         help="project root holding .python2rust/ (default: .)",
     )
     _cargo_opts(p)
+
+    p = add(
+        "contract",
+        cmd_contract,
+        "diff the Python app's OpenAPI with the Rust port's (the oracle for FastAPI ports)",
+    )
+    p.add_argument(
+        "python",
+        metavar="PYTHON_OPENAPI.json",
+        help="app.openapi() of the Python app (.json or .json.gz)",
+    )
+    p.add_argument(
+        "rust",
+        metavar="RUST_CRATE_OR_OPENAPI.json",
+        help="the Rust side: an OpenAPI JSON file, or a crate directory",
+    )
+    p.add_argument(
+        "--rust-openapi-cmd",
+        metavar="CMD",
+        help="command printing the Rust OpenAPI JSON (run in the crate directory)",
+    )
+    p.add_argument(
+        "--bin",
+        metavar="NAME",
+        help="binary of the crate that takes --print-openapi (default: the package name)",
+    )
+    p.add_argument(
+        "--strict-422",
+        action="store_true",
+        help="also report FastAPI's Python-only 422 HTTPValidationError response",
+    )
+    p.add_argument(
+        "--ignore-operation-id", action="store_true", help="do not report operationId differences"
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=600,
+        metavar="SECONDS",
+        help="timeout for the Rust OpenAPI command (default 600)",
+    )
 
     p = add("explain", cmd_explain, "explain a diagnostic code: meaning, why, fix, before/after")
     p.add_argument("code", metavar="CODE", help="e.g. PY2RS001")
@@ -433,6 +476,20 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
     return Outcome(doc, code, text, None)
 
 
+def cmd_contract(args: argparse.Namespace) -> Outcome:
+    from python2rust import contract
+
+    doc, code = contract.contract_doc(
+        args.python, args.rust, command=args.rust_openapi_cmd, bin_name=args.bin,
+        timeout=args.timeout, strict_422=args.strict_422, ignore_operation_id=args.ignore_operation_id,
+    )  # fmt: skip
+    s = doc["summary"]
+    note = (
+        f"contract: {s['findings']} finding(s) ({s['errors']} error(s), {s['warnings']} warning(s))"
+    )
+    return Outcome(doc, code, doc["markdown"], note)
+
+
 def cmd_explain(args: argparse.Namespace) -> Outcome:
     from python2rust import explain
 
@@ -573,6 +630,8 @@ def main(argv: list[str] | None = None) -> int:
         return out.code
     except UsageError as exc:
         return _fail("usage", str(exc), EXIT_USAGE, as_json, quiet)
+    except RustSideError as exc:
+        return _fail("rust_openapi", str(exc), EXIT_COMPILE, as_json, quiet)
     except InternalError as exc:
         return _fail(exc.kind, str(exc), EXIT_INTERNAL, as_json, quiet)
     except BrokenPipeError:
