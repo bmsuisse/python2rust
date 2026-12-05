@@ -35,9 +35,6 @@ Derived material in this repository
    Written for this project. They describe py2many's behaviour and reimplement no
    py2many code; ideas are credited in the text.
 
-Provenance caveat: tests/cases/hello-wuffs.py carries no license header but its
-name suggests it follows an example from Google Wuffs (Apache-2.0). Upstream does
-not state its provenance; remove the file if that matters for your use.
 
 py2many license text (from py2many 0.9, LICENSE, verbatim)
 -----------------------------------------------------------

@@ -11,7 +11,7 @@ inputs are in `tests/data/py2many_cases/bug_repros/`, each a plain Python progra
 what py2many does to it. "Read" means found by reading the source only.
 
 Data produced by this mining: `src/python2rust/data/py2many_builtins.toml` (builtin/method/operator map),
-`tests/data/py2many_cases/` (py2many's 73 test programs as input, 39 reference outputs, `manifest.json`), and
+`tests/data/py2many_cases/` (py2many's 72 test programs as input, 39 reference outputs, `manifest.json`), and
 `tools/mine_py2many.py` (regenerates both from an unpacked py2many tree).
 
 ## 1. The analyses, one by one
@@ -266,7 +266,7 @@ source. The matching inputs are in `tests/data/py2many_cases/bug_repros/`.
 
 ## 4. The test corpus
 
-`tests/data/py2many_cases/manifest.json` lists for each of the 73 cases the constructs found by `ast` (async, try, class,
+`tests/data/py2many_cases/manifest.json` lists for each of the 72 cases the constructs found by `ast` (async, try, class,
 comprehension, walrus, match, lambda, global, generators, and more), the imports, a `plain_p0_p1` flag, the blockers that
 made it false, the reference Rust file if one exists, and whether `rustfmt` parses that reference. The flag means "no
 class, async, try, with, yield, global, nonlocal, match, walrus, starred, del, raise, decorator, py2many dialect import,
@@ -276,4 +276,3 @@ The `.py2many.rs` files are what py2many produced. They are not verified transla
 (`comment_unsupported`) contains placeholder text from py2many itself. Parsing under `rustfmt` says nothing about
 semantics: the same table that fills these files also produces the wrong output in section 2.
 
-`hello-wuffs.py` has no license header and its name suggests an example from Google Wuffs (Apache-2.0); see `NOTICE`.

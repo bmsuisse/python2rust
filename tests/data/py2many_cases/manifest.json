@@ -904,46 +904,6 @@
       "reference_parses": true
     },
     {
-      "name": "hello-wuffs",
-      "file": "hello-wuffs.py",
-      "sha256": "7ed76ca931fd2bb054f31baacc15c803a324c5e7dcdfec6be64d02ed606fc92b",
-      "lines": 59,
-      "py2many_path": "tests/cases/hello-wuffs.py",
-      "parse_ok": true,
-      "plain_p0_p1": false,
-      "blockers": [
-        "class",
-        "async",
-        "decorator",
-        "py2many-dialect"
-      ],
-      "constructs": [
-        "annotated",
-        "assert",
-        "async",
-        "augassign",
-        "bytes_literal",
-        "class",
-        "decorator",
-        "main_guard",
-        "py2many-dialect",
-        "while"
-      ],
-      "imports": [
-        "ctypes",
-        "dataclasses",
-        "io",
-        "py2many",
-        "pytest"
-      ],
-      "counts": {
-        "functions": 2,
-        "classes": 1
-      },
-      "expected_rust": null,
-      "reference_parses": null
-    },
-    {
       "name": "hello_world",
       "file": "hello_world.py",
       "sha256": "b3138b37a321e09bcf63f153f53904125cf46ccdff18faa191da78c69da96924",

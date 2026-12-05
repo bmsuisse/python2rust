@@ -1726,7 +1726,9 @@ def mine_cases(src: Path, out: Path, rustfmt: str | None) -> dict:
     for old in list(dest.glob("*.py")) + list(dest.glob("*.py2many.rs")):
         old.unlink()
     manifest_cases = []
-    for py in sorted(cases_src.glob("*.py")):
+    # Excluded on purpose: provenance unclear (name suggests an Apache-2.0 Google Wuffs example, no header).
+    skip = {"hello-wuffs"}
+    for py in sorted(p for p in cases_src.glob("*.py") if p.stem not in skip):
         name = py.stem
         text = py.read_text(encoding="utf-8")
         shutil.copyfile(py, dest / py.name)
