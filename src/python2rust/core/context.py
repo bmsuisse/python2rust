@@ -80,7 +80,10 @@ class ModelInfo:
     ir_fields: list = field(default_factory=list)  # ir.FieldDef copies, for subclasses
     newtype: RType | None = None
     source: str = "model"  # model | dataclass | typeddict | namedtuple
-    unchecked: bool = False  # constraints or validators that deserialisation does not enforce
+    unchecked: bool = False  # something Pydantic does is not translated (validators, options)
+    validated: bool = False  # constraints/transforms: a struct literal would skip them
+    config: object = None  # validation.ModelFlags, inherited by subclasses
+    inexact: bool = False  # parsing differs from Pydantic for some inputs (drift on a field)
     aliased: bool = False  # some field's wire name differs from its Python name
     binary: bool = False  # has bytes fields
 

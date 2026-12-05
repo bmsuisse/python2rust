@@ -801,6 +801,29 @@ pub fn value_at(v: &serde_json::Value, i: i64) -> Result<serde_json::Value, PyEr
     }
 }
 
+/// Python's definition of whitespace: Unicode White_Space plus the U+001C..U+001F separators.
+pub fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `s.strip()` / `lstrip()` / `rstrip()` without arguments.
+pub fn strip(s: &str) -> String {
+    s.trim_matches(is_space).to_string()
+}
+
+pub fn lstrip(s: &str) -> String {
+    s.trim_start_matches(is_space).to_string()
+}
+
+pub fn rstrip(s: &str) -> String {
+    s.trim_end_matches(is_space).to_string()
+}
+
+/// `s.split()`: runs of whitespace separate, no empty parts.
+pub fn split_whitespace(s: &str) -> Vec<String> {
+    s.split(is_space).filter(|p| !p.is_empty()).map(String::from).collect()
+}
+
 /// `str.casefold()`: upper- then lower-casing folds ß -> ss and ligatures like Python does.
 pub fn casefold(s: &str) -> String {
     s.to_uppercase().to_lowercase()
@@ -919,6 +942,186 @@ pub fn urlencode<K: AsRef<str>, V: std::fmt::Display, I: IntoIterator<Item = (K,
     encoded.join("&")
 }
 
+/// Pydantic (lax mode) validation of one model field: coercion, string transforms, constraints.
+/// Error texts follow Pydantic's wording but not its structure.
+#[cfg(feature = "pydantic")]
+pub mod pydantic {
+    use serde::de::{Deserialize, Deserializer, Error};
+    use serde_json::Value;
+
+    pub enum Rule {
+        Ge(f64),
+        Gt(f64),
+        Le(f64),
+        Lt(f64),
+        MultipleOf(f64),
+        MinLength(usize),
+        MaxLength(usize),
+        Pattern(&'static str),
+        Strip,
+        Lower,
+        Upper,
+    }
+
+    pub trait Field: Sized {
+        /// Pydantic's lax parsing from JSON.
+        fn parse(v: Value) -> Result<Self, String>;
+        fn apply(&mut self, rule: &Rule) -> Result<(), String>;
+    }
+
+    /// The body of a generated `deserialize_with` function.
+    pub fn field<'de, D: Deserializer<'de>, T: Field>(d: D, rules: &[Rule]) -> Result<T, D::Error> {
+        let mut out = T::parse(Value::deserialize(d)?).map_err(D::Error::custom)?;
+        for rule in rules {
+            out.apply(rule).map_err(D::Error::custom)?;
+        }
+        Ok(out)
+    }
+
+    fn number(x: f64, rule: &Rule) -> Result<(), String> {
+        let bad = |text: &str, bound: f64| Err(format!("Input should be {text} {bound}"));
+        match *rule {
+            Rule::Ge(b) if !(x >= b) => bad("greater than or equal to", b),
+            Rule::Gt(b) if !(x > b) => bad("greater than", b),
+            Rule::Le(b) if !(x <= b) => bad("less than or equal to", b),
+            Rule::Lt(b) if !(x < b) => bad("less than", b),
+            Rule::MultipleOf(b) if x % b != 0.0 => bad("a multiple of", b),
+            _ => Ok(()),
+        }
+    }
+
+    fn length(len: usize, what: &str, rule: &Rule) -> Result<(), String> {
+        match *rule {
+            Rule::MinLength(n) if len < n => Err(format!("{what} should have at least {n} items or characters")),
+            Rule::MaxLength(n) if len > n => Err(format!("{what} should have at most {n} items or characters")),
+            _ => Ok(()),
+        }
+    }
+
+    impl Field for i64 {
+        fn parse(v: Value) -> Result<Self, String> {
+            let invalid = || "Input should be a valid integer".to_string();
+            match v {
+                Value::Bool(b) => Ok(b as i64),
+                Value::Number(n) => match n.as_i64() {
+                    Some(i) => Ok(i),
+                    None => {
+                        let f = n.as_f64().ok_or_else(invalid)?;
+                        let fits = f.fract() == 0.0 && f >= -9.223372036854775e18 && f <= 9.223372036854775e18;
+                        if fits && n.is_f64() { Ok(f as i64) } else { Err(invalid()) }
+                    }
+                },
+                Value::String(s) => {
+                    let t = s.trim();
+                    let t = t.strip_suffix(".0").unwrap_or(t);
+                    let ok = !t.starts_with('_') && !t.ends_with('_') && !t.contains("__");
+                    t.replace('_', "").parse::<i64>().ok().filter(|_| ok).ok_or_else(invalid)
+                }
+                _ => Err(invalid()),
+            }
+        }
+
+        fn apply(&mut self, rule: &Rule) -> Result<(), String> {
+            number(*self as f64, rule)
+        }
+    }
+
+    impl Field for f64 {
+        fn parse(v: Value) -> Result<Self, String> {
+            let invalid = || "Input should be a valid number".to_string();
+            match v {
+                Value::Bool(b) => Ok(if b { 1.0 } else { 0.0 }),
+                Value::Number(n) => n.as_f64().ok_or_else(invalid),
+                Value::String(s) => s.trim().parse::<f64>().map_err(|_| invalid()),
+                _ => Err(invalid()),
+            }
+        }
+
+        fn apply(&mut self, rule: &Rule) -> Result<(), String> {
+            number(*self, rule)
+        }
+    }
+
+    impl Field for bool {
+        fn parse(v: Value) -> Result<Self, String> {
+            let invalid = || "Input should be a valid boolean".to_string();
+            match v {
+                Value::Bool(b) => Ok(b),
+                Value::Number(n) => match n.as_f64() {
+                    Some(x) if x == 0.0 => Ok(false),
+                    Some(x) if x == 1.0 => Ok(true),
+                    _ => Err(invalid()),
+                },
+                Value::String(s) => match s.to_ascii_lowercase().as_str() {
+                    "true" | "t" | "yes" | "y" | "on" | "1" => Ok(true),
+                    "false" | "f" | "no" | "n" | "off" | "0" => Ok(false),
+                    _ => Err(invalid()),
+                },
+                _ => Err(invalid()),
+            }
+        }
+
+        fn apply(&mut self, _rule: &Rule) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    impl Field for String {
+        fn parse(v: Value) -> Result<Self, String> {
+            match v {
+                Value::String(s) => Ok(s),
+                _ => Err("Input should be a valid string".to_string()),
+            }
+        }
+
+        fn apply(&mut self, rule: &Rule) -> Result<(), String> {
+            match rule {
+                Rule::Strip => *self = super::strip(self),
+                Rule::Lower => *self = self.to_lowercase(),
+                Rule::Upper => *self = self.to_uppercase(),
+                Rule::Pattern(p) => {
+                    #[cfg(feature = "regex")]
+                    if super::re::search(p, self).map_err(|e| e.message)?.is_none() {
+                        return Err(format!("String should match pattern '{p}'"));
+                    }
+                    #[cfg(not(feature = "regex"))]
+                    return Err(format!("pattern '{p}' needs the regex feature"));
+                }
+                other => length(self.chars().count(), "String", other)?,
+            }
+            Ok(())
+        }
+    }
+
+    impl<T: Field> Field for Option<T> {
+        fn parse(v: Value) -> Result<Self, String> {
+            if v.is_null() { Ok(None) } else { T::parse(v).map(Some) }
+        }
+
+        fn apply(&mut self, rule: &Rule) -> Result<(), String> {
+            self.as_mut().map_or(Ok(()), |v| v.apply(rule))
+        }
+    }
+
+    impl<T: Field> Field for Vec<T> {
+        fn parse(v: Value) -> Result<Self, String> {
+            match v {
+                Value::Array(items) => items.into_iter().map(T::parse).collect(),
+                _ => Err("Input should be a valid list".to_string()),
+            }
+        }
+
+        fn apply(&mut self, rule: &Rule) -> Result<(), String> {
+            length(self.len(), "List", rule)
+        }
+    }
+
+    /// A required field of any type: a missing key is an error even for `Option`.
+    pub fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+        T::deserialize(d)
+    }
+}
+
 /// `pytest.approx(expected, rel, abs)`: |actual - expected| <= max(rel * |expected|, abs).
 pub fn approx_eq(actual: f64, expected: f64, rel: f64, abs: f64) -> bool {
     if actual == expected {
@@ -1021,6 +1224,45 @@ mod b64_tests {
         assert_eq!(b64::urlsafe_encode(b"hello?>"), b"aGVsbG8_Pg==");
         assert_eq!(b64::decode(b"aGVsbG8/Pg==").unwrap(), b"hello?>");
         assert!(b64::decode(b"!!").is_err());
+    }
+}
+
+#[cfg(all(test, feature = "pydantic"))]
+mod pydantic_tests {
+    use super::pydantic::{field, Rule};
+    use serde_json::json;
+
+    fn run<T: super::pydantic::Field>(v: serde_json::Value, rules: &[Rule]) -> Result<T, String> {
+        field::<serde_json::Value, T>(v, rules).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn lax_coercion_follows_pydantic() {
+        for good in [json!(5), json!("5"), json!(" 5 "), json!(5.0), json!("5.0")] {
+            assert_eq!(run::<i64>(good.clone(), &[]), Ok(5), "{good}");
+        }
+        assert_eq!((run::<i64>(json!("1_000"), &[]), run::<i64>(json!(true), &[])), (Ok(1000), Ok(1)));
+        for bad in [json!("x"), json!(5.5), json!(null), json!([]), json!(1e30), json!("_1")] {
+            assert!(run::<i64>(bad.clone(), &[]).is_err(), "{bad}");
+        }
+        assert_eq!((run::<f64>(json!("2.5"), &[]), run::<f64>(json!(2), &[])), (Ok(2.5), Ok(2.0)));
+        assert_eq!((run::<bool>(json!("YES"), &[]), run::<bool>(json!(0), &[])), (Ok(true), Ok(false)));
+        assert!(run::<bool>(json!("maybe"), &[]).is_err() && run::<bool>(json!(2), &[]).is_err());
+        assert!(run::<String>(json!(1), &[]).is_err());
+        assert_eq!(run::<Option<i64>>(json!(null), &[Rule::Ge(1.0)]), Ok(None));
+        assert_eq!(run::<Vec<i64>>(json!(["1", 2]), &[]), Ok(vec![1, 2]));
+    }
+
+    #[test]
+    fn constraints_and_transforms_apply_in_order() {
+        assert!(run::<i64>(json!(0), &[Rule::Ge(1.0)]).is_err() && run::<i64>(json!(60), &[Rule::Le(60.0)]).is_ok());
+        assert!(run::<i64>(json!(60), &[Rule::Lt(60.0)]).is_err() && run::<i64>(json!(1), &[Rule::Gt(1.0)]).is_err());
+        assert!(run::<i64>(json!(7), &[Rule::MultipleOf(5.0)]).is_err());
+        let rules = [Rule::Strip, Rule::MinLength(1)];
+        assert!(run::<String>(json!("   "), &rules).is_err());
+        assert_eq!(run::<String>(json!(" Ab "), &[Rule::Strip, Rule::Lower]), Ok("ab".to_string()));
+        assert_eq!(run::<String>(json!("ab"), &[Rule::Upper, Rule::MaxLength(2)]), Ok("AB".to_string()));
+        assert!(run::<Vec<String>>(json!(["a", "b", "c"]), &[Rule::MaxLength(2)]).is_err());
     }
 }
 

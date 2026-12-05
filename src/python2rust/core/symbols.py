@@ -27,6 +27,7 @@ class ModuleSymbols:
     consts: dict[str, ConstInfo] = field(default_factory=dict)
     exceptions: dict[str, str | None] = field(default_factory=dict)
     aliases: dict[str, RType] = field(default_factory=dict)
+    alias_meta: dict[str, list] = field(default_factory=dict)  # Annotated metadata of aliases
     types: set[str] = field(default_factory=set)  # Rust type names defined in this module
     lit_enums: dict[str, dict[object, str]] = field(default_factory=dict)
     unions: dict[str, list[tuple[str, RType]]] = field(default_factory=dict)
@@ -116,6 +117,7 @@ def export_symbols(ctx: Ctx, module: ir.Module, project: ProjectContext) -> Modu
         consts=mine(ctx.consts),
         exceptions=mine(ctx.exceptions),
         aliases=mine(ctx.aliases),
+        alias_meta=mine(ctx.alias_meta),
         types=types,
         lit_enums=dict(ctx.lit_enums),
         unions=dict(ctx.unions),

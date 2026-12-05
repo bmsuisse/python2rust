@@ -19,6 +19,7 @@ from .raises import BUILTIN_PARENTS, kind_ref
 from .rtypes import MAP, SET, STR, RType, T, option
 from .schema import ANNOTATED_TYPES, field_items
 from .types import ENUM_DERIVES, TypeMapper, dotted
+from .validation import FieldPlan, ModelFlags, plan_field, read_config
 
 ENUM_BASES = {"Enum", "StrEnum", "IntEnum", "IntFlag", "Flag", "ReprEnum"}
 CONSTRAINTS = (
@@ -239,37 +240,11 @@ def _enum_value(node: ast.expr, member: str, is_str: bool, counter: int) -> str 
 
 
 # -- structs ------------------------------------------------------------------------------
-@dataclass
-class _Flags:
-    forbid: bool = False
-    populate_by_name: bool = False
-    total: bool = True
-
-
-def _config_flags(node: ast.ClassDef) -> _Flags:
-    total = not any(
-        k.arg == "total" and isinstance(k.value, ast.Constant) and k.value.value is False
-        for k in node.keywords
-    )
-    flags = _Flags(total=total)
-    for stmt in node.body:
-        if isinstance(stmt, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets
-        ):
-            kws = (
-                {k.arg: k.value for k in stmt.value.keywords}
-                if isinstance(stmt.value, ast.Call)
-                else {}
-            )
-            extra, pbn = kws.get("extra"), kws.get("populate_by_name")
-            flags.forbid = isinstance(extra, ast.Constant) and extra.value == "forbid"
-            flags.populate_by_name = isinstance(pbn, ast.Constant) and bool(pbn.value)
-    return flags
-
-
 def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list[ir.Item]:
     info = ctx.models[node.name]
-    flags = _config_flags(node)
+    parents = [ctx.models[b] for b in _bases(node) if b in ctx.models and ctx.models[b] is not info]
+    inherited = next((p.config for p in parents if isinstance(p.config, ModelFlags)), None)
+    flags = info.config = read_config(node, inherited)
     fields: list[ir.FieldDef] = []
     extra: list[ir.Item] = []
     for base in _bases(node):  # inherited fields come first, like in Python
@@ -304,23 +279,21 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
             )
     info.ir_fields = list(fields)
     info.source = kind
+    if flags.problems:
+        info.unchecked = True
+        extra += [
+            todo_item(ctx, "PY2RS018", node, f"{node.name}: {p}", "config") for p in flags.problems
+        ]
+    info.unchecked = info.unchecked or any(p.unchecked for p in parents)
+    info.validated = info.validated or any(p.validated for p in parents)
+    info.inexact = info.inexact or any(p.inexact for p in parents)
     info.unchecked = info.unchecked or any(
         isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)
         and any(_tail(d) in VALIDATORS - {"property"} for d in s.decorator_list)
         for s in node.body
     )
     info.binary = any("Vec<u8>" in f.ty.rust() for f in fields)
-    info.aliased = any(
-        a.name == "serde" and any(k in ("rename", "alias") for k, _ in a.args)
-        for f in fields
-        for a in f.attrs
-    )
-    for base in _bases(node):
-        parent = ctx.models.get(base)
-        if parent and parent is not info:
-            info.unchecked = info.unchecked or parent.unchecked
-    if kind == "model":
-        ctx.col.drift("PY2RS043", node, "strict deserialisation of models")
+    info.aliased = info.aliased or any(p.aliased for p in parents)
     attrs = [ir.Attribute("serde", [("deny_unknown_fields", None)])] if flags.forbid else []
     derives = ["Debug", "Clone", "Serialize", "Deserialize"]
     if ctx.cfg.schema_enabled and node.name in ctx.cfg.query_models:
@@ -378,7 +351,7 @@ def _field(
     info: ModelInfo,
     struct: str,
     stmt: ast.AnnAssign,
-    flags: _Flags,
+    flags: ModelFlags,
     kind: str,
     attr: str = "schema",
 ) -> tuple[ir.FieldDef, list[ir.Item]] | None:
@@ -391,7 +364,6 @@ def _field(
         return None
     ty, meta = mapper.map_meta(stmt.annotation, f"{struct}_{py}")
     kw: dict[str, ast.expr] = {}
-    notes: list[str] = []
     for name in (
         n.id
         for n in ast.walk(stmt.annotation)
@@ -399,14 +371,15 @@ def _field(
     ):
         meta = [*ctx.alias_meta[name], *meta]
         break
+    unknown: list[str] = []
     for m in meta:
         call = _field_call(m) or _constraint_call(m)
         if call:
             kw.update({k.arg: k.value for k in call.keywords if k.arg})
             if _tail(call) in ANNOTATED_TYPES and call.args:
                 kw[ANNOTATED_TYPES[_tail(call)]] = call.args[0]
-        else:
-            notes.append(ast.unparse(m))
+        elif not (isinstance(m, ast.Constant) and isinstance(m.value, str)):
+            unknown.append(ast.unparse(m))
     call = _field_call(stmt.value)
     if call:
         kw.update({k.arg: k.value for k in call.keywords if k.arg})
@@ -443,37 +416,105 @@ def _field(
     schema_attr: list[ir.Attribute] = []
     if isinstance(kw.get("description"), ast.Constant):
         docs.append(str(_const(kw["description"])))
-    constraints = [f"{k}={ast.unparse(kw[k])}" for k in CONSTRAINTS if k in kw] + notes
-    info.unchecked = info.unchecked or bool(constraints)
     if ctx.cfg.schema_enabled:
         items, _ = field_items(ty, kw, default)
         if items:
             schema_attr.append(ir.Attribute(attr, items))
-        if constraints:
-            ctx.col.diag(
-                "PY2RS049",
-                stmt,
-                f"{struct}.{py}: {', '.join(constraints)} (schema only, not validated)",
-                severity="info",
-                construct=py,
-            )
-    elif constraints:
-        docs.append("constraints (not enforced): " + ", ".join(constraints))
-        ctx.col.diag("PY2RS017", stmt, f"{struct}.{py}: {', '.join(constraints)}", construct=py)
     if _const(kw.get("exclude")):
         attrs.append(("skip_serializing", None))
     rust = snake(py)
-    alias = kw.get("alias")
-    wire = alias.value if isinstance(alias, ast.Constant) and isinstance(alias.value, str) else py
-    if wire != wire_name(rust):
-        attrs.insert(0, ("rename", wire))
-        if wire != py and flags.populate_by_name:
-            attrs.insert(1, ("alias", py))
+    if kind == "model":
+        has_default = default is not None or factory is not None or optional_by_absence
+        plan = plan_field(ty, stmt.annotation, kw, unknown, flags, has_default, ctx.cfg.i64_models)
+        extra += _enforce(ctx, info, struct, py, rust, ty, stmt, plan, attrs)
+    elif unknown or any(k in kw for k in NOT_ENFORCED_OUTSIDE_PYDANTIC):
+        ctx.col.diag(
+            "PY2RS017",
+            stmt,
+            f"{struct}.{py}: constraints are not enforced for a {kind}",
+            construct=py,
+        )
+    _aliases(ctx, info, py, rust, kw, flags, attrs)
     info.fields[py] = FieldInfo(py, rust, ty, default_expr)
     serde = [ir.Attribute("serde", attrs)] if attrs else []
     return ir.FieldDef(
         rust, ty, docs, serde + schema_attr, span=ir.span_of(stmt, ctx.col.file)
     ), extra
+
+
+NOT_ENFORCED_OUTSIDE_PYDANTIC = ("ge", "gt", "le", "lt", "min_length", "max_length", "pattern")
+
+
+def _enforce(
+    ctx: Ctx,
+    info: ModelInfo,
+    struct: str,
+    py: str,
+    rust: str,
+    ty: RType,
+    stmt: ast.AnnAssign,
+    plan: FieldPlan,
+    attrs: list[ir.Arg],
+) -> list[ir.Item]:
+    """Turn a field plan into `deserialize_with`, TODOs and drift entries."""
+    items: list[ir.Item] = []
+    problems = list(plan.problems)
+    needs_runtime = plan.validator or plan.required_option
+    if needs_runtime and ctx.cfg.vendor_runtime:
+        problems.append("field validation needs the python2rust-rt feature pydantic (not vendored)")
+        needs_runtime = False
+    if needs_runtime:
+        ctx.features.add("pydantic")
+        if plan.validator:
+            name = f"check_{wire_name(snake(struct))}_{wire_name(rust)}"
+            attrs.append(("deserialize_with", name))
+            items.append(ir.Validator(name, ty, plan.rules, span=ir.span_of(stmt, ctx.col.file)))
+        else:
+            attrs.append(("deserialize_with", "rt::pydantic::required"))
+    for problem in problems:
+        info.unchecked = True
+        items.append(todo_item(ctx, "PY2RS017", stmt, f"{struct}.{py}: {problem}", "constraint"))
+    info.inexact = info.inexact or bool(plan.drift)
+    for code, text in plan.drift:
+        ctx.col.diag(code, stmt, f"{struct}.{py}: {text}", severity="info", construct=py)
+    info.validated = info.validated or plan.constrained
+    return items
+
+
+def _aliases(
+    ctx: Ctx,
+    info: ModelInfo,
+    py: str,
+    rust: str,
+    kw: dict[str, ast.expr],
+    flags: ModelFlags,
+    attrs: list[ir.Arg],
+) -> None:
+    """Pydantic validates by alias but dumps by field name (unless `by_alias`, the FastAPI way)."""
+
+    def text(key: str) -> str | None:
+        value = _const(kw.get(key))
+        return value if isinstance(value, str) else None
+
+    alias = text("alias")
+    read = text("validation_alias") or alias
+    by_alias = ctx.cfg.profile == "fastapi"
+    deserialize = read or py
+    serialize = (text("serialization_alias") or alias or py) if by_alias else py
+    plain = wire_name(rust)
+    if deserialize == serialize:
+        if deserialize != plain:
+            attrs.insert(0, ("rename", deserialize))
+    else:
+        pair = tuple(
+            (k, v)
+            for k, v in (("deserialize", deserialize), ("serialize", serialize))
+            if v != plain
+        )
+        attrs.insert(0, ("rename", pair))
+    if read and read != py and flags.populate_by_name:
+        attrs.insert(1, ("alias", py))
+    info.aliased = info.aliased or any(a != py for a in (read, text("serialization_alias")) if a)
 
 
 def _emptyish(node: ast.expr | None, ty: RType) -> bool:

@@ -338,7 +338,8 @@ class Ident:
     name: str
 
 
-AttrValue = str | int | float | bool | RType | Ident  # str is a quoted string literal
+# str is a quoted string literal; a tuple is a nested list: `rename(serialize = "a")`
+AttrValue = str | int | float | bool | RType | Ident | tuple
 Arg = tuple[str, AttrValue | None]  # (key, value) or (flag, None)
 
 
@@ -537,6 +538,15 @@ class ModItem(Node):
 
 
 @dataclass
+class Validator(Node):
+    """A generated `deserialize_with` function applying Pydantic's rules (rt::pydantic)."""
+
+    name: str
+    ty: RType
+    rules: list[tuple[str, int | float | str | None]] = field(default_factory=list)
+
+
+@dataclass
 class TodoItem(Node):
     """A TODO in item position (Rust has no todo!() there): rendered as a line comment."""
 
@@ -548,7 +558,18 @@ class CommentItem(Node):
     lines: list[str]
 
 
-Item = Struct | EnumDef | Function | Const | TypeAlias | TodoItem | CommentItem | ClassDef | ModItem
+Item = (
+    Struct
+    | EnumDef
+    | Function
+    | Const
+    | TypeAlias
+    | TodoItem
+    | CommentItem
+    | ClassDef
+    | ModItem
+    | Validator
+)
 
 
 @dataclass

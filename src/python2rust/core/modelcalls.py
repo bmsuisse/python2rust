@@ -49,7 +49,10 @@ class ModelCalls(CallLowerer):
             )
         if len(node.args) != 1 or node.keywords:
             raise Unsupported("PY2RS019", f"{attr}() with options", node)
-        self.drift("PY2RS043", node, f"{attr}() is strict where Pydantic coerces")
+        if model.inexact:  # some field of the model is not validated exactly like Pydantic
+            self.drift(
+                "PY2RS043", node, f"{model.rust}.{attr}() differs from Pydantic for some inputs"
+            )
         arg = self.expr(node.args[0])
         if attr == "model_validate_json":
             fn, source = "serde_json::from_str", self.as_str(arg)
@@ -114,8 +117,11 @@ class ModelCalls(CallLowerer):
             isinstance(mode, ast.Constant) and mode.value in ("json", "python")
         ):
             raise Unsupported("PY2RS019", f"{attr}() with a computed mode", node)
-        if model.aliased and by_alias is not True:
-            raise Unsupported("PY2RS019", f"{attr}() without by_alias on an aliased model", node)
+        wants_alias = self.ctx.cfg.profile == "fastapi"  # how the struct serialises
+        if model.aliased and bool(by_alias) != wants_alias:
+            raise Unsupported(
+                "PY2RS019", f"{attr}(by_alias={bool(by_alias)}) on this aliased model", node
+            )
         if model.binary:
             raise Unsupported("PY2RS019", f"{attr}() of bytes fields (base64 vs array)", node)
         message = f"{SERIALISABLE} model"
