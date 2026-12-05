@@ -164,3 +164,9 @@ def test_subclass_of_a_drifting_model_is_not_clean() -> None:
     source = MODEL + "    n: int = 1\n\n\nclass Sub(A):\n    extra: str = 'e'\n"
     assert translate_source(source, "m.py").stats["models_clean"] == 0
     assert translate_source(source, "m.py", Config(i64_models=True)).stats["models_clean"] == 2
+
+
+def test_frozen_models_only_fail_where_they_are_assigned() -> None:
+    result = translate_source((DATA / "neg_frozen_assign.py").read_text(), "m.py")
+    assert [t.code for t in result.todos] == ["PY2RS018", "PY2RS018"]
+    assert result.stats["functions_clean"] == 1  # `reading` is fine

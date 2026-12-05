@@ -24,8 +24,6 @@ from python2rust.core import translate_source
 PROGRAMS = DATA / "programs"
 # program -> the review item whose fix makes it match (strict xfail until then)
 KNOWN_FAILING: dict[str, str] = {
-    "09_model_setattr": "6 attribute assignment needs let mut",
-    "10_setattr_variants": "6 attribute assignment needs let mut",
     "21_async": "7 held coroutines",
     "23_array_as_model": "4 models reject arrays",
 }

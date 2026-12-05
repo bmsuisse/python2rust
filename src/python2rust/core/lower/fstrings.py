@@ -119,4 +119,23 @@ def joined(lw: Lowerer, node: ast.JoinedStr) -> ir.RExpr:
     if not args:
         literal = "".join(str(p.value) for p in node.values if isinstance(p, ast.Constant))
         return ir.lit("str", literal, STR)
+    if len(args) > 1 and any(isinstance(n, ir.Ref) and n.mut for n in ir.walk(args)):
+        return _sequenced(text, args)
     return ir.Macro(name="format", args=args, template="".join(text), ty=STR)
+
+
+def _sequenced(text: list[str], args: list[ir.RExpr]) -> ir.RExpr:
+    """`format!` borrows all its arguments at once, which a `&mut` argument cannot share. Python
+    evaluates the fields left to right, so each one is formatted into its own String first."""
+    holes = [i for i, t in enumerate(text) if t.startswith("{") and not t.startswith("{{")]
+    stmts: list[ir.RStmt] = []
+    temps: list[ir.RExpr] = []
+    for n, (hole, arg) in enumerate(zip(holes, args, strict=True)):
+        name = f"field_{n}"
+        stmts.append(
+            ir.Let(ir.PVar(name), None, ir.Macro(name="format", args=[arg], template=text[hole]))
+        )
+        temps.append(ir.Var(name=name, ty=STR))
+        text[hole] = "{}"
+    done = ir.Macro(name="format", args=temps, template="".join(text), ty=STR)
+    return ir.BlockX(stmts=stmts, tail=done, ty=STR)

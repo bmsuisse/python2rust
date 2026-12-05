@@ -185,5 +185,5 @@ def analyze(fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -> Ana
         (out.leaky_for if leaks else out.hoist).add(name)
         if name not in w.for_targets and any(p in w.try_ids for p in first):
             out.hoist_default.add(name)  # rustc cannot see that a break skips the assignment
-    out.mutated = out.reassigned | out.method_mut
+    out.mutated = out.reassigned | out.method_mut | out.attr_mut
     return out

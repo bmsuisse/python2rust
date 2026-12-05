@@ -36,7 +36,7 @@ KNOWN_KWARGS = frozenset(NUMERIC_RULES) | frozenset(LENGTH_RULES) | frozenset(TR
 }  # fmt: skip
 SCALARS = ("i64", "f64", "bool", "String")
 BENIGN_CONFIG = frozenset(
-    {"frozen", "from_attributes", "arbitrary_types_allowed", "title", "protected_namespaces",
+    {"from_attributes", "arbitrary_types_allowed", "title", "protected_namespaces",
      "defer_build", "use_attribute_docstrings", "json_schema_extra", "use_enum_values", "validate_by_alias"}
 )  # fmt: skip
 CONFIG_TRANSFORMS = {
@@ -71,6 +71,7 @@ class ModelFlags:
     populate_by_name: bool = False
     total: bool = True
     strict: bool = False
+    frozen: bool = False  # assignment to a field raises in Python
     str_rules: dict[str, ast.expr] = field(default_factory=dict)  # applied to every str field
     problems: list[str] = field(default_factory=list)  # model_config options not translated
 
@@ -121,6 +122,8 @@ def _config_key(flags: ModelFlags, key: str, value: ast.expr) -> None:
         flags.populate_by_name = bool(literal)
     elif key == "strict":
         flags.strict = bool(literal)
+    elif key == "frozen":
+        flags.frozen = bool(literal)
     elif key in CONFIG_TRANSFORMS:
         flags.str_rules[CONFIG_TRANSFORMS[key]] = value
     elif key in CONFIG_LENGTHS:

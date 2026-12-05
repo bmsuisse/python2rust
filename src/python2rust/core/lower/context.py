@@ -83,6 +83,7 @@ class ModelInfo:
     unchecked: bool = False  # something Pydantic does is not translated (validators, options)
     validated: bool = False  # constraints/transforms: a struct literal would skip them
     config: object = None  # validation.ModelFlags, inherited by subclasses
+    frozen: bool = False  # attribute assignment raises in Python (frozen model/dataclass)
     dirty: bool = False  # not clean: a TODO or unenforced behaviour (subclasses inherit it)
     inexact: bool = False  # parsing differs from Pydantic for some inputs (drift on a field)
     aliased: bool = False  # some field's wire name differs from its Python name

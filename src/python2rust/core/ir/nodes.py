@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .rtypes import UNIT, UNKNOWN, RType
@@ -621,6 +623,17 @@ def method(
 def rt(name: str, *args: RExpr, ty: RType = UNKNOWN) -> Call:
     """Call into the python2rust-rt runtime crate (imported as `rt`)."""
     return Call(func=Path(path=f"rt::{name}"), args=list(args), ty=ty)
+
+
+def walk(node: object) -> Iterator[object]:
+    """Every IR node below `node` (and `node` itself), depth first."""
+    if isinstance(node, list | tuple):
+        for item in node:
+            yield from walk(item)
+    elif dataclasses.is_dataclass(node) and not isinstance(node, type):
+        yield node
+        for f in dataclasses.fields(node):
+            yield from walk(getattr(node, f.name))
 
 
 def is_place(e: RExpr) -> bool:

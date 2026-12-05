@@ -62,6 +62,15 @@ def _bases(node: ast.ClassDef) -> list[str]:
     return [dotted(b).split(".")[-1] for b in node.bases]
 
 
+def _frozen_dataclass(node: ast.ClassDef) -> bool:
+    return any(
+        isinstance(d, ast.Call)
+        and _tail(d) == "dataclass"
+        and any(k.arg == "frozen" and _const(k.value) is True for k in d.keywords)
+        for d in node.decorator_list
+    )
+
+
 def _is_dataclass(node: ast.ClassDef) -> bool:
     return any(_tail(d) == "dataclass" for d in node.decorator_list)
 
@@ -280,6 +289,7 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
             )
     info.ir_fields = list(fields)
     info.source = kind
+    info.frozen = flags.frozen or any(p.frozen for p in parents) or _frozen_dataclass(node)
     if flags.problems:
         info.unchecked = True
         extra += [
