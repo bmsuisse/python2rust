@@ -116,14 +116,24 @@ def needs_equiv(a: dict[str, Any]) -> bool:
 def done_command(unit_id: str, answers: dict[str, Any]) -> str:
     """The exact `done` call for a unit; it carries `--run-python` when the tier needs equivalence
     and the human allowed it (the flag, given at run time, is what lets Python run)."""
-    flag = " --run-python" if needs_equiv(answers) else ""
-    return f"python2rust done {shlex.quote(unit_id)} --project .{flag} --json"
+    flag = ["--run-python"] if needs_equiv(answers) else []
+    return sh("python2rust", "done", unit_id, "--project", ".", *flag, "--json")
+
+
+def sh(*argv: str) -> str:
+    """One shell-safe command line: every word goes through shlex.quote."""
+    return shlex.join(argv)
+
+
+def _path(p: str) -> str:
+    """A project path as a command argument; never something an option parser reads as a flag."""
+    return "./" + p if p.startswith("-") else p
 
 
 def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str, str]]:
-    files = " ".join(shlex.quote(f) for f in u["files"])
+    files = [_path(f) for f in u["files"]]
     crate = f"rust/{a['crate_name']}"
-    cfg = f"--project . --config {CONFIG}"
+    cfg = ["--project", ".", "--config", CONFIG]
     flags = agent_flags(a)
     if flags and a["budget_tokens"]:
         flags += ["--budget-tokens", str(a["budget_tokens"])]
@@ -135,24 +145,24 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
         if equiv
         else {"draft": "check", "verified": "check", "production": "test"}[a["output_tier"]]
     )
-    vflags = ""
+    vflags: list[str] = []
     if equiv:
         compare = "strict" if a["equivalence"] == "strict" else "functional"
-        vflags = f" --run-python --compare {compare}" + (
-            " " + " ".join(flags) if a["equivalence"] == "functional-judge" else ""
-        )
-    deps = f" --deps-from {crate}/Cargo.toml" if (root / crate / "Cargo.toml").is_file() else ""
-    patch_flag = " --run-python" if a["run_python"] == "yes" else ""
+        vflags = ["--run-python", "--compare", compare]
+        vflags += flags if a["equivalence"] == "functional-judge" else []
+    deps = ["--deps-from", f"{crate}/Cargo.toml"] if (root / crate / "Cargo.toml").is_file() else []
+    patch_flag = ["--run-python"] if a["run_python"] == "yes" else []
+    sources = [x for f in files for x in ("--source", f)]
     return [
         {"step": "port", "purpose": "translate, compile and repair into the crate"
          + ("" if flags else " (no backend: a dry run that lists the repair tasks for you)"),
-         "command": f"python2rust port {files} -o {crate} {cfg} {' '.join(flags)} --json".replace("  ", " ")},
+         "command": sh("python2rust", "port", *files, "-o", crate, *cfg, *flags, "--json")},
         {"step": "todos", "purpose": "the work list; needs_review ones are for a human",
-         "command": f"python2rust todos {files} {cfg} --json"},
+         "command": sh("python2rust", "todos", *files, *cfg, "--json")},
         {"step": "apply", "purpose": "store the fix for one todo (never edit generated Rust)",
-         "command": f"python2rust apply TODO_ID --patch FILE {' '.join('--source ' + shlex.quote(f) for f in u['files'])} {cfg}{deps}{patch_flag} --json"},
+         "command": sh("python2rust", "apply", "TODO_ID", "--patch", "FILE", *sources, *cfg, *deps, *patch_flag, "--json")},
         {"step": "verify", "purpose": f"run the ladder up to `{level}`",
-         "command": f"python2rust verify {files} --level {level} {cfg}{deps}{vflags} --json"},
+         "command": sh("python2rust", "verify", *files, "--level", level, *cfg, *deps, *vflags, "--json")},
         {"step": "done", "purpose": "record the unit as done if the required rungs pass",
          "command": done_command(u["id"], a)},
     ]  # fmt: skip
@@ -247,11 +257,17 @@ def _unit_section(u: dict[str, Any], b: dict[str, Any]) -> list[str]:
     return lines
 
 
+def longest_backticks(text: str) -> int:
+    return max((len(m) for m in re.findall(r"`+", text)), default=0)
+
+
 def markdown(u: dict[str, Any], b: dict[str, Any]) -> str:
     lines = [f"# Next unit: {u['id']} ({b['remaining']} unit(s) left including this one)", ""]
     lines += _unit_section(u, b)[2:]
     lines += ["### Commands (run from the project root)", ""]
-    lines += [f"{i}. {c['purpose']}: `{c['command']}`" for i, c in enumerate(b["commands"], 1)]
+    for i, c in enumerate(b["commands"], 1):
+        fence = "`" * max(3, longest_backticks(c["command"]) + 1)
+        lines += [f"{i}. {c['purpose']}:", "", f"{fence}sh", c["command"], fence, ""]
     lines += ["", "### Acceptance", *(f"- {x}" for x in b["acceptance"]), ""]
     return "\n".join(lines)
 

@@ -347,7 +347,7 @@ def agent_flags(v: dict[str, Any]) -> list[str]:
         return []
     flags = ["--agent", v["backend"]]
     if v["backend"] == "cmd":
-        flags += ["--agent-cmd", json.dumps(v["agent_cmd"])]
+        flags += ["--agent-cmd", v["agent_cmd"]]
     elif v["model"]:
         flags += ["--model", v["model"]]
     return flags

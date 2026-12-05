@@ -281,3 +281,123 @@ def test_mcp_mark_done_never_passes_run_python(tmp_path, monkeypatch):
     r = _mcp(tmp_path, allow_compile=True)("mark_done", {"unit": "m"})
     assert r["recorded"] is True and r["tier"] == "compiled"
     assert not seen.get("run_python")
+
+
+# --- (11) every value in a command is shell-quoted ---------------------------------------------------
+
+HOSTILE_STEMS = [
+    "a b",
+    "q'uo\"te",
+    "$(touch PWN)",
+    "`touch PWN`",
+    "semi;colon",
+    "amp&pipe|x",
+    "new\nline",
+    "glob*?[x]",
+    "~tilde #hash",
+]
+HOSTILE_ANSWERS = {
+    "backend": "cmd",
+    "agent_cmd": "my agent --flag 'x'; $(touch PWN) `touch PWN` \"q\"\nline2",
+    "budget_tokens": 7,
+    "budget_seconds": 9,
+    "output_tier": "verified",
+    "run_python": "yes",
+}
+
+
+def unquoted_metachars(cmd: str) -> list[str]:
+    """Shell metacharacters outside quotes (shlex.quote only uses single quotes, and double quotes
+    around a lone apostrophe)."""
+    bad, state = [], None
+    for ch in cmd:
+        if state is None:
+            if ch in "'\"":
+                state = ch
+            elif ch in "$`;&|<>()*?[]{}~#!\\\n":
+                bad.append(ch)
+        elif ch == state:
+            state = None
+        elif state == '"' and ch in "$`\\!":
+            bad.append(ch)
+    return bad
+
+
+def test_every_command_in_the_brief_survives_a_hostile_project(tmp_path):
+    import subprocess
+
+    from python2rust.workflow import brief
+
+    files = {f"{stem}.py": "def f(a: int) -> int:\n    return a\n" for stem in HOSTILE_STEMS}
+    proj = make(tmp_path / "proj", files, **HOSTILE_ANSWERS)
+    plan = json.loads((proj / ".python2rust" / "plan.json").read_text(encoding="utf-8"))
+    answers = state(proj)["answers"]
+    assert len(plan["units"]) == len(HOSTILE_STEMS)
+    out = tmp_path / "out"
+    out.mkdir()
+    for u in plan["units"]:
+        cmds = {c["step"]: c["command"] for c in brief.commands(u, answers, proj)}
+        (file,) = u["files"]
+        agent = ["--agent", "cmd", "--agent-cmd", answers["agent_cmd"],
+                 "--budget-tokens", "7", "--budget-seconds", "9"]  # fmt: skip
+        cfg = ["--project", ".", "--config", "python2rust.toml"]
+        want = {
+            "port": ["port", file, "-o", "rust/ported", *cfg, *agent, "--json"],
+            "todos": ["todos", file, *cfg, "--json"],
+            "apply": ["apply", "TODO_ID", "--patch", "FILE", "--source", file, *cfg, "--run-python", "--json"],
+            "verify": ["verify", file, "--level", "equiv", *cfg, "--run-python", "--compare", "functional", "--json"],
+            "done": ["done", u["id"], "--project", ".", "--run-python", "--json"],
+        }  # fmt: skip
+        for step, argv in want.items():
+            cmd = cmds[step]
+            assert shlex_split(cmd) == ["python2rust", *argv], (step, cmd)
+            assert unquoted_metachars(cmd) == [], (step, cmd)
+            # and a real shell hands exactly these words to the program, running nothing else
+            script = "python2rust() { printf '%s\\0' \"$@\"; }\n" + cmd
+            run = subprocess.run(["sh", "-c", script], cwd=out, capture_output=True, check=True)
+            assert run.stdout.decode().split("\0")[:-1] == argv, (step, cmd)
+    assert list(out.iterdir()) == [] and not (tmp_path / "PWN").exists()
+
+
+def shlex_split(cmd: str) -> list[str]:
+    import shlex
+
+    return shlex.split(cmd)
+
+
+def test_status_next_command_quotes_a_hostile_unit_id(tmp_path, monkeypatch):
+    import subprocess
+
+    from python2rust.workflow import state as workflow
+
+    stem = "u v';$(touch PWN)`x`\nz"
+    proj = make(tmp_path, {f"{stem}.py": "def f(a: int) -> int:\n    return a\n"})
+    miss = [{"rung": "check", "file": "x", "reason": "r"}]
+    fake = {"level": "check", "required_rungs": ["check"], "rungs": {}, "missing": miss,
+            "not_verified": [], "caveats": [], "review_pending": []}  # fmt: skip
+    monkeypatch.setattr(finish, "verify_unit", lambda *a, **k: fake)
+    plan = json.loads((proj / ".python2rust" / "plan.json").read_text(encoding="utf-8"))
+    uid = plan["order"][0]
+    assert uid == stem
+    workflow.done_unit(str(proj), uid)
+    cmd = workflow.status_project(str(proj))[0]["next_command"]
+    assert shlex_split(cmd) == ["python2rust", "done", uid, "--project", ".", "--json"]
+    assert unquoted_metachars(cmd) == []
+    run = subprocess.run(
+        ["sh", "-c", "python2rust() { printf '%s\\0' \"$@\"; }\n" + cmd],
+        cwd=tmp_path, capture_output=True, check=True,
+    )  # fmt: skip
+    assert run.stdout.decode().split("\0")[:-1] == ["done", uid, "--project", ".", "--json"]
+    assert not (tmp_path / "PWN").exists()
+
+
+def test_a_flag_looking_file_name_is_not_read_as_an_option(tmp_path):
+    from python2rust.workflow import brief
+
+    proj = make(tmp_path, {"-rf.py": "def f(a: int) -> int:\n    return a\n"})
+    plan = json.loads((proj / ".python2rust" / "plan.json").read_text(encoding="utf-8"))
+    cmds = {
+        c["step"]: c["command"]
+        for c in brief.commands(plan["units"][0], state(proj)["answers"], proj)
+    }
+    assert shlex_split(cmds["todos"])[2] == "./-rf.py"
