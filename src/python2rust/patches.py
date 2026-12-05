@@ -1,0 +1,346 @@
+"""The patch overlay: agent fixes live in `.python2rust/patches/`, keyed by stable TODO id.
+
+Generated Rust is never edited by hand. An agent submits the replacement for one `todo!()`
+(`python2rust apply`); it is stored here, and every later `translate` splices it back in after
+generation, so re-translating is always safe. A patch is stored as accepted only if it passes the
+anti-cheat gate and the verification ladder; the gate rejects the usual ways of "fixing" a TODO
+without solving it (`todo!`, `unwrap(`, `#[allow`, ...).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from python2rust import __version__
+from python2rust.check import map_line
+from python2rust.errors import UsageError
+
+STATE_DIR = ".python2rust"
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+# token name (as written in a config allow-list) -> (regex on comment/string-free code, reason)
+GATE_RULES: dict[str, tuple[str, str]] = {
+    "todo!": (r"\btodo!", "todo!() is the problem being fixed, not a fix"),
+    "unimplemented!": (r"\bunimplemented!", "unimplemented!() is a stub, not a fix"),
+    "unwrap(": (
+        r"\.unwrap\s*\(",
+        "unwrap() turns an unhandled case into a panic; propagate or handle it",
+    ),
+    "expect(": (
+        r"\.expect\s*\(",
+        "expect() turns an unhandled case into a panic; propagate or handle it",
+    ),
+    "panic!": (r"\bpanic!", "panic!() hides a missing translation behind a crash"),
+    "#[allow": (
+        r"#\s*!?\s*\[\s*allow\b",
+        "#[allow] silences the compiler instead of fixing the code",
+    ),
+    "Default::default()": (
+        r"(?<!\.\.)(?<!\.\. )\bDefault::default\s*\(\s*\)",
+        "Default::default() as a stand-in value hides missing logic (struct update `..Default::default()` is fine)",
+    ),
+    "unsafe": (r"\bunsafe\b", "unsafe code is never an acceptable automatic fix"),
+}
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.strip().encode()).hexdigest()
+
+
+# --- anti-cheat gate ----------------------------------------------------------------------------
+
+
+def strip_noise(code: str) -> str:
+    """Blank out comments, string and char literals (keeping newlines) so tokens only match code."""
+    out: list[str] = []
+    i, n = 0, len(code)
+
+    def blank(s: str) -> str:
+        return re.sub(r"[^\n]", " ", s)
+
+    while i < n:
+        two = code[i : i + 2]
+        if two == "//":
+            j = code.find("\n", i)
+            j = n if j < 0 else j
+            out.append(blank(code[i:j]))
+            i = j
+        elif two == "/*":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if code[j : j + 2] == "/*":
+                    depth, j = depth + 1, j + 2
+                elif code[j : j + 2] == "*/":
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(blank(code[i:j]))
+            i = j
+        elif (m := re.compile(r'b?r(#*)"').match(code, i)) is not None:
+            end = code.find('"' + m.group(1), m.end())
+            j = n if end < 0 else end + 1 + len(m.group(1))
+            out.append(blank(code[i:j]))
+            i = j
+        elif code[i] == '"':
+            j = i + 1
+            while j < n and code[j] != '"':
+                j += 2 if code[j] == "\\" else 1
+            out.append(blank(code[i : j + 1]))
+            i = j + 1
+        elif (m := re.compile(r"'(?:\\.[^']*|[^\\'])'").match(code, i)) is not None:
+            out.append(blank(m.group()))
+            i = m.end()
+        else:
+            out.append(code[i])
+            i += 1
+    return "".join(out)
+
+
+def gate(patch: str, allow: list[str] | tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Violations of the anti-cheat gate in `patch` (empty list = passed). `allow` names tokens."""
+    unknown = [a for a in allow if a not in GATE_RULES]
+    if unknown:
+        raise UsageError(
+            f"patch_gate.allow has unknown tokens {unknown}; known: {sorted(GATE_RULES)}"
+        )
+    clean = strip_noise(patch)
+    found: list[dict[str, Any]] = []
+    for token, (pattern, reason) in GATE_RULES.items():
+        if token in allow:
+            continue
+        for m in re.finditer(pattern, clean):
+            found.append(
+                {"token": token, "line": clean.count("\n", 0, m.start()) + 1, "message": reason}
+            )
+    return sorted(found, key=lambda v: (v["line"], v["token"]))
+
+
+def gate_allowlist(config_path: str | None) -> list[str]:
+    """`[patch_gate] allow = [...]` from the config file (a table owned by the CLI, not the core)."""
+    if not config_path:
+        return []
+    import tomllib
+
+    try:
+        data = tomllib.loads(Path(config_path).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise UsageError(f"cannot read config {config_path}: {exc}") from exc
+    allow = data.get("patch_gate", {}).get("allow", [])
+    if not isinstance(allow, list) or not all(isinstance(a, str) for a in allow):
+        raise UsageError("patch_gate.allow must be a list of token strings")
+    return allow
+
+
+# --- store --------------------------------------------------------------------------------------
+
+
+def check_id(todo_id: str) -> str:
+    if not _ID.fullmatch(todo_id):
+        raise UsageError(f"invalid TODO id {todo_id!r}")
+    return todo_id
+
+
+class PatchStore:
+    """`<root>/.python2rust/patches/<todo_id>.rs` + `<todo_id>.json` metadata."""
+
+    def __init__(self, root: str | Path = "."):
+        self.root = Path(root)
+        self.dir = self.root / STATE_DIR / "patches"
+
+    def exists(self) -> bool:
+        return self.dir.is_dir()
+
+    def save(self, todo_id: str, patch: str, meta: dict[str, Any]) -> Path:
+        check_id(todo_id)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        path = self.dir / f"{todo_id}.rs"
+        path.write_text(patch.strip() + "\n", encoding="utf-8")
+        record = {"todo_id": todo_id, "tool_version": __version__, "created": _now(), **meta}
+        (self.dir / f"{todo_id}.json").write_text(
+            json.dumps(record, indent=2) + "\n", encoding="utf-8"
+        )
+        return path
+
+    def load(self, todo_id: str) -> tuple[str, dict[str, Any]] | None:
+        check_id(todo_id)
+        rs, js = self.dir / f"{todo_id}.rs", self.dir / f"{todo_id}.json"
+        if not (rs.is_file() and js.is_file()):
+            return None
+        try:
+            return rs.read_text(encoding="utf-8").strip(), json.loads(
+                js.read_text(encoding="utf-8")
+            )
+        except OSError, ValueError:
+            return None
+
+    def ids(self) -> list[str]:
+        return sorted(p.stem for p in self.dir.glob("*.json")) if self.dir.is_dir() else []
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def update_index(root: Path, entries: list[dict[str, Any]]) -> None:
+    """Remember which Python file each TODO id lives in, so `apply ID` needs no path."""
+    path = root / STATE_DIR / "cache" / "index.json"
+    try:
+        known = json.loads(path.read_text(encoding="utf-8"))["todos"]
+    except OSError, ValueError, KeyError:
+        known = {}
+    for e in entries:
+        known.update({t["id"]: e["file"] for t in e["todos"]})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"todos": dict(sorted(known.items()))}, indent=1) + "\n", encoding="utf-8"
+    )
+
+
+def index_lookup(root: Path, todo_id: str) -> str | None:
+    try:
+        return json.loads((root / STATE_DIR / "cache" / "index.json").read_text())["todos"].get(
+            todo_id
+        )
+    except OSError, ValueError, KeyError:
+        return None
+
+
+# --- splicing a patch into generated Rust -------------------------------------------------------
+
+
+class SpliceError(Exception):
+    pass
+
+
+@dataclass
+class Span:
+    start: int
+    end: int
+    kind: (
+        str  # "marker": inside /*python2rust:ID{*/ ... /*}python2rust:ID*/ | "macro": a todo!(...)
+    )
+
+
+def _macro_end(text: str, open_paren: int) -> int:
+    depth, i = 0, open_paren
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise SpliceError("unbalanced todo!(...) in the generated Rust")
+
+
+def find_span(rust: str, todo: dict[str, Any]) -> Span | None:
+    """Locate the todo: marker pair carrying its id, else the todo!() naming it, else its line."""
+    tid = re.escape(todo["id"])
+    if m := re.search(
+        rf"/\*\s*python2rust:{tid}\{{\s*\*/(.*?)/\*\s*\}}python2rust:{tid}\s*\*/", rust, re.S
+    ):
+        return Span(m.start(1), m.end(1), "marker")
+    for m in re.finditer(r"\btodo!\s*\(", rust):
+        end = _macro_end(rust, m.end() - 1)
+        if todo["id"] in rust[m.start() : end]:
+            return Span(m.start(), end, "macro")
+    lines = rust.splitlines(keepends=True)
+    line = todo.get("rust_line") or 0
+    if 1 <= line <= len(lines):
+        base = sum(len(x) for x in lines[: line - 1])
+        if m := re.search(r"\btodo!\s*\(", lines[line - 1]):
+            start = base + m.start()
+            return Span(start, _macro_end(rust, base + m.end() - 1), "macro")
+    return None
+
+
+def splice(
+    rust: str,
+    source_map: list[dict[str, Any]] | None,
+    todos: list[dict[str, Any]],
+    todo: dict[str, Any],
+    patch: str,
+) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    """Replace the todo's span with `patch`; returns new (rust, source_map, todos) with lines shifted."""
+    span = find_span(rust, todo)
+    if span is None:
+        raise SpliceError(f"cannot find the todo!() for {todo['id']} in the generated Rust")
+    tid, body = todo["id"], patch.strip()
+    if span.kind == "marker":
+        new = f"\n{body}\n"
+    else:
+        new = f"/*python2rust:{tid}{{*/{{\n{body}\n}}/*}}python2rust:{tid}*/"
+    first = rust.count("\n", 0, span.start) + 1
+    last = rust.count("\n", 0, span.end) + 1
+    delta = new.count("\n") - (last - first)
+    out = rust[: span.start] + new + rust[span.end :]
+    new_map = None
+    if source_map is not None:
+        covering = map_line(sorted(source_map, key=lambda e: e["rust_line"]), first)
+        new_map = [e for e in source_map if e["rust_line"] < first]
+        if covering:
+            new_map.append({**covering, "rust_line": first})
+        new_map += [
+            {**e, "rust_line": e["rust_line"] + delta} for e in source_map if e["rust_line"] > last
+        ]
+    new_todos = [
+        {**t, "rust_line": t["rust_line"] + delta} if t["rust_line"] > last else t for t in todos
+    ]
+    return out, new_map, new_todos
+
+
+def apply_overlay(
+    rust: str,
+    source_map: list[dict[str, Any]] | None,
+    todos: list[dict[str, Any]],
+    store: PatchStore,
+    file: str,
+    skip: frozenset[str] = frozenset(),
+) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Re-apply stored accepted patches whose TODO still exists; returns (rust, map, todos, report).
+
+    `skip` names TODO ids to leave unpatched (`apply` re-fixes one TODO from the raw output).
+    """
+    report: list[dict[str, Any]] = []
+    present = {t["id"] for t in todos}
+    for todo in list(todos):
+        if todo["id"] in skip:
+            continue
+        found = store.load(todo["id"])
+        if found is None:
+            continue
+        patch, meta = found
+        if meta.get("python_snippet_sha256") != sha(todo["python_snippet"]):
+            report.append(
+                {"todo_id": todo["id"], "status": "stale", "detail": "python snippet changed"}
+            )
+            continue
+        if meta.get("status") != "accepted":
+            report.append(
+                {"todo_id": todo["id"], "status": "not-applied-unverified", "detail": None}
+            )
+            continue
+        try:
+            rust, source_map, todos = splice(rust, source_map, todos, todo, patch)
+        except SpliceError as exc:
+            report.append({"todo_id": todo["id"], "status": "failed", "detail": str(exc)})
+            continue
+        todos = [{**t, "state": "patched"} if t["id"] == todo["id"] else t for t in todos]
+        report.append({"todo_id": todo["id"], "status": "applied", "detail": None})
+    for pid in store.ids():
+        found = store.load(pid)
+        if found and found[1].get("file") == file and pid not in present:
+            report.append({"todo_id": pid, "status": "orphaned", "detail": "TODO no longer exists"})
+    return rust, source_map, todos, sorted(report, key=lambda r: r["todo_id"])
