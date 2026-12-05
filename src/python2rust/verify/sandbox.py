@@ -310,7 +310,8 @@ def _bwrap_args(
         args += ["--ro-bind-try", str(p), str(p)]
     for p in (scratch, *allow_write, *_write_files(home)):
         args += ["--bind", str(p), str(p)]
-    return [*args, "--chdir", str(scratch)]
+    # The namespace root and /tmp provide mount points, while the explicit child binds remain writable.
+    return [*args, "--remount-ro", "/tmp", "--remount-ro", "/", "--chdir", str(scratch)]
 
 
 def wrap(
@@ -343,4 +344,8 @@ def wrap(
             darwin_profile(scratch_p, read, write),
             *argv,
         ]
+    # The tool executables can live outside the cargo home used for registry storage.
+    for name in (argv[0], "rustc", "rustdoc", "cargo-clippy", "clippy-driver"):
+        if executable := shutil.which(name):
+            read.append(Path(executable))
     return ["/usr/bin/env", "-i", tool, *_bwrap_args(scratch_p, read, write, env), *argv]

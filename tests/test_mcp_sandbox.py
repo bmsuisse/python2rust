@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import socket
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -318,6 +319,7 @@ def test_bwrap_arguments_confine_session_environment_and_binds(monkeypatch, tmp_
     assert str(tmp_path / "dep") in ro
     binds = [args[i + 1] for i, a in enumerate(args) if a == "--bind"]
     assert binds[:2] == [str(tmp_path), str(tmp_path / "target")]
+    assert args[-6:-2] == ["--remount-ro", "/tmp", "--remount-ro", "/"]
     assert sorted(Path(b).name for b in binds[2:]) == [
         ".global-cache",
         ".package-cache",
@@ -347,7 +349,12 @@ def test_wrap_scrubs_credentials_from_the_environment(monkeypatch, tmp_path):
     argv = sandbox.wrap(["cargo", "check"], tmp_path, tool="/usr/bin/sandbox-exec")
     joined = " ".join(argv[:-2])
     assert "s3cret" not in joined and "t0ken" not in joined
-    assert argv[:3] == ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin"] or "PATH=/usr/bin:/bin" in argv
+    assert argv[:2] == ["/usr/bin/env", "-i"]
+    if sys.platform == "darwin":
+        assert "PATH=/usr/bin:/bin" in argv
+    else:
+        env = [argv[i + 1 : i + 3] for i, arg in enumerate(argv) if arg == "--setenv"]
+        assert ["PATH", "/usr/bin:/bin"] in env
     assert argv[-2:] == ["cargo", "check"]
 
 

@@ -29,7 +29,12 @@ jobs:
       - run: uv run ty check
 
   test:
+    name: Linux tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, cli-0, cli-1, cli-2, cli-3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -47,7 +52,21 @@ jobs:
         with:
           python-version: "3.14"
       - run: uv sync --locked
-      - run: uv run pytest
+      - name: Fetch the default Cargo dependencies for offline fixtures
+        run: |
+          printf 'def warmup() -> int:\n    return 1\n' > "$RUNNER_TEMP/ci-warmup.py"
+          uv run python2rust check "$RUNNER_TEMP/ci-warmup.py" --quiet
+      - name: Pytest
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "$SHARD" = core ]; then
+            uv run pytest tests/core
+          else
+            mapfile -t files < <(printf '%s\n' tests/test_*.py | LC_ALL=C sort |
+              awk -v shard="${SHARD#cli-}" '(NR - 1) % 4 == shard')
+            uv run pytest "${files[@]}"
+          fi
 
   rust-smoke:
     # Real rustfmt + cargo: the cargo-dependent tests run here, plus an end-to-end CLI smoke.
