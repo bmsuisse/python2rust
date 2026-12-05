@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -109,18 +110,7 @@ def _handoff(todo: dict[str, Any], rust_file: str | None, hint: str | None) -> d
     return {**todo, "rust_file": rust_file, "hint": hint, "instruction": " ".join(steps)}
 
 
-def translate_one(
-    src: Source,
-    config: Any,
-    *,
-    store: PatchStore | None = None,
-    skip: frozenset[str] = frozenset(),
-) -> dict[str, Any]:
-    """Translate one source into a per-file result (status: clean | todo | error | internal_error).
-
-    With a patch `store` holding accepted patches, they are spliced into the generated Rust.
-    The entry also carries `source_map` (list or None); public documents drop it.
-    """
+def _new_entry(src: Source) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "file": src.display,
         "status": "error",
@@ -140,25 +130,51 @@ def translate_one(
         error=None,
     )
     entry["source_map"] = None
-    if src.text is None:
-        entry["error"] = src.read_error
-        return entry
-    try:
-        result = get_core().translate_source(src.text, src.display, config)
-    except SyntaxError as exc:
+    return entry
+
+
+def _failed(entry: dict[str, Any], exc: Exception) -> dict[str, Any]:
+    """A core crash on one file must not lose the others."""
+    if isinstance(exc, SyntaxError):
         entry["error"] = f"syntax error: {exc}"
-        return entry
-    except Exception as exc:  # a core crash on one file must not lose the others
+    else:
         entry["status"] = "internal_error"
         entry["error"] = f"{type(exc).__name__}: {exc}"
-        return entry
+    return entry
+
+
+def _renamed(items: list[dict[str, Any]], key: str, old: str, new: str) -> list[dict[str, Any]]:
+    """The core names a file as it was given to it; reports use the display name."""
+    return [{**i, key: new} if i.get(key) == old else i for i in items]
+
+
+def _fill_entry(
+    entry: dict[str, Any],
+    src: Source,
+    result: Any,
+    *,
+    store: PatchStore | None,
+    skip: frozenset[str],
+    core_file: str,
+    extra_diagnostics: Sequence[Any] = (),
+) -> dict[str, Any]:
     diags = sorted(
-        (dataclasses.asdict(d) for d in result.diagnostics),
+        _renamed(
+            [dataclasses.asdict(d) for d in (*result.diagnostics, *extra_diagnostics)],
+            "file",
+            core_file,
+            src.display,
+        ),
         key=lambda d: (d["line"], d["col"], d["code"], d["message"]),
     )
     hints = {(d["line"], d["code"]): d["hint"] for d in diags if d.get("hint")}
     todos = sorted(
-        (apply_floor(dataclasses.asdict(t)) for t in result.todos),
+        _renamed(
+            [apply_floor(dataclasses.asdict(t)) for t in result.todos],
+            "file",
+            core_file,
+            src.display,
+        ),
         key=lambda t: (t["line"], t["rust_line"], t["id"]),
     )
     todos = [
@@ -166,6 +182,8 @@ def translate_one(
     ]
     rust = result.rust
     smap = [dict(e) for e in (getattr(result, "source_map", None) or ())] or None
+    if smap:
+        smap = _renamed(smap, "py_file", core_file, src.display)
     if store is not None and store.exists() and rust:
         rust, smap, todos, entry["patches"] = apply_overlay(
             rust, smap, todos, store, src.display, skip, src.text
@@ -174,7 +192,7 @@ def translate_one(
     entry["diagnostics"], entry["todos"] = diags, todos
     # the drift ledger: where the Rust may behave differently from the Python (info diagnostics)
     entry["drift"] = sorted(
-        (dict(d) for d in getattr(result, "drift", ())),
+        _renamed([dict(d) for d in getattr(result, "drift", ())], "file", core_file, src.display),
         key=lambda d: (d["line"], d["code"], d["message"]),
     )
     entry["required_crates"] = dict(getattr(result, "required_crates", {}) or {})
@@ -187,12 +205,122 @@ def translate_one(
     return entry
 
 
+def translate_one(
+    src: Source,
+    config: Any,
+    *,
+    store: PatchStore | None = None,
+    skip: frozenset[str] = frozenset(),
+) -> dict[str, Any]:
+    """Translate one source on its own (status: clean | todo | error | internal_error).
+
+    With a patch `store` holding accepted patches, they are spliced into the generated Rust.
+    The entry also carries `source_map` (list or None); public documents drop it.
+    """
+    entry = _new_entry(src)
+    if src.text is None:
+        entry["error"] = src.read_error
+        return entry
+    try:
+        result = get_core().translate_source(src.text, src.display, config)
+    except Exception as exc:
+        return _failed(entry, exc)
+    return _fill_entry(entry, src, result, store=store, skip=skip, core_file=src.display)
+
+
+def translate_project_group(
+    root: str,
+    sources: list[Source],
+    config: Any,
+    *,
+    store: PatchStore | None,
+    skip: frozenset[str],
+) -> list[dict[str, Any]]:
+    """Translate the files of one directory together, so imports between them resolve.
+
+    If `root` is itself a package (it has an `__init__.py`), the project root is its parent, so the
+    modules are named `pkg.module` the way the code imports them. Each entry also gets `module`: its
+    Rust module path, crate-relative file and dependencies. A file the core has no result for is
+    translated on its own instead.
+    """
+    entries = [_new_entry(s) for s in sources]
+    top = Path(root).resolve()
+    if (top / "__init__.py").is_file():
+        base, prefix = str(top.parent), f"{top.name}/"
+    else:
+        base, prefix = str(top), ""
+    core_rel = {s.display: prefix + s.rel for s in sources}
+    try:
+        res = get_core().translate_project(base, list(core_rel.values()), config)
+    except Exception as exc:
+        return [_failed(e, exc) for e in entries]
+    info = {m.path: m for m in res.modules}
+    cycles: dict[str, list[Any]] = {}
+    for d in res.diagnostics:
+        cycles.setdefault(d.file, []).append(d)
+    out = []
+    for src, entry in zip(sources, entries, strict=True):
+        key = core_rel[src.display]
+        result = res.files.get(key)
+        if result is None:  # e.g. a top-level `__init__.py` of a directory that is not a package
+            out.append(translate_one(src, config, store=store, skip=skip))
+            continue
+        _fill_entry(
+            entry, src, result, store=store, skip=skip, core_file=key,
+            extra_diagnostics=cycles.get(key, ()),
+        )  # fmt: skip
+        if (m := info.get(key)) is not None:
+            entry["module"] = {
+                "name": m.name,
+                "rust_module": m.rust_module,
+                "crate_path": m.rust_path,
+                "depends_on": list(m.depends_on),
+                "in_cycle": m.in_cycle,
+            }
+        out.append(entry)
+    return out
+
+
+def translate_sources(
+    sources: list[Source],
+    config: Any,
+    *,
+    store: PatchStore | None = None,
+    skip: frozenset[str] = frozenset(),
+    per_file: bool = False,
+) -> list[dict[str, Any]]:
+    """Translate `sources`: files found under one directory argument are translated as a project.
+
+    A project (several files under the same directory) resolves imports between its modules, so
+    `use crate::a::b::name` replaces an unresolved-import TODO. `per_file` (or a core without project
+    mode) translates every file alone.
+    """
+    entries: list[dict[str, Any] | None] = [None] * len(sources)
+    groups: dict[str, list[int]] = {}
+    if not per_file and hasattr(get_core(), "translate_project"):
+        for i, s in enumerate(sources):
+            if s.root is not None and s.text is not None:
+                groups.setdefault(s.root, []).append(i)
+    for root, idx in groups.items():
+        if len(idx) < 2:  # one lone file gains nothing from project mode
+            continue
+        got = translate_project_group(
+            root, [sources[i] for i in idx], config, store=store, skip=skip
+        )
+        for i, e in zip(idx, got, strict=True):
+            entries[i] = e
+    return [
+        e if e is not None else translate_one(s, config, store=store, skip=skip)
+        for s, e in zip(sources, entries, strict=True)
+    ]
+
+
 def write_outputs(entry: dict[str, Any], rel: str, out_dir: Path) -> None:
     """Write `<name>.rs`, `.rs.map`, `.todo.json` and `.diagnostics.json`; drop the inline source."""
     if not entry["rust"]:
         entry["rust"] = None
         return
-    rs = out_dir / rust_path_for(rel)
+    rs = out_dir / (entry.get("module") or {}).get("crate_path", rust_path_for(rel))
     rs.parent.mkdir(parents=True, exist_ok=True)
     rs.write_text(entry["rust"], encoding="utf-8")
     entry["rust_path"] = rs.as_posix()
@@ -206,6 +334,25 @@ def write_outputs(entry: dict[str, Any], rel: str, out_dir: Path) -> None:
         (rs.parent / name).write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+
+
+def write_crate_glue(entries: list[dict[str, Any]], out_dir: Path) -> None:
+    """In project mode: `lib.rs` and the `pub mod` lines of package `mod.rs` files, so the output
+    directory is a crate source tree (`cargo check` it with a Cargo.toml next to src/)."""
+    from python2rust.verify.check import module_tree
+
+    placed = [e for e in entries if e.get("rust_path") and e.get("module")]
+    if not placed:
+        return
+    rels = [e["module"]["crate_path"] for e in placed]
+    lib, footers = module_tree(rels)
+    (out_dir / "lib.rs").write_text(lib, encoding="utf-8")
+    for rel, footer in footers.items():
+        path = out_dir / rel
+        if path.is_file():
+            path.write_text(
+                path.read_text(encoding="utf-8").rstrip("\n") + "\n" + footer, encoding="utf-8"
+            )
 
 
 def _rehandoff(todo: dict[str, Any], rust_file: str) -> dict[str, Any]:
@@ -222,7 +369,13 @@ def modules_for(sources: list[Source], entries: list[dict[str, Any]]) -> list[Ch
     """The Rust modules to verify: one per translated file, with its source map and todos."""
     return [
         CheckModule(
-            s.display, e["rust"], e["todos"], s.text, e["source_map"], e.get("required_crates")
+            s.display,
+            e["rust"],
+            e["todos"],
+            s.text,
+            e["source_map"],
+            e.get("required_crates"),
+            (e.get("module") or {}).get("crate_path"),
         )
         for s, e in zip(sources, entries, strict=True)
         if e["rust"]
@@ -441,6 +594,7 @@ def run_translate(
     vendor_runtime: bool = False,
     project: str | None = None,
     skip: frozenset[str] = frozenset(),
+    per_file: bool = False,
 ) -> list[dict[str, Any]]:
     """Translate every source with one shared config; raises UsageError for a bad config.
 
@@ -450,6 +604,6 @@ def run_translate(
     config = load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
     store = PatchStore(project) if project is not None else None
     try:
-        return [translate_one(s, config, store=store, skip=skip) for s in sources]
+        return translate_sources(sources, config, store=store, skip=skip, per_file=per_file)
     except ImportError as exc:  # the core itself is broken
         raise InternalError(f"cannot load the translator core: {exc}") from exc

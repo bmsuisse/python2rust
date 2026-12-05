@@ -358,7 +358,7 @@ def _model_arm(m: PlanModel) -> str:
 
 
 def harness_source(plan: HarnessPlan, *, debug_err: bool = True) -> str:
-    uses = ", ".join(plan.modules)
+    uses = ", ".join(sorted({m.split("::")[0] for m in plan.modules}))
     arms = "".join(_fn_arm(f, debug_err) for f in plan.fns) + "".join(
         _model_arm(m) for m in plan.models
     )

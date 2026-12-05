@@ -277,6 +277,21 @@ _DEFS: dict[str, Any] = {
 }
 
 
+# Project mode (a directory translated as a whole): where the file sits in the crate. Optional.
+_DEFS["file_result"]["properties"]["module"] = {
+    "type": "object",
+    "description": "Present when the file was translated as part of a project.",
+    "properties": {
+        "name": {"type": "string", "description": "dotted Python module name"},
+        "rust_module": {"type": "string", "description": "e.g. crate::shop::pricing"},
+        "crate_path": {"type": "string", "description": "file below the crate's src/"},
+        "depends_on": {"type": "array", "items": {"type": "string"}},
+        "in_cycle": {"type": "boolean"},
+    },
+    "required": ["name", "rust_module", "crate_path", "depends_on", "in_cycle"],
+}
+
+
 def _head(command: str, props: dict[str, Any]) -> dict[str, Any]:
     base = {
         "schema_version": {"const": 1},

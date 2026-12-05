@@ -30,7 +30,7 @@ DATA = Path(__file__).parent / "data"
 # what the CLI adds around a core record (agent hand-off, state of the patch overlay)
 TODO_EXTRAS = {"rust_file", "hint", "instruction", "state"}
 # per-file fields that belong to the CLI, not to TranslateResult
-FILE_EXTRAS = {"file", "status", "rust_path", "patches", "notes", "error"}
+FILE_EXTRAS = {"file", "status", "rust_path", "patches", "notes", "error", "module"}
 
 
 def props(name: str) -> set[str]:

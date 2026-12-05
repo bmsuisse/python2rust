@@ -26,6 +26,7 @@ class Source:
     rel: str  # path below the output directory (posix)
     text: str | None  # None when the file could not be read
     read_error: str | None = None
+    root: str | None = None  # the directory argument it was found under (None: a file or stdin)
 
 
 def _skip(part: str) -> bool:
@@ -92,7 +93,7 @@ def collect(
                 continue
             seen.add(key)
             text, err = _read(file)
-            add(Source(file.as_posix(), rel.as_posix(), text, err))
+            add(Source(file.as_posix(), rel.as_posix(), text, err, raw if path.is_dir() else None))
     return [found[k] for k in sorted(found)]
 
 

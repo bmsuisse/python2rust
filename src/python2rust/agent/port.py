@@ -36,7 +36,7 @@ from python2rust.cli import inputs, ops
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK, UsageError
 from python2rust.verify import check, ladder
 
-MARKER = "// python2rust: generated module tree (do not edit)"
+MARKER = check.TREE_MARKER
 
 
 @dataclass
@@ -60,53 +60,6 @@ class FileState:
                 rust, smap, todos, info["start"], info["end"], self.staged[fid]
             )
         return rust, smap, todos
-
-
-def _tree_footer(files: list[FileState]) -> dict[str, str]:
-    """Child `pub mod` lines for generated `mod.rs` files (`pkg/__init__.py` -> `pkg/mod.rs`)."""
-    rels = {f.rel for f in files}
-    footers: dict[str, list[str]] = {}
-    for rel in rels:
-        p = Path(rel)
-        parent = p.parent
-        if p.name == "mod.rs" or parent == Path("."):
-            continue
-        if (parent / "mod.rs").as_posix() in rels:
-            footers.setdefault((parent / "mod.rs").as_posix(), []).append(f"pub mod {p.stem};")
-    return {k: "\n" + "\n".join(sorted(v)) + "\n" for k, v in footers.items()}
-
-
-def _lib_rs(files: list[FileState]) -> str:
-    """lib.rs for the generated crate: inline modules for directories without a mod.rs."""
-    rels = sorted(f.rel for f in files)
-    tree: dict[str, Any] = {}
-    for rel in rels:
-        parts = Path(rel).parts
-        node = tree
-        for d in parts[:-1]:
-            node = node.setdefault(d, {})
-        node[parts[-1]] = None
-
-    def emit(node: dict[str, Any], path: str, depth: int) -> list[str]:
-        pad = "    " * depth
-        out: list[str] = []
-        for name, child in sorted(node.items()):
-            if child is None:
-                if name not in ("mod.rs", "lib.rs"):
-                    out.append(f"{pad}pub mod {Path(name).stem};")
-            elif "mod.rs" in child:
-                out.append(f"{pad}pub mod {name};")
-            else:
-                out.append(f"{pad}pub mod {name} {{")
-                out += emit(child, f"{path}/{name}", depth + 1)
-                out.append(f"{pad}}}")
-        return out
-
-    head = [
-        MARKER,
-        "#![allow(unused, dead_code, unreachable_code, non_snake_case, non_camel_case_types)]",
-    ]
-    return "\n".join([*head, *emit(tree, "", 0)]) + "\n"
 
 
 class CrateWorkspace:
@@ -160,7 +113,7 @@ class CrateWorkspace:
     def write(self) -> None:
         src = self.crate / "src"
         src.mkdir(parents=True, exist_ok=True)
-        footers = _tree_footer(self.files)
+        lib_text, footers = check.module_tree([f.rel for f in self.files])
         for f in self.files:
             rust = f.current()[0] + footers.get(f.rel, "")
             path = src / f.rel
@@ -168,7 +121,7 @@ class CrateWorkspace:
             path.write_text(rust, encoding="utf-8")
         lib = src / "lib.rs"
         if not lib.exists() or lib.read_text(encoding="utf-8").startswith(MARKER):
-            lib.write_text(_lib_rs(self.files), encoding="utf-8")
+            lib.write_text(lib_text, encoding="utf-8")
 
     # -- loop.Workspace --------------------------------------------------------------------------
 
@@ -242,7 +195,7 @@ class CrateWorkspace:
         if span is None:
             return None
         start, b0, b1 = span
-        written = rust + _tree_footer(self.files).get(f.rel, "")
+        written = rust + check.module_tree([x.rel for x in self.files])[1].get(f.rel, "")
         return loop.Failure(
             key=key, file=display, function=name, python=info["snippet"], python_line=info["start"],
             rust=rust[start : b1 + 1], rust_line=rust.count("\n", 0, start) + 1, errors=errs, todos=todos,
@@ -288,10 +241,43 @@ class CrateWorkspace:
 # --- translate with a content-hash cache ---------------------------------------------------------
 
 
-def _cache_key(src: inputs.Source, config: Any) -> str:
-    # the whole Config (format, vendor_runtime, maps, ...) is part of the key: any change retranslates
-    parts = [__version__, core_name(), src.display, src.text or "", repr(config)]
+def _cache_key(src: inputs.Source, config: Any, siblings: str = "") -> str:
+    # the whole Config (format, vendor_runtime, maps, ...) is part of the key: any change retranslates.
+    # In project mode a file's Rust depends on the files it imports, so `siblings` (a digest of every
+    # file of the project) is part of the key too.
+    parts = [__version__, core_name(), src.display, src.text or "", repr(config), siblings]
     return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:24]
+
+
+def _project_digests(sources: list[inputs.Source]) -> dict[str, str]:
+    """root -> digest of all its files, for the directories that are translated as a project."""
+    if not hasattr(get_core(), "translate_project"):
+        return {}
+    by_root: dict[str, list[inputs.Source]] = {}
+    for s in sources:
+        if s.root is not None and s.text is not None:
+            by_root.setdefault(s.root, []).append(s)
+    return {
+        root: hashlib.sha256(
+            "\x00".join(f"{s.rel}\x01{s.text}" for s in group).encode()
+        ).hexdigest()
+        for root, group in by_root.items()
+        if len(group) > 1
+    }
+
+
+def _translate_missing(
+    sources: list[inputs.Source], config: Any, cache_dir: Path, digests: dict[str, str]
+) -> dict[str, dict[str, Any]]:
+    """Fresh entries for every project that has an uncached file (translated together)."""
+    out: dict[str, dict[str, Any]] = {}
+    for root, digest in digests.items():
+        group = [s for s in sources if s.root == root and s.text is not None]
+        if all((cache_dir / f"{_cache_key(s, config, digest)}.json").is_file() for s in group):
+            continue
+        for s, e in zip(group, ops.translate_sources(group, config, store=None), strict=True):
+            out[s.display] = e
+    return out
 
 
 def translate_all(
@@ -308,8 +294,11 @@ def translate_all(
         "overlay": [],
     }
     files: list[FileState] = []
+    digests = _project_digests(sources)
+    # a project is translated as a whole (and only if some file of it is not cached)
+    fresh = _translate_missing(sources, config, cache_dir, digests)
     for src in sources:
-        path = cache_dir / f"{_cache_key(src, config)}.json"
+        path = cache_dir / f"{_cache_key(src, config, digests.get(src.root or '', ''))}.json"
         entry: dict[str, Any] | None = None
         try:
             entry = json.loads(path.read_text(encoding="utf-8"))
@@ -318,7 +307,7 @@ def translate_all(
             pass
         if entry is None:
             stats["cache_misses"] += 1
-            entry = ops.translate_one(src, config, store=None)
+            entry = fresh.get(src.display) or ops.translate_one(src, config, store=None)
             if entry["status"] in ("error", "internal_error") or not entry["rust"]:
                 files.append(_broken(src, entry))
                 continue
@@ -338,7 +327,7 @@ def translate_all(
         files.append(
             FileState(
                 src.display,
-                ops.rust_path_for(src.rel),
+                (entry.get("module") or {}).get("crate_path") or ops.rust_path_for(src.rel),
                 src.text or "",
                 rust,
                 smap,

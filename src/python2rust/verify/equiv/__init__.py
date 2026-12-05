@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from python2rust.agent.agents import Backend
-from python2rust.verify.check import CheckModule
+from python2rust.verify.check import CheckModule, crate_module_name
 from python2rust.verify.equiv.compare import Profile, compare_case
 from python2rust.verify.equiv.harness import (
     HarnessPlan,
@@ -776,7 +776,7 @@ def _run(
     modules = [u.module for u in units]
     harness = HarnessPlan()
     for i, (u, fl) in enumerate(zip(units, files, strict=True)):
-        mod = f"m{i:03d}"
+        mod = crate_module_name(modules, i)
         harness.modules.append(mod)
         tree = None
         with contextlib.suppress(SyntaxError):

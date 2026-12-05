@@ -97,6 +97,12 @@ def _translate_opts(p: argparse.ArgumentParser) -> None:
         "(sets Config.vendor_runtime = true)",
     )
     p.add_argument(
+        "--per-file",
+        action="store_true",
+        help="translate every file on its own; by default the files under one directory are "
+        "translated as a project, so imports between them resolve",
+    )
+    p.add_argument(
         "--stdin-filename",
         default="<stdin>.py",
         metavar="NAME",
@@ -565,6 +571,7 @@ def _translate_entries(args: argparse.Namespace) -> tuple[list[Any], list[dict[s
         fmt=not args.no_fmt,
         vendor_runtime=args.vendor_runtime,
         project=_project(args),
+        per_file=args.per_file,
     )
 
 
@@ -594,6 +601,7 @@ def _write_all(args: argparse.Namespace, sources: list[Any], entries: list[dict[
     inputs.check_rel_collisions(sources)
     for src, entry in zip(sources, entries, strict=True):
         ops.write_outputs(entry, src.rel, Path(args.out))
+    ops.write_crate_glue(entries, Path(args.out))
     if not args.no_patches:
         patches.update_index(Path(args.project), entries)
 
@@ -660,6 +668,7 @@ def _modules(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[Any]]
             fmt=not args.no_fmt,
             vendor_runtime=args.vendor_runtime,
             project=_project(args),
+            per_file=args.per_file,
         )
         if py
         else []

@@ -81,6 +81,8 @@ class CheckModule:
     source_map: list[dict[str, Any]] | None = None
     # crates (version + features) the translation reported it needs, python2rust-rt included
     required_crates: dict[str, Any] | None = None
+    # path below the crate's src/ in project mode ("shop/pricing.rs", "shop/mod.rs"); None: flat
+    rust_path: str | None = None
 
     def __post_init__(self) -> None:
         if self.source_map is not None:
@@ -177,6 +179,71 @@ def read_dependencies(
     return deps
 
 
+LIB_ALLOW = "#![allow(unused, dead_code, unreachable_code, non_snake_case, non_camel_case_types)]"
+TREE_MARKER = "// python2rust: generated module tree (do not edit)"
+
+
+def module_tree(rel_paths: list[str]) -> tuple[str, dict[str, str]]:
+    """`lib.rs` text and the `pub mod` footers of package `mod.rs` files for a project layout.
+
+    `pkg/__init__.py` is `pkg/mod.rs`; a directory without a `mod.rs` becomes an inline module in
+    `lib.rs` (or in its parent), so every path in `rel_paths` is reachable from the crate root.
+    """
+    rels = set(rel_paths)
+    footers: dict[str, list[str]] = {}
+    for rel in rels:
+        p = Path(rel)
+        mod_dir, name = (
+            (p.parent.parent, p.parent.name) if p.name == "mod.rs" else (p.parent, p.stem)
+        )
+        if mod_dir == Path("."):
+            continue
+        host = (mod_dir / "mod.rs").as_posix()
+        if host in rels:
+            footers.setdefault(host, []).append(f"pub mod {name};")
+    tree: dict[str, Any] = {}
+    for rel in sorted(rels):
+        node = tree
+        for d in Path(rel).parts[:-1]:
+            node = node.setdefault(d, {})
+        node[Path(rel).parts[-1]] = None
+
+    def emit(node: dict[str, Any], depth: int) -> list[str]:
+        pad = "    " * depth
+        out: list[str] = []
+        for name, child in sorted(node.items()):
+            if child is None:
+                if name not in ("mod.rs", "lib.rs"):
+                    out.append(f"{pad}pub mod {Path(name).stem};")
+            elif "mod.rs" in child:
+                out.append(f"{pad}pub mod {name};")
+            else:
+                out += [f"{pad}pub mod {name} {{", *emit(child, depth + 1), f"{pad}}}"]
+        return out
+
+    lib = "\n".join([TREE_MARKER, LIB_ALLOW, *emit(tree, 0)]) + "\n"
+    return lib, {k: "\n" + "\n".join(sorted(v)) + "\n" for k, v in footers.items()}
+
+
+def layout_mode(modules: list[CheckModule]) -> bool:
+    """True when every module knows its place in the crate (project mode)."""
+    return bool(modules) and all(m.rust_path for m in modules)
+
+
+def rust_module_path(rust_path: str) -> str:
+    """`shop/pricing.rs` -> `shop::pricing`, `shop/mod.rs` -> `shop`."""
+    parts = rust_path.removesuffix(".rs").split("/")
+    if parts[-1] == "mod":
+        parts.pop()
+    return "::".join(parts)
+
+
+def crate_module_name(modules: list[CheckModule], i: int) -> str:
+    """How Rust code in the scratch crate names module `i`: `m000`, or its path in project mode."""
+    rust_path = modules[i].rust_path
+    return rust_module_path(rust_path) if layout_mode(modules) and rust_path else f"m{i:03d}"
+
+
 def write_scratch_crate(root: Path, modules: list[CheckModule], deps: dict[str, Any]) -> list[str]:
     """Create the scratch crate under `root`; returns the module names in order."""
     (root / "src").mkdir(parents=True)
@@ -195,8 +262,17 @@ def write_scratch_crate(root: Path, modules: list[CheckModule], deps: dict[str, 
         "",
     ]
     (root / "Cargo.toml").write_text("\n".join(manifest), encoding="utf-8")
+    if layout_mode(modules):  # project mode: the files sit where `use crate::a::b` expects them
+        paths = [str(m.rust_path) for m in modules]
+        lib, footers = module_tree(paths)
+        (root / "src" / "lib.rs").write_text(lib, encoding="utf-8")
+        for rel, m in zip(paths, modules, strict=True):
+            dest = root / "src" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(m.rust.rstrip("\n") + "\n" + footers.get(rel, ""), encoding="utf-8")
+        return [p.removesuffix(".rs") for p in paths]
     names = [f"m{i:03d}" for i in range(len(modules))]
-    lib = ["#![allow(unused, dead_code, unreachable_code, non_snake_case, non_camel_case_types)]"]
+    lib = [LIB_ALLOW]
     lib += [f"pub mod {n};" for n in names]
     (root / "src" / "lib.rs").write_text("\n".join(lib) + "\n", encoding="utf-8")
     for n, m in zip(names, modules, strict=True):
@@ -497,6 +573,17 @@ def with_required_crates(deps: dict[str, Any], modules: list[CheckModule]) -> di
     for module in modules:
         for name, spec in (module.required_crates or {}).items():
             have = out.get(name)
+            local = name == "python2rust-rt" and runtime_crate_path()
+            if local and not (isinstance(have, dict) and "path" in have):
+                # the runtime ships with the tool; it is not on crates.io
+                have = {
+                    "path": str(local),
+                    **(
+                        {"features": have["features"]}
+                        if isinstance(have, dict) and "features" in have
+                        else {}
+                    ),
+                }
             if have is None:
                 out[name] = {"version": spec["version"], "features": sorted(spec["features"])}
                 continue
@@ -546,7 +633,7 @@ def run_cargo(
         deps, notes = default_dependencies()
         attempts = [("default", with_required_crates(deps, modules), notes), ("none", {}, [])]
     else:
-        attempts = [("none", {}, [])]
+        attempts = [("none", with_required_crates({}, modules), [])]
     run = CargoRun("skipped")
     previous = ""
     for source, deps, notes in attempts:
