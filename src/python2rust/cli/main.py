@@ -128,6 +128,13 @@ def _cargo_opts(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--timeout", type=float, default=300, metavar="SECONDS", help="cargo timeout (default 300)"
     )
+    p.add_argument(
+        "--allow-unvetted-deps",
+        action="store_true",
+        help="accept a --deps-from table with crates off the vetted allow-list, git or alternate-registry "
+        "dependencies, build scripts, [build-dependencies], [patch]. Extend the allow-list with [deps] allow "
+        "in python2rust.toml instead where you can",
+    )
 
 
 def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
@@ -548,6 +555,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --allow-compile: compile model-submitted Rust even when no OS sandbox (sandbox-exec, "
         "bwrap) exists; without a sandbox such Rust can read host files through the compiler",
     )
+    p.add_argument(
+        "--allow-unvetted-deps",
+        action="store_true",
+        help="with --allow-compile: accept deps_from tables with crates off the vetted allow-list, git or "
+        "alternate-registry dependencies, [build-dependencies] and [patch] (path dependencies stay "
+        "confined to --root)",
+    )
 
     add("skill", cmd_skill, "print the bundled agent skill (SKILL.md)")
 
@@ -943,6 +957,7 @@ def cmd_mcp(args: argparse.Namespace) -> Outcome:
         allow_compile=args.allow_compile,
         allow_build_scripts=args.allow_build_scripts,
         allow_unsandboxed_compile=args.allow_unsandboxed_compile,
+        allow_unvetted_deps=args.allow_unvetted_deps,
     )
     return Outcome({}, EXIT_OK)
 
@@ -982,6 +997,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.print_help(sys.stderr)
             raise UsageError("no command given")
         as_json, quiet = args.json, args.quiet
+        if getattr(args, "allow_unvetted_deps", False):
+            from python2rust.verify import check
+
+            check.ALLOW_UNVETTED_DEFAULT = (
+                True  # every --deps-from read in this run is accepted as is
+            )
         out = args.func(args)
         if args.command != "mcp":
             _emit(out, args)

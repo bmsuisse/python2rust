@@ -22,7 +22,7 @@ import subprocess
 import tempfile
 import tomllib
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -113,49 +113,129 @@ def _toml_key(k: str) -> str:
     return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else json.dumps(k)
 
 
-def _vet_path_dependency(
-    crate: Path, root: Path, allow_build_scripts: bool, depth: int = 0
-) -> None:
-    """A path dependency of a confined (MCP) check must live under `root` and must not run code
-    at build time (build script, proc-macro), unless that was explicitly allowed. Cargo executes
-    both on the host, so an unvetted path dependency is code execution."""
-    crate = crate.resolve()
-    if not crate.is_relative_to(root):
-        raise UsageError(f"path dependency {crate} is outside the allowed root {root}")
-    manifest = crate / "Cargo.toml"
+# Crates a dependency table may name without --allow-unvetted-deps, besides the ones the translation
+# itself reports (CheckModule.required_crates) and the ones listed under `[deps] allow` of
+# python2rust.toml. Registry crates run build scripts and proc-macros when compiled, so the
+# default is a short list of widely used, audited crates rather than "anything on crates.io".
+VETTED_CRATES = frozenset(
+    {
+        "serde", "serde_json", "indexmap", "chrono", "uuid", "utoipa", "tokio", "tracing", "regex",
+        "sha2", "md-5", "base64", "thiserror", "anyhow", "once_cell", "itertools", "smallvec",
+        "rand", "async-trait", "futures", "axum", "hyper", "reqwest", "sqlx", "python2rust-rt",
+    }
+)  # fmt: skip
+ALLOW_UNVETTED_DEFAULT = False  # the CLI sets it from --allow-unvetted-deps (module-wide opt-in)
+_OPT_IN = "pass --allow-unvetted-deps to accept it, or list the crate under [deps] allow in python2rust.toml"
+
+
+def configured_deps_allow(base: str | Path) -> set[str]:
+    """`[deps] allow = [...]` of `<base>/python2rust.toml` (the project config; none: empty)."""
+    path = Path(base) / "python2rust.toml"
+    if not path.is_file():
+        return set()
     try:
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        allow = tomllib.loads(path.read_text(encoding="utf-8")).get("deps", {}).get("allow", [])
     except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise UsageError(f"cannot read the manifest of path dependency {crate}: {exc}") from exc
-    pkg_build = data.get("package", {}).get("build")
-    runs_code = (
-        (crate / "build.rs").exists()
-        or (pkg_build not in (None, False))
-        or data.get("lib", {}).get("proc-macro") is True
-        or data.get("lib", {}).get("proc_macro") is True
-    )
-    if runs_code and not allow_build_scripts:
+        raise UsageError(f"cannot read {path}: {exc}") from exc
+    if not isinstance(allow, list) or not all(isinstance(a, str) for a in allow):
+        raise UsageError(f"[deps] allow in {path} must be a list of crate names")
+    return set(allow)
+
+
+@dataclass
+class _Vet:
+    allowed: set[str]
+    root: Path | None
+    allow_build_scripts: bool
+
+
+def _vet_manifest_tables(data: dict[str, Any], where: str, relaxed: bool) -> None:
+    """Tables that make cargo run or fetch code the dependency list does not show."""
+    for key in ("patch", "replace"):
+        if data.get(key):
+            raise UsageError(f"{where}: [{key}] redirects crates to other sources; {_OPT_IN}")
+    if relaxed:
+        return
+    if build := data.get("build-dependencies") or data.get("build_dependencies"):
         raise UsageError(
-            f"path dependency {crate.name} has a build script or is a proc-macro: cargo would run "
-            "code on this machine. Start the server with --allow-build-scripts to permit it"
+            f"{where}: [build-dependencies] ({', '.join(build)}) run on this machine; {_OPT_IN}"
         )
-    if depth < 5:
-        for spec in (data.get("dependencies") or {}).values():
-            if isinstance(spec, dict) and "path" in spec:
-                _vet_path_dependency(
-                    crate / str(spec["path"]), root, allow_build_scripts, depth + 1
+    for cfg, table in (data.get("target") or {}).items():
+        for kind in ("dependencies", "build-dependencies"):
+            if isinstance(table, dict) and table.get(kind):
+                raise UsageError(
+                    f"{where}: [target.{cfg}.{kind}] ({', '.join(table[kind])}) is not vetted; {_OPT_IN}"
                 )
 
 
+def _vet_table(table: dict[str, Any], where: str, vet: _Vet, base: Path, depth: int) -> None:
+    for name, spec in table.items():
+        if isinstance(spec, dict):
+            if "git" in spec:
+                raise UsageError(f"dependency {name!r} ({where}) is a git dependency; {_OPT_IN}")
+            if "registry" in spec or "registry-index" in spec:
+                raise UsageError(
+                    f"dependency {name!r} ({where}) comes from an alternate registry; {_OPT_IN}"
+                )
+            if "path" in spec:
+                _vet_path_dependency(base / str(spec["path"]), vet, depth + 1)
+                continue
+        package = str(spec.get("package", name)) if isinstance(spec, dict) else name
+        if package not in vet.allowed:
+            raise UsageError(
+                f"dependency {package!r} ({where}) is not on the allow-list of vetted crates; {_OPT_IN}"
+            )
+
+
+def _vet_path_dependency(crate: Path, vet: _Vet, depth: int = 0) -> None:
+    """A path dependency: below the confinement root (MCP), no build script and not a proc-macro
+    unless allowed, no hidden dependency tables, and its own dependencies vetted the same way.
+    Cargo executes build scripts and proc-macros on the host, so an unvetted one is code execution."""
+    crate = crate.resolve()
+    if vet.root is not None and not crate.is_relative_to(vet.root):
+        raise UsageError(f"path dependency {crate} is outside the allowed root {vet.root}")
+    try:
+        data = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise UsageError(f"cannot read the manifest of path dependency {crate}: {exc}") from exc
+    lib = data.get("lib", {})
+    proc_macro = lib.get("proc-macro") is True or lib.get("proc_macro") is True
+    builds = (crate / "build.rs").exists() or data.get("package", {}).get("build") not in (
+        None,
+        False,
+    )
+    name = data.get("package", {}).get("name", crate.name)
+    if (builds or (proc_macro and name not in vet.allowed)) and not vet.allow_build_scripts:
+        raise UsageError(
+            f"path dependency {crate.name} has a build script or is a proc-macro: cargo would run "
+            f"code on this machine. Start the server with --allow-build-scripts to permit it; {_OPT_IN}"
+        )
+    _vet_manifest_tables(data, f"path dependency {crate.name}", vet.allow_build_scripts)
+    if depth < 5:
+        _vet_table(
+            data.get("dependencies") or {}, f"path dependency {crate.name}", vet, crate, depth
+        )
+
+
 def read_dependencies(
-    cargo_toml: str, *, root: str | Path | None = None, allow_build_scripts: bool = False
+    cargo_toml: str,
+    *,
+    root: str | Path | None = None,
+    allow_build_scripts: bool = False,
+    allow_unvetted_deps: bool | None = None,
+    extra_allowed: Iterable[str] = (),
 ) -> dict[str, Any]:
     """Return the `[dependencies]` table of a Cargo.toml (or `[workspace.dependencies]` for a root).
 
     `workspace = true` entries are resolved against the workspace table, and relative `path`
-    dependencies are made absolute so they still resolve from the scratch crate. With `root`
-    (confined mode, used by the MCP server) every path dependency must live below `root` and may
-    not have a build script or be a proc-macro unless `allow_build_scripts`.
+    dependencies are made absolute so they still resolve from the scratch crate. The table comes
+    from a file this tool did not write, so it is vetted unless `allow_unvetted_deps` (default: the
+    CLI's `--allow-unvetted-deps`): registry crates must be on the allow-list (`VETTED_CRATES`, the
+    crates the translation reports in `extra_allowed`, `[deps] allow` of python2rust.toml in `root`
+    or the working directory); git dependencies, alternate registries, `[build-dependencies]`,
+    `[target.*.dependencies]`, `[patch]`/`[replace]`, and path dependencies with a build script or
+    that are proc-macros (unless `allow_build_scripts`) are refused, naming the crate. With `root`
+    (confined mode, used by the MCP server) path dependencies must also live below `root`.
     """
     path = Path(cargo_toml)
     try:
@@ -177,9 +257,26 @@ def read_dependencies(
             spec = {**base, **extra, **({"features": feats} if feats else {})}
         if isinstance(spec, dict) and "path" in spec and not os.path.isabs(str(spec["path"])):
             spec = {**spec, "path": str((path.parent / str(spec["path"])).resolve())}
-        if root is not None and isinstance(spec, dict) and "path" in spec:
-            _vet_path_dependency(Path(str(spec["path"])), Path(root).resolve(), allow_build_scripts)
         deps[name] = spec
+    if allow_unvetted_deps is None:
+        allow_unvetted_deps = ALLOW_UNVETTED_DEFAULT
+    if root is not None:
+        for spec in deps.values():  # confinement is not an "unvetted" matter: it always applies
+            if isinstance(spec, dict) and "path" in spec:
+                resolved = Path(str(spec["path"])).resolve()
+                if not resolved.is_relative_to(Path(root).resolve()):
+                    raise UsageError(
+                        f"path dependency {resolved} is outside the allowed root {Path(root).resolve()}"
+                    )
+    if not allow_unvetted_deps:
+        resolved_root = Path(root).resolve() if root is not None else None
+        vet = _Vet(
+            {*VETTED_CRATES, *extra_allowed, *configured_deps_allow(resolved_root or Path.cwd())},
+            resolved_root,
+            allow_build_scripts,
+        )
+        _vet_manifest_tables(data, str(cargo_toml), relaxed=False)
+        _vet_table(deps, str(cargo_toml), vet, path.parent, 0)
     return deps
 
 
@@ -689,6 +786,7 @@ def run_cargo(
     allow_build_scripts: bool = False,
     test_args: Sequence[str] = (),
     sandbox: bool = False,
+    allow_unvetted_deps: bool | None = None,
 ) -> CargoRun:
     """Run `cargo <sub>` (check | clippy | test) over `modules`; never raises for a missing cargo.
 
@@ -710,7 +808,11 @@ def run_cargo(
             (
                 "custom",
                 read_dependencies(
-                    deps_from, root=deps_root, allow_build_scripts=allow_build_scripts
+                    deps_from,
+                    root=deps_root,
+                    allow_build_scripts=allow_build_scripts,
+                    allow_unvetted_deps=allow_unvetted_deps,
+                    extra_allowed={n for m in modules for n in (m.required_crates or {})},
                 ),
                 [],
             )
@@ -902,6 +1004,7 @@ def run_check(
     deps_root: str | Path | None = None,
     allow_build_scripts: bool = False,
     sandbox: bool = False,
+    allow_unvetted_deps: bool | None = None,
 ) -> dict[str, Any]:
     """Run `cargo check` over `modules`; a missing cargo is status "skipped", never success.
 
@@ -927,6 +1030,7 @@ def run_check(
             modules, "check", deps_from=deps_from, offline=offline, timeout=timeout,
             target_dir=target_dir, keep=keep, deps_root=deps_root,
             allow_build_scripts=allow_build_scripts, sandbox=sandbox,
+            allow_unvetted_deps=allow_unvetted_deps,
         )  # fmt: skip
     else:
         run = CargoRun(

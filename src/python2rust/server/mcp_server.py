@@ -77,6 +77,7 @@ def build_server(
     allow_compile: bool = False,
     allow_build_scripts: bool = False,
     allow_unsandboxed_compile: bool = False,
+    allow_unvetted_deps: bool = False,
 ) -> Any:
     """Create the server. `root` limits which local paths (config files, coverage paths) may be read.
 
@@ -85,7 +86,10 @@ def build_server(
     is first scanned for host access (include!, env!, #[path], macros, ...) and every cargo run is
     sandboxed (no network, reads confined; verify/sandbox.py). Without a sandbox tool on the machine
     compiling is refused unless `allow_unsandboxed_compile`. `deps_from` path dependencies are
-    confined to `root` and may not have build scripts or be proc-macros unless `allow_build_scripts`.
+    confined to `root` and may not have build scripts or be proc-macros unless `allow_build_scripts`;
+    registry crates must be on the vetted allow-list ([deps] allow in `root`/python2rust.toml extends
+    it), and git/alternate-registry dependencies, [build-dependencies] and [patch] are refused, unless
+    `allow_unvetted_deps`.
     """
     base = Path(root or ".").resolve()
     server = _server_class()("python2rust", instructions=INSTRUCTIONS)
@@ -193,6 +197,7 @@ def build_server(
                 offline=offline,
                 deps_root=base,
                 allow_build_scripts=allow_build_scripts,
+                allow_unvetted_deps=allow_unvetted_deps,
             )
             return ops.check_doc([], cargo)[0]
 
@@ -273,10 +278,12 @@ def serve(
     allow_compile: bool = False,
     allow_build_scripts: bool = False,
     allow_unsandboxed_compile: bool = False,
+    allow_unvetted_deps: bool = False,
 ) -> None:
     build_server(
         root,
         allow_compile=allow_compile,
         allow_build_scripts=allow_build_scripts,
         allow_unsandboxed_compile=allow_unsandboxed_compile,
+        allow_unvetted_deps=allow_unvetted_deps,
     ).run("stdio")
