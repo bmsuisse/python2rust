@@ -1,0 +1,66 @@
+[project]
+name = "python2rust"
+version = "0.1.0.dev0"
+description = "Typed-Python to Rust transpiler built to be driven by AI agents: machine-readable diagnostics, loud TODOs, a validation loop."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+authors = [{ name = "BMS Suisse" }]
+keywords = ["python", "rust", "transpiler", "ai-agents", "mcp", "code-migration"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Code Generators",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "ty",
+    "jsonschema>=4",
+    "twine>=5",
+    "mcp>=1.2",
+]
+
+[project.scripts]
+python2rust = "python2rust.cli:main"
+py2rust = "python2rust.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/bmsuisse/python2rust"
+Repository = "https://github.com/bmsuisse/python2rust"
+Issues = "https://github.com/bmsuisse/python2rust/issues"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "python2rust"
+
+[dependency-groups]
+dev = ["python2rust[dev]"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["E501"]  # the formatter wraps code; long strings and docs are fine
+
+[tool.ty.environment]
+python-version = "3.14"
