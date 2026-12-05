@@ -325,3 +325,43 @@ def test_host_access_subset_is_what_model_written_modules_are_held_to():
             '#[path = "x.rs"]\nmod m;\nconst A: &str = env!("HOME");'
         )
     } == {"#[path", "env!"}
+
+
+def test_find_span_ignores_todo_calls_inside_comments_and_strings():
+    rust = (
+        "pub fn f() -> i64 {\n"
+        '    // todo!("python2rust abc123 PY2RS001: not this one")\n'
+        '    let s = "todo!(\\"python2rust abc123\\")";\n'
+        '    /* todo!("python2rust abc123") */\n'
+        '    todo!("python2rust abc123 PY2RS001: the real one")\n'
+        "}\n"
+    )
+    span = patches.find_span(rust, {"id": "abc123", "rust_line": 2})
+    assert span is not None and rust[span.start : span.end].startswith(
+        'todo!("python2rust abc123 PY2RS001: the real'
+    )
+    out, _, _ = patches.splice(rust, None, [], {"id": "abc123", "rust_line": 2}, "7")
+    assert out.count("// todo!") == 1 and "/* todo!" in out  # the comments are untouched
+    assert "the real one" not in out
+
+
+def test_find_span_nothing_found_is_a_clear_error_never_a_comment_splice():
+    rust = 'pub fn f() -> i64 {\n    // todo!("python2rust abc123")\n    1\n}\n'
+    assert patches.find_span(rust, {"id": "abc123", "rust_line": 2}) is None
+    with pytest.raises(patches.SpliceError, match="abc123"):
+        patches.splice(rust, None, [], {"id": "abc123", "rust_line": 2}, "7")
+
+
+def test_rust_line_is_only_a_hint_and_never_overrides_another_id():
+    rust = 'pub fn f() -> i64 {\n    todo!("python2rust other99 PY2RS001")\n}\n'
+    assert patches.find_span(rust, {"id": "abc123", "rust_line": 2}) is None  # names another id
+    plain = 'pub fn f() -> i64 {\n    todo!("no id")\n}\n'
+    assert (
+        patches.find_span(plain, {"id": "abc123", "rust_line": 2}) is not None
+    )  # legacy output: the hint works
+
+
+def test_id_is_found_even_when_rust_line_is_wrong():
+    rust = 'pub fn a() -> i64 {\n    todo!("python2rust aaa111")\n}\npub fn b() -> i64 {\n    todo!("python2rust bbb222")\n}\n'
+    span = patches.find_span(rust, {"id": "bbb222", "rust_line": 2})
+    assert span is not None and "bbb222" in rust[span.start : span.end]
