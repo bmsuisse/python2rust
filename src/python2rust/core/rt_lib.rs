@@ -60,7 +60,7 @@ pub fn sum<I: IntoIterator<Item = i64>>(it: I) -> i64 {
 
 pub fn floordiv(a: i64, b: i64) -> i64 {
     if b == 0 {
-        panic!("ZeroDivisionError: integer division or modulo by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     let (q, r) = (a.checked_div(b).expect(OVERFLOW), a % b);
     if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q }
@@ -68,7 +68,7 @@ pub fn floordiv(a: i64, b: i64) -> i64 {
 
 pub fn floormod(a: i64, b: i64) -> i64 {
     if b == 0 {
-        panic!("ZeroDivisionError: integer division or modulo by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     let r = a.checked_rem(b).unwrap_or(0);
     if r != 0 && ((r < 0) != (b < 0)) { r + b } else { r }
@@ -77,7 +77,7 @@ pub fn floormod(a: i64, b: i64) -> i64 {
 /// CPython's float_divmod (fmod-based, sign follows the divisor, signed zeros preserved).
 fn float_divmod(a: f64, b: f64) -> (f64, f64) {
     if b == 0.0 {
-        panic!("ZeroDivisionError: float division or modulo by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     let mut m = a % b;
     let mut div = (a - m) / b;
@@ -109,7 +109,7 @@ pub fn floormod_f(a: f64, b: f64) -> f64 {
 /// `a / b` on floats: Python raises for a zero divisor instead of returning inf or nan.
 pub fn div(a: f64, b: f64) -> f64 {
     if b == 0.0 {
-        panic!("ZeroDivisionError: float division by zero");
+        panic!("ZeroDivisionError: division by zero");
     }
     a / b
 }
@@ -154,9 +154,14 @@ pub fn range(start: i64, stop: i64, step: i64) -> impl Iterator<Item = i64> {
 
 /// Resolve a possibly negative Python index; panics like IndexError when out of range.
 pub fn idx(i: i64, len: usize) -> usize {
+    idx_in(i, len, "list")
+}
+
+/// `idx` for another sequence type: CPython says "<what> index out of range".
+pub fn idx_in(i: i64, len: usize, what: &str) -> usize {
     let j = if i < 0 { i + len as i64 } else { i };
     if j < 0 || j >= len as i64 {
-        panic!("IndexError: index out of range");
+        panic!("IndexError: {what} index out of range");
     }
     j as usize
 }
@@ -182,7 +187,7 @@ pub fn str_slice(s: &str, start: Option<i64>, stop: Option<i64>) -> String {
 
 pub fn str_index(s: &str, i: i64) -> String {
     let chars: Vec<char> = s.chars().collect();
-    chars[idx(i, chars.len())].to_string()
+    chars[idx_in(i, chars.len(), "string")].to_string()
 }
 
 /// Index (in characters) of the first occurrence of `sub`, or -1.
@@ -404,8 +409,17 @@ impl std::fmt::Debug for ExcKind {
 }
 
 impl PyError {
+    /// `message` is the exception's single argument. `message` of the result is `str(e)`: for a
+    /// KeyError that is the repr of the argument (`KeyError("k")` prints `'k'`).
     pub fn new(kind: &'static ExcKind, message: impl Into<String>) -> Self {
-        PyError { kind, message: message.into(), cause: None }
+        let message = message.into();
+        let message = if kind.is_a(&kinds::KEY_ERROR) { repr_str(&message) } else { message };
+        PyError { kind, message, cause: None }
+    }
+
+    /// An exception raised without arguments: `str(e)` is empty.
+    pub fn bare(kind: &'static ExcKind) -> Self {
+        PyError { kind, message: String::new(), cause: None }
     }
 
     pub fn with_cause(mut self, cause: PyError) -> Self {
@@ -493,21 +507,21 @@ pub fn try_float(s: &str) -> Result<f64, PyError> {
 pub fn try_idx(i: i64, len: usize) -> Result<usize, PyError> {
     let j = if i < 0 { i + len as i64 } else { i };
     if j < 0 || j >= len as i64 {
-        return Err(PyError::new(&kinds::INDEX_ERROR, "index out of range"));
+        return Err(PyError::new(&kinds::INDEX_ERROR, "list index out of range"));
     }
     Ok(j as usize)
 }
 
 pub fn try_floordiv(a: i64, b: i64) -> Result<i64, PyError> {
     if b == 0 {
-        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer division or modulo by zero"));
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "division by zero"));
     }
     Ok(floordiv(a, b))
 }
 
 pub fn try_floormod(a: i64, b: i64) -> Result<i64, PyError> {
     if b == 0 {
-        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer modulo by zero"));
+        return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "division by zero"));
     }
     Ok(floormod(a, b))
 }
@@ -529,9 +543,63 @@ pub fn try_div(a: f64, b: f64) -> Result<f64, PyError> {
     Ok(a / b)
 }
 
-/// The KeyError for a missing `key` (`d.get(&key).cloned().ok_or_else(|| rt::key_error(&key))?`).
-pub fn key_error(key: &dyn std::fmt::Debug) -> PyError {
-    PyError::new(&kinds::KEY_ERROR, format!("{key:?}"))
+/// `repr()` of the Python values that can be dictionary keys.
+pub trait PyRepr {
+    fn py_repr(&self) -> String;
+}
+
+impl PyRepr for str {
+    fn py_repr(&self) -> String {
+        repr_str(self)
+    }
+}
+
+impl PyRepr for String {
+    fn py_repr(&self) -> String {
+        repr_str(self)
+    }
+}
+
+impl PyRepr for i64 {
+    fn py_repr(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl PyRepr for bool {
+    fn py_repr(&self) -> String {
+        fmt_bool(*self)
+    }
+}
+
+impl PyRepr for f64 {
+    fn py_repr(&self) -> String {
+        fmt_float(*self)
+    }
+}
+
+impl<T: PyRepr + ?Sized> PyRepr for &T {
+    fn py_repr(&self) -> String {
+        (**self).py_repr()
+    }
+}
+
+impl<A: PyRepr, B: PyRepr> PyRepr for (A, B) {
+    fn py_repr(&self) -> String {
+        format!("({}, {})", self.0.py_repr(), self.1.py_repr())
+    }
+}
+
+impl<A: PyRepr, B: PyRepr, C: PyRepr> PyRepr for (A, B, C) {
+    fn py_repr(&self) -> String {
+        format!("({}, {}, {})", self.0.py_repr(), self.1.py_repr(), self.2.py_repr())
+    }
+}
+
+/// The KeyError for a missing `key` (`d.get(&key).cloned().ok_or_else(|| rt::key_error(&key))?`);
+/// `str(e)` is the repr of the key, like CPython.
+pub fn key_error<K: PyRepr + ?Sized>(key: &K) -> PyError {
+    PyError { kind: &kinds::KEY_ERROR, message: key.py_repr(), cause: None }
 }
 
 /// Unwrap a Result outside any `try`: Python would raise, here it panics with the exception class
@@ -1522,7 +1590,7 @@ mod tests {
         assert!(INDEX_ERROR.is_a(&LOOKUP_ERROR) && INDEX_ERROR.is_a(&EXCEPTION));
         assert!(ZERO_DIVISION_ERROR.is_a(&ARITHMETIC_ERROR) && !KEY_ERROR.is_a(&INDEX_ERROR));
         static MY_ERROR: ExcKind = ExcKind { name: "MyError", parent: Some(&VALUE_ERROR) };
-        let err = PyError::new(&MY_ERROR, "boom").with_cause(PyError::new(&KEY_ERROR, "'k'"));
+        let err = PyError::new(&MY_ERROR, "boom").with_cause(PyError::new(&KEY_ERROR, "k"));
         assert!(err.is_a(&VALUE_ERROR) && err.is_a(&EXCEPTION) && !err.is_a(&TYPE_ERROR));
         assert_eq!(err.to_string(), "boom");
         assert_eq!(err.cause.as_ref().map(|c| c.kind.name), Some("KeyError"));
@@ -1530,6 +1598,14 @@ mod tests {
         assert!(try_int("x").unwrap_err().is_a(&VALUE_ERROR));
         assert!(try_float("1.5").is_ok() && try_float("z").is_err());
         assert!(try_idx(-1, 3).is_ok() && try_idx(3, 3).unwrap_err().is_a(&LOOKUP_ERROR));
+        assert_eq!(try_idx(3, 3).unwrap_err().message, "list index out of range");
+        assert_eq!(try_floordiv(1, 0).unwrap_err().message, "division by zero");
+        assert_eq!(key_error("b").message, "'b'");
+        assert_eq!(key_error(&2_i64).message, "2");
+        assert_eq!(key_error(&("a".to_string(), 1_i64)).message, "('a', 1)");
+        assert_eq!(PyError::new(&KEY_ERROR, "k").message, "'k'");
+        assert_eq!(PyError::new(&VALUE_ERROR, "k").message, "k");
+        assert_eq!((PyError::new(&KEY_ERROR, "").message, PyError::bare(&KEY_ERROR).message), ("''".into(), String::new()));
         assert!(try_floordiv(1, 0).unwrap_err().is_a(&ARITHMETIC_ERROR));
         assert_eq!((try_floordiv(-7, 2).unwrap(), try_floormod(-7, 2).unwrap()), (-4, 1));
         assert!(try_div(1.0, 0.0).is_err() && try_div(3.0, 2.0).unwrap() == 1.5);
