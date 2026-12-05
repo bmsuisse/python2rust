@@ -442,7 +442,18 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                         ),
                     },
                     "allowed": {"type": "array", "items": {"type": "string"}},
-                }
+                    "warnings": {
+                        "type": "array",
+                        "items": _obj(
+                            {
+                                "token": {"type": "string"},
+                                "line": _INT,
+                                "message": {"type": "string"},
+                            }
+                        ),
+                    },
+                },
+                ["passed", "violations", "allowed"],
             ),
             "verification": {
                 "oneOf": [
@@ -559,6 +570,7 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                         "fixed": {"type": "object", "additionalProperties": _INT},
                         "rejected": _INT,
                         "gate_rejected": _INT,
+                        "gate_warnings": _INT,
                         "tokens": _INT,
                     }
                 ),

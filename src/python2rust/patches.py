@@ -26,61 +26,30 @@ STATE_DIR = ".python2rust"
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 # token name (as written in a config allow-list) -> (regex on comment/string-free code, reason)
-GATE_RULES: dict[str, tuple[str, str]] = {
-    "todo!": (r"\btodo!", "todo!() is the problem being fixed, not a fix"),
-    "unimplemented!": (r"\bunimplemented!", "unimplemented!() is a stub, not a fix"),
-    "unreachable!": (
-        r"\bunreachable(?:_unchecked)?!?\s*\(",
-        "unreachable!() claims a case cannot happen instead of handling it",
-    ),
-    "unwrap(": (
-        r"(?:\.\s*unwrap\s*\(|::\s*unwrap\b(?!_))",
-        "unwrap() (also as Option::unwrap / Result::unwrap) turns an unhandled case into a panic; propagate or handle it",
-    ),
-    "expect(": (
-        r"(?:\.\s*expect\s*\(|::\s*expect\b(?!_))",
-        "expect() (also as Option::expect / Result::expect) turns an unhandled case into a panic; propagate or handle it",
-    ),
-    "unwrap_unchecked": (
-        r"\bunwrap_unchecked\b",
-        "unwrap_unchecked is undefined behaviour on the unhandled case",
-    ),
-    "panic!": (r"\bpanic!", "panic!() hides a missing translation behind a crash"),
-    "process::exit": (
-        r"\bprocess\s*::\s*(?:abort|exit)\b",
-        "std::process::abort/exit ends the program instead of handling the case",
-    ),
-    "#[allow": (
-        r"#\s*!?\s*\[\s*allow\b",
-        "#[allow] silences the compiler instead of fixing the code",
-    ),
-    "Default::default()": (
-        r"(?<!\.\.)(?<!\.\. )\bDefault::default\s*\(\s*\)",
-        "Default::default() as a stand-in value hides missing logic (struct update `..Default::default()` is fine)",
-    ),
-    "unsafe": (r"\bunsafe\b", "unsafe code is never an acceptable automatic fix"),
-    "transmute": (
-        r"\btransmute(?:_copy)?\b",
-        "mem::transmute reinterprets memory; it is never an acceptable automatic fix",
-    ),
-    "asm!": (r"\b(?:global_|naked_)?asm!", "inline assembly is never an acceptable automatic fix"),
+GATE_RULES: dict[str, str] = {
+    "todo!": "todo!() is the problem being fixed, not a fix",
+    "unimplemented!": "unimplemented!() is a stub, not a fix",
+    "unreachable!": "unreachable!() claims a case cannot happen instead of handling it",
+    "unwrap(": "unwrap() (also as Option::unwrap / Result::unwrap) turns an unhandled case into a panic; propagate or handle it",
+    "expect(": "expect() (also as Option::expect / Result::expect) turns an unhandled case into a panic; propagate or handle it",
+    "unwrap_unchecked": "unwrap_unchecked is undefined behaviour on the unhandled case",
+    "panic!": "panic!()/panic_any()/assert!(false) hide a missing translation behind a crash",
+    "process::exit": "std::process::abort/exit ends the program instead of handling the case",
+    "loop {}": "an empty loop hangs instead of computing the result",
+    "#[allow": "#[allow] / #[expect] silence the compiler instead of fixing the code",
+    "Default::default()": "Default::default() / T::default() / unwrap_or_default() as a stand-in value hides missing logic (struct update `..Default::default()` is fine)",
+    "unsafe": "unsafe code is never an acceptable automatic fix",
+    "transmute": "mem::transmute reinterprets memory; it is never an acceptable automatic fix",
+    "asm!": "inline assembly is never an acceptable automatic fix",
     # host access: these make the compiler read files or run code from the build machine
-    "include!": (
-        r"\binclude(?:_str|_bytes)?!",
-        "include!/include_str!/include_bytes! make the compiler read a file from the host",
-    ),
-    "env!": (r"\b(?:option_)?env!", "env!/option_env! read the host's environment at compile time"),
-    "#[path": (
-        r"#\s*!?\s*\[\s*path\b",
-        "#[path] makes the compiler read a module from an arbitrary file",
-    ),
-    "build.rs": (
-        r"\bbuild\.rs\b|\bcargo:(?:rustc|rerun|warning|include)",
-        "build scripts run arbitrary code on the host when the crate is compiled",
-    ),
+    "include!": "include!/include_str!/include_bytes! make the compiler read a file from the host",
+    "env!": "env!/option_env! read the host's environment at compile time",
+    "#[path": "#[path] makes the compiler read a module from an arbitrary file",
+    "build.rs": "build scripts run arbitrary code on the host when the crate is compiled",
 }
 
-RAW_TOKENS = frozenset({"build.rs"})  # matched against the raw text, strings included
+_RAW_BUILD = re.compile(r"\bbuild\.rs\b|\bcargo:(?:rustc|rerun|warning|include)")
+_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d[\w.]*|::|\.\.=?|=>|->|[^\sA-Za-z0-9_]")
 
 # The subset that must hold even for whole modules written by a model (not only for fixes): code
 # that is merely compiled must not read the host's files or run host code.
@@ -90,6 +59,83 @@ HOST_ACCESS = ("include!", "env!", "#[path", "build.rs", "asm!")
 def host_access_violations(code: str) -> list[dict[str, Any]]:
     """Violations of the host-access rules in `code` (comments and string literals are ignored)."""
     return gate(code, allow=[t for t in GATE_RULES if t not in HOST_ACCESS])
+
+
+def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """Token-sequence rules on comment/string-free code, so spacing and line breaks cannot hide a call."""
+    hits: list[tuple[str, int]] = []
+    n = len(toks)
+
+    def t(i: int) -> str:
+        return toks[i][0] if 0 <= i < n else ""
+
+    for i, (x, line) in enumerate(toks):
+        prv, nxt = t(i - 1), t(i + 1)
+        bang = nxt == "!"
+        if x == "todo" and bang:
+            hits.append(("todo!", line))
+        elif x == "unimplemented" and bang:
+            hits.append(("unimplemented!", line))
+        elif x in ("unreachable", "unreachable_unchecked") and (bang or nxt == "("):
+            hits.append(("unreachable!", line))
+        elif x == "unwrap" and prv in (".", "::"):
+            hits.append(("unwrap(", line))
+        elif x == "expect" and prv in (".", "::"):
+            hits.append(("expect(", line))
+        elif x == "unwrap_unchecked":
+            hits.append(("unwrap_unchecked", line))
+        elif (
+            (x == "panic" and bang)
+            or (x == "panic_any" and nxt == "(")
+            or (
+                x in ("assert", "debug_assert") and bang and t(i + 2) == "(" and t(i + 3) == "false"
+            )
+        ):
+            hits.append(("panic!", line))
+        elif x in ("abort", "exit") and (
+            (prv == "::" and t(i - 2) == "process") or (nxt == "(" and prv not in (".", "::"))
+        ):
+            hits.append(("process::exit", line))
+        elif (x == "loop" and nxt == "{" and t(i + 2) == "}") or (
+            x == "while" and nxt == "true" and t(i + 2) == "{" and t(i + 3) == "}"
+        ):
+            hits.append(("loop {}", line))
+        elif x == "unsafe":
+            hits.append(("unsafe", line))
+        elif x.startswith("transmute"):
+            hits.append(("transmute", line))
+        elif x in ("asm", "global_asm", "naked_asm") and bang:
+            hits.append(("asm!", line))
+        elif x in ("include", "include_str", "include_bytes") and bang:
+            hits.append(("include!", line))
+        elif x in ("env", "option_env") and bang:
+            hits.append(("env!", line))
+        elif x == "Default" and nxt == "::" and t(i + 2) == "default" and prv != "..":
+            hits.append(("Default::default()", line))
+        elif x == "default" and prv == "::" and nxt == "(" and t(i - 2) != "Default":
+            if t(i - 3) != "..":  # `..Config::default()` is a struct update, not a stand-in
+                hits.append(("Default::default()", line))
+        elif x == "unwrap_or_default" and prv == ".":
+            hits.append(("Default::default()", line))
+        elif x == "#":
+            j = i + 1 + (t(i + 1) == "!")
+            if t(j) == "[":
+                depth, k, idents = 0, j, []
+                while k < n:
+                    if t(k) == "[":
+                        depth += 1
+                    elif t(k) == "]":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif toks[k][0][:1].isalpha() or toks[k][0][:1] == "_":
+                        idents.append(toks[k][0])
+                    k += 1
+                if idents[:1] == ["path"]:
+                    hits.append(("#[path", line))
+                if "allow" in idents or "expect" in idents:
+                    hits.append(("#[allow", line))
+    return hits
 
 
 def sha(text: str) -> str:
@@ -146,23 +192,54 @@ def strip_noise(code: str) -> str:
 
 
 def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """Violations of the anti-cheat gate in `patch` (empty list = passed). `allow` names tokens."""
+    """Violations of the anti-cheat gate in `patch` (empty list = passed). `allow` names tokens.
+
+    The Rust is tokenised after comments and string literals are blanked, so whitespace, line
+    breaks and path-call forms (`Option::unwrap(x)`, `todo !()`) match like their plain spelling.
+    """
     unknown = [a for a in allow if a not in GATE_RULES]
     if unknown:
         raise UsageError(
             f"patch_gate.allow has unknown tokens {unknown}; known: {sorted(GATE_RULES)}"
         )
     clean = strip_noise(patch)
-    found: list[dict[str, Any]] = []
-    for token, (pattern, reason) in GATE_RULES.items():
-        if token in allow:
-            continue
-        text = patch if token in RAW_TOKENS else clean  # cargo: directives live inside strings
-        for m in re.finditer(pattern, text):
-            found.append(
-                {"token": token, "line": text.count("\n", 0, m.start()) + 1, "message": reason}
-            )
-    return sorted(found, key=lambda v: (v["line"], v["token"]))
+    toks = [(m.group(), clean.count("\n", 0, m.start()) + 1) for m in _TOKEN.finditer(clean)]
+    hits = _scan_tokens(toks)
+    hits += [("build.rs", patch.count("\n", 0, m.start()) + 1) for m in _RAW_BUILD.finditer(patch)]
+    found = {
+        (token, line): {"token": token, "line": line, "message": GATE_RULES[token]}
+        for token, line in hits
+        if token not in allow
+    }
+    return sorted(found.values(), key=lambda v: (v["line"], v["token"]))
+
+
+def constant_body_warnings(patch: str, signature: str, python_snippet: str) -> list[dict[str, Any]]:
+    """Warn (not reject) when a replacement body ignores every parameter although the Python uses them.
+
+    A body that is just a constant of the return type is the classic way to make a function
+    compile without translating it. Fuzzy by nature, so this is a warning for the reviewer.
+    """
+    head = re.search(r"\bfn\s+\w+\s*(?:<[^>]*>)?\s*\((.*?)\)\s*(?:->|\{|where)", signature, re.S)
+    params = [
+        p
+        for p in re.findall(r"(?:^|,)\s*(?:mut\s+)?(\w+)\s*:", head.group(1) if head else "")
+        if p != "self"
+    ]
+    used_in_python = [
+        p for p in params if len(re.findall(rf"\b{re.escape(p)}\b", python_snippet)) >= 2
+    ]
+    idents = {m.group() for m in _TOKEN.finditer(strip_noise(patch))}
+    if used_in_python and not any(p in idents for p in used_in_python):
+        return [
+            {
+                "token": "constant-body",
+                "line": 1,
+                "message": f"the replacement never uses {', '.join(used_in_python)}, which the Python uses: "
+                "a body that ignores its inputs is probably a placeholder",
+            }
+        ]
+    return []
 
 
 def gate_allowlist(config_path: str | None) -> list[str]:

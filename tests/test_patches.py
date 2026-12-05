@@ -33,6 +33,28 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
         ("#![allow(dead_code)]", "#[allow"),
         ("Default::default()", "Default::default()"),
         ("unsafe { *p }", "unsafe"),
+        ("loop {}", "loop {}"),
+        ("loop{}", "loop {}"),
+        ("loop { /* wait */ }", "loop {}"),
+        ("while true {}", "loop {}"),
+        ("todo !()", "todo!"),
+        ('todo\n!\n("later")', "todo!"),
+        ("todo/* x */!()", "todo!"),
+        ("unimplemented ! ()", "unimplemented!"),
+        ("x.unwrap_or_default()", "Default::default()"),
+        ("i64::default()", "Default::default()"),
+        ("String::default()", "Default::default()"),
+        ("<i64 as Default>::default()", "Default::default()"),
+        ("Default :: default ()", "Default::default()"),
+        ("std::process::exit(1)", "process::exit"),
+        ("use std::process::exit;\nexit(3)", "process::exit"),
+        ("#[expect(unused)]\nlet y = 1;", "#[allow"),
+        ("#[cfg_attr(test, allow(dead_code))]\nfn f() {}", "#[allow"),
+        ("std::panic::panic_any(1)", "panic!"),
+        ("assert!(false)", "panic!"),
+        ('assert!(false, "never")', "panic!"),
+        ("x\n    .unwrap\n    ()", "unwrap("),
+        ('x . expect ("m")', "expect("),
         ("Option::unwrap(x)", "unwrap("),
         ("Result::<i64, String>::unwrap(r)", "unwrap("),
         ("xs.into_iter().map(Option::unwrap)", "unwrap("),
@@ -69,12 +91,16 @@ def test_gate_rejects_the_usual_cheats(snippet, token):
         'format!("do not unwrap( or panic! here {}", x)',
         'r#"todo!()"#.len()',
         "let unsafe_count = 1;\nunsafe_count",
-        "x.unwrap_or_default()",
         'x.expect_err("e")',
         "let include = 1;\ninclude + 1",
         "let environment = 2;\nenvironment",
         '"env!(HOME) include_str!(x)".len()',
         "Ok::<i64, String>(1)",
+        "Config { a: 1, ..Config::default() }",
+        "loop { if done() { break x; } }",
+        "assert!(x > 0)",
+        "while running {}",
+        "std::process::id()",
     ],
 )
 def test_gate_accepts_legitimate_code(snippet):
@@ -241,6 +267,7 @@ def test_config_can_allow_a_token(proj, tmp_path):
         project, py, tid, "-", "--config", str(cfg), stdin='"1".parse::<i64>().unwrap(); ()'
     )
     assert r.json["gate"]["passed"] is True and r.json["gate"]["allowed"] == ["unwrap("]
+    assert any(w["token"] == "gate-relaxed" for w in r.json["gate"]["warnings"])  # never silent
 
 
 @needs_cargo
@@ -365,3 +392,19 @@ def test_id_is_found_even_when_rust_line_is_wrong():
     rust = 'pub fn a() -> i64 {\n    todo!("python2rust aaa111")\n}\npub fn b() -> i64 {\n    todo!("python2rust bbb222")\n}\n'
     span = patches.find_span(rust, {"id": "bbb222", "rust_line": 2})
     assert span is not None and "bbb222" in rust[span.start : span.end]
+
+
+def test_constant_body_warning_flags_a_body_that_ignores_its_inputs():
+    sig = "pub fn scale(x: f64, k: f64) -> f64 {"
+    snippet = "def scale(x: float, k: float) -> float:\n    return x * k"
+    assert patches.constant_body_warnings("0.0", sig, snippet)[0]["token"] == "constant-body"
+    assert patches.constant_body_warnings("x * k", sig, snippet) == []
+    assert (
+        patches.constant_body_warnings("x", sig, snippet) == []
+    )  # uses at least one used parameter
+    assert (
+        patches.constant_body_warnings("0", "pub fn f() -> i64 {", "def f() -> int:\n    return 0")
+        == []
+    )
+    unused = "def g(x: int, y: int) -> int:\n    return x"  # y is not used by the Python either
+    assert patches.constant_body_warnings("1", "pub fn g(x: i64, y: i64) -> i64 {", unused)

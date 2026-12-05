@@ -383,6 +383,13 @@ def port_project(
     config = ops.load_config(config_path)
     allow = gate_allowlist(config_path)
     store = PatchStore(project)
+    relaxed = (
+        [
+            f"anti-cheat gate rules disabled by [patch_gate] allow in {config_path}: {', '.join(allow)}"
+        ]
+        if allow
+        else []
+    )
     files, stats = translate_all(sources, config, config_path, store, Path(project))
     broken = [f for f in files if f.broken is not None]
     good = [f for f in files if f.broken is None]
@@ -393,7 +400,7 @@ def port_project(
     ws = CrateWorkspace(
         Path(crate), good, store, offline=offline, timeout=timeout, target_dir=target_dir
     )
-    notes = ws.scaffold()
+    notes = [*relaxed, *ws.scaffold()]
     fixers: list[loop.Fixer] = [AutofixFixer(), *extra_fixers]
     dry_run = backend is None and strong_backend is None and not extra_fixers
     if dry_run:  # no backend: the agent tier exists only to describe the tasks it would send

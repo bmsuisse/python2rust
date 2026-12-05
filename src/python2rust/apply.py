@@ -12,6 +12,7 @@ from python2rust.patches import (
     PatchStore,
     SpliceError,
     check_id,
+    constant_body_warnings,
     gate,
     gate_allowlist,
     index_lookup,
@@ -24,7 +25,7 @@ def _doc(todo_id: str, status: str, code: int, **fields: Any) -> tuple[dict[str,
     base: dict[str, Any] = {
         "file": None,
         "function": None,
-        "gate": {"passed": None, "violations": [], "allowed": []},
+        "gate": {"passed": None, "violations": [], "allowed": [], "warnings": []},
         "verification": None,
         "patch_path": None,
         "reason": None,
@@ -81,7 +82,25 @@ def apply_patch(
 
     allow = gate_allowlist(config_path)
     violations = gate(patch, allow)
-    gate_doc = {"passed": not violations, "violations": violations, "allowed": allow}
+    warnings = (
+        constant_body_warnings(patch, todo["rust_context"], todo["python_snippet"])
+        if todo["kind"] == "function-body"
+        else []
+    )
+    if allow:  # never silent: a relaxed gate is part of the record
+        warnings.append(
+            {
+                "token": "gate-relaxed",
+                "line": 0,
+                "message": f"anti-cheat rules disabled by [patch_gate] allow in {config_path}: {', '.join(allow)}",
+            }
+        )
+    gate_doc = {
+        "passed": not violations,
+        "violations": violations,
+        "allowed": allow,
+        "warnings": warnings,
+    }
     if violations:
         first = violations[0]
         return _doc(

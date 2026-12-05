@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from python2rust.patches import gate
+from python2rust.patches import constant_body_warnings, gate
 
 
 @dataclass(frozen=True)
@@ -230,6 +230,7 @@ def run(
             "fixed": Counter(),
             "rejected": 0,
             "gate_rejected": 0,
+            "gate_warnings": 0,
             "tokens": 0,
         }
         staged: list[tuple[str, Fixer, Candidate]] = []
@@ -251,6 +252,8 @@ def run(
                     (key, fx, Attempt(fx.name, "gate", f"{v['token']}: {v['message']}", cand.body))
                 )
                 continue
+            sig = before.failures[key]
+            entry["gate_warnings"] += len(constant_body_warnings(cand.body, sig.rust, sig.python))
             ws.stage(key, cand.body)
             staged.append((key, fx, cand))
 
