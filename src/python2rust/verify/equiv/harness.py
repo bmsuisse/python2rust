@@ -27,6 +27,7 @@ _FN = re.compile(
     r"fn\s+(?:r#)?(?P<name>\w+)\s*(?P<gen><)?",
     re.M,
 )
+_SIGNATURE_ALIAS = re.compile(r"^pub type (Py2rsSignature\d+)\s*=\s*([^;]+);", re.M)
 
 
 @dataclass
@@ -75,6 +76,7 @@ def snake(name: str) -> str:
 def find_rust_fn(rust: str, py_name: str) -> RustSig:
     """The top-level Rust function made from Python function `py_name`; raises `Unsupported`."""
     clean = strip_noise(rust)
+    aliases = dict(_SIGNATURE_ALIAS.findall(clean))
     wanted = {py_name, snake(py_name)}
     for m in _FN.finditer(clean):
         if m.group("name") not in wanted:
@@ -97,11 +99,15 @@ def find_rust_fn(rust: str, py_name: str) -> RustSig:
             if re.fullmatch(r"(?:&\s*(?:mut\s+)?)?(?:mut\s+)?self(?:\s*:.*)?", part):
                 raise Unsupported("method (takes self)")
             pname, _, ptype = part.partition(":")
-            params.append((pname.replace("mut ", "").strip(), parse_rust_type(ptype)))
+            ptype = ptype.strip()
+            params.append(
+                (pname.replace("mut ", "").strip(), parse_rust_type(aliases.get(ptype, ptype)))
+            )
         end = _match(clean, brace, "{", "}") if brace >= 0 else -1
         text = rust[m.start() : end + 1] if end > 0 else rust[m.start() : close_at + 1]
         ident = f"r#{name}" if name in _KEYWORDS else name
-        return RustSig(name, params, parse_rust_type(ret_text), text, bool(m.group("vis")), ident)
+        ret = parse_rust_type(aliases.get(ret_text, ret_text))
+        return RustSig(name, params, ret, text, bool(m.group("vis")), ident)
     raise Unsupported(f"no top-level Rust function named {py_name}")
 
 
