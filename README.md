@@ -60,24 +60,27 @@ of *your* code translates) over this README.
 - A file that compiles is not a proven-equivalent file. `check` proves the Rust type-checks; behaviour needs tests
   on both sides.
 
-## Built for FastAPI services
+## What it is for
 
-python2rust is designed around a typical **FastAPI + Pydantic** backend, because that is the codebase it was
-built to port: a production service of roughly 100k lines, FastAPI to Axum, with hundreds of routes. The mapping
-rules (routes, `Depends`, request and response models, `HTTPException`, routers, uploads, status codes) come
-from that port, not from guesses.
+python2rust targets real application Python: typed functions, services, tools and worker jobs, with the
+async code, `try`/`except` and library calls that go with them. It was built to port a production backend of
+roughly 100k lines, and the mapping rules come from that port, not from guesses. FastAPI routes are one
+supported profile, not the centre of the tool.
 
-| Part of a FastAPI service | 0.1.x | Planned |
+| Python construct | 0.1.x | Next (0.2) |
 |---|---|---|
-| Pydantic v2 models, dataclasses, enums, `Literal` to serde structs and enums with `utoipa` `ToSchema` / `IntoParams` (constraints, descriptions, formats carried over) | translated | validators |
-| Pure helper and service functions (typed, synchronous) | translated, `check`-verified | |
-| `async def` services, `try`/`except`, `httpx`, database calls | explicit TODOs | 0.2 |
-| Routes (`@router.get`, `Depends`, `response_model`) to Axum handlers with `#[utoipa::path]` | explicit TODOs | 0.2 |
-| OpenAPI contract check: `python2rust contract python.json rust.json` diffs your FastAPI `openapi.json` against the Rust one | available | |
+| Pydantic v2 models, dataclasses, enums, `Literal` to serde structs and enums with `utoipa` `ToSchema` / `IntoParams` | translated | validators |
+| Typed synchronous functions: control flow, comprehensions, f-strings, slicing, `match` | translated, verified for equal output | generators |
+| `async def` / `await`, `asyncio.gather`, `async with` | explicit TODOs | translated |
+| `try` / `except` / `finally` / `raise`, `with` | explicit TODOs | translated, one crate-level error type |
+| Classes with methods, properties, `Protocol` | explicit TODOs | translated |
+| Common libraries: `httpx`, `json`, `re`, `datetime`, `logging`, `uuid`, `hashlib` | explicit TODOs | mapped through a configurable table |
+| FastAPI routes and `Depends` to Axum with `#[utoipa::path]` | explicit TODOs | later, as a profile |
+| OpenAPI contract check (`python2rust contract`) | available | |
 
-Do not expect a FastAPI app to port with one command. Models and plain logic come out mechanically; the async and
-route layer is closed task by task by an agent, guided by a rule table. This table is updated as route support
-lands.
+Do not expect a large codebase to port with one command. Models and plain logic come out mechanically and are
+checked for compiling **and** producing the same output; the rest is closed task by task by an agent. The table is
+updated as each construct lands, and `python2rust coverage` reports what your own code gets.
 
 ## Quickstart
 
