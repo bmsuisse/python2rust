@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import ast
 
-from .context import Ctx
-from .names import const_name
-from .types import dotted
+from ..frontend.names import const_name
+from ..ir.types import dotted
+from ..lower.context import Ctx
 
 BUILTIN_PARENTS: dict[str, str | None] = {
     "BaseException": None,

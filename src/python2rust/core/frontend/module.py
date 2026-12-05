@@ -6,20 +6,21 @@ import ast
 from collections import Counter
 from dataclasses import dataclass
 
-from . import ir, ownership
-from .analysis import Analysis, analyze
-from .calls import CallLowerer
-from .context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig, ModelInfo
-from .funcs import build_sig, convention, docstring, lower_function, todo_item
-from .lowerer import Unsupported
-from .models import lower_class, lower_newtype, register_class
+from ..ir import nodes as ir
+from ..ir.rtypes import BOOL, FLOAT, INT, STR, T, peel
+from ..ir.types import TypeMapper, dotted
+from ..lower.calls import CallLowerer
+from ..lower.context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig, ModelInfo
+from ..lower.funcs import build_sig, convention, docstring, lower_function, todo_item
+from ..lower.lowerer import Unsupported
+from ..lower.models import lower_class, lower_newtype, register_class
+from ..lower.testing import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
+from ..lower.validation import enforceable_meta, read_config
+from ..passes import ownership
+from ..passes.analysis import Analysis, analyze
+from ..passes.raises import analyze_raises
 from .names import camel, const_name
 from .project_imports import project_import
-from .raises import analyze_raises
-from .rtypes import BOOL, FLOAT, INT, STR, T, peel
-from .tests import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
-from .types import TypeMapper, dotted
-from .validation import enforceable_meta, read_config
 
 TYPE_HEADS = {
     "Optional", "Union", "Literal", "Annotated", "List", "Dict", "Set", "Tuple", "FrozenSet", "Sequence",

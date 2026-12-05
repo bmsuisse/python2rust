@@ -9,16 +9,17 @@ import ast
 import re
 from dataclasses import dataclass, field
 
-from . import ir, ownership
+from ..emit.schema import ANNOTATED_TYPES, field_items
+from ..frontend.names import camel, const_name, snake, wire_name
+from ..ir import nodes as ir
+from ..ir.rtypes import MAP, SET, STR, RType, T, option
+from ..ir.types import ENUM_DERIVES, TypeMapper, dotted
+from ..passes import ownership
+from ..passes.raises import BUILTIN_PARENTS, kind_ref
 from .calls import CallLowerer
 from .context import Ctx, EnumInfo, FieldInfo, ModelInfo
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
-from .names import camel, const_name, snake, wire_name
-from .raises import BUILTIN_PARENTS, kind_ref
-from .rtypes import MAP, SET, STR, RType, T, option
-from .schema import ANNOTATED_TYPES, field_items
-from .types import ENUM_DERIVES, TypeMapper, dotted
 from .validation import FieldPlan, ModelFlags, plan_field, read_config
 
 ENUM_BASES = {"Enum", "StrEnum", "IntEnum", "IntFlag", "Flag", "ReprEnum"}

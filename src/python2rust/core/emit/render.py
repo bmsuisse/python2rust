@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 from typing import TypedDict
 
-from . import ir
-from .diagnostics import rust_escape
+from ..diagnostics import rust_escape
+from ..ir import nodes as ir
 from .schema import operation_attr
 
 MARK = "//@py "

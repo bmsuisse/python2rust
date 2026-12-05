@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import ast
 
-from . import ir
+from ..ir import nodes as ir
+from ..ir.rtypes import BOOL, UNIT, RType, T
+from ..ir.types import dotted
+from ..passes.raises import class_name, handler_kinds, kind_ref, parents
 from .lowerer import Unsupported, Var, local_name
 from .modelcalls import ModelCalls
-from .raises import class_name, handler_kinds, kind_ref, parents
-from .rtypes import BOOL, UNIT, RType, T
-from .types import dotted
 
 PYERR = T("rt::PyError")
 RESULT_UNIT = T("Result", UNIT, PYERR)
@@ -94,8 +94,8 @@ class ExceptionLowerer(ModelCalls):
         return shown
 
     def _shown(self, e: ir.RExpr, node: ast.AST) -> ir.RExpr:
+        from ..ir.rtypes import INT, peel
         from .fstrings import display
-        from .rtypes import INT, peel
 
         shown = display(self, e, node)
         return ir.method(shown, "to_string", ty=ir.UNKNOWN) if peel(e.ty) == INT else shown

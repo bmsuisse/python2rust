@@ -2,18 +2,18 @@
 
 from .config import Config, load_config
 from .constructs import CONSTRUCTS, Construct
-from .crates import CrateSpec, render_dependencies
 from .diagnostics import DIAGNOSTIC_CODES, Diagnostic, Todo
-from .project import ModuleInfo, ProjectResult, translate_project
-from .schema import render_api_docs
-from .tests import TestEntry
-from .translate import (
+from .emit.crates import CrateSpec, render_dependencies
+from .emit.schema import render_api_docs
+from .emit.translate import (
     DriftEntry,
     TranslateResult,
     format_rust,
     runtime_source,
     translate_source,
 )
+from .frontend.project import ModuleInfo, ProjectResult, translate_project
+from .lower.testing import TestEntry
 
 __all__ = [
     "CONSTRUCTS",

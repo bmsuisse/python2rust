@@ -16,8 +16,8 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field, replace
 
-from .rtypes import RType
-from .types import dotted
+from ..ir.rtypes import RType
+from ..ir.types import dotted
 
 Rule = tuple[str, int | float | str | None]
 

@@ -29,15 +29,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from . import ir, ownership
-from .analysis import analyze
+from ..frontend.names import fn_name, snake
+from ..ir import nodes as ir
+from ..ir.rtypes import FLOAT, INT, UNIT, T
+from ..ir.types import TypeMapper, dotted
+from ..passes import ownership
+from ..passes.analysis import analyze
 from .context import Ctx
 from .funcs import docstring, todo_item
 from .lowerer import Unsupported
-from .names import fn_name, snake
-from .rtypes import FLOAT, INT, UNIT, T
 from .stmts import StmtLowerer
-from .types import TypeMapper, dotted
 
 BUILTIN_FIXTURES = frozenset(
     [

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import ast
 
-from . import fstrings, ir
-from .lowerer import Lowerer, Unsupported, bin_, int_lit, is_none, not_
-from .rtypes import (
+from ..ir import nodes as ir
+from ..ir.rtypes import (
     BOOL,
     BYTES,
     FLOAT,
@@ -24,7 +23,9 @@ from .rtypes import (
     peel,
     unify,
 )  # fmt: skip
-from .types import dotted
+from ..ir.types import dotted
+from . import fstrings
+from .lowerer import Lowerer, Unsupported, bin_, int_lit, is_none, not_
 
 I64_MAX = 2**63 - 1
 ARITH = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}

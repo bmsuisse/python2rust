@@ -23,12 +23,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config
-from .crates import CrateSpec, required_crates
-from .diagnostics import Diagnostic
+from ..config import Config
+from ..diagnostics import Diagnostic
+from ..emit.crates import CrateSpec, required_crates
+from ..emit.translate import TranslateResult, translate_source
 from .names import mangle
 from .symbols import ProjectContext, ProjectIndex
-from .translate import TranslateResult, translate_source
 
 SKIP_DIRS = {"__pycache__", "venv", "node_modules", "site-packages", "build", "dist"}
 

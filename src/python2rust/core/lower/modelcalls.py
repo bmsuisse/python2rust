@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import ast
 
-from . import ir
+from ..ir import nodes as ir
+from ..ir.rtypes import INT, STR, VALUE, RType, T, peel
 from .calls import CallLowerer, KwBag, expect, lit_str
 from .context import ModelInfo
 from .lowerer import Unsupported
-from .rtypes import INT, STR, VALUE, RType, T, peel
 
 DUMPS = ("model_dump", "model_dump_json", "model_copy")
 VALIDATES = ("model_validate", "model_validate_json")

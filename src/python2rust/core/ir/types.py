@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 
-from . import ir
-from .context import Ctx
-from .names import camel, variant_name
+from ..frontend.names import camel, variant_name
+from ..lower.context import Ctx
+from . import nodes as ir
 from .rtypes import (
     BOOL,
     BYTES,
@@ -132,7 +132,7 @@ class TypeMapper:
         if member and member[0].kind == "alias":
             return member[0].obj
         if member and member[0].kind in ("model", "enum"):
-            from .project_imports import bring_in
+            from ..frontend.project_imports import bring_in
 
             bring_in(self.ctx, member[0], member[0].name)
             return T(member[0].obj.rust)

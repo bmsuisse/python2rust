@@ -111,14 +111,14 @@ FORBIDDEN_CALLS = re.compile(
 def test_core_source_never_executes_input() -> None:
     """Static guard: no exec/eval/compile/__import__ anywhere in the core; subprocess only runs rustfmt."""
     hits = []
-    for path in (ROOT / "src" / "python2rust" / "core").glob("*.py"):
+    for path in (ROOT / "src" / "python2rust" / "core").rglob("*.py"):
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if FORBIDDEN_CALLS.search(line) and not line.lstrip().startswith("#"):
                 hits.append(f"{path.name}:{n}: {line.strip()}")
     assert not hits, hits
     users = {
         p.name
-        for p in (ROOT / "src" / "python2rust" / "core").glob("*.py")
+        for p in (ROOT / "src" / "python2rust" / "core").rglob("*.py")
         if "subprocess" in p.read_text(encoding="utf-8")
     }
     assert users == {"translate.py"}

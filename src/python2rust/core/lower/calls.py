@@ -6,12 +6,9 @@ import ast
 import dataclasses
 import re
 
-from . import fstrings, ir
-from .context import FuncSig, ModelInfo, ParamSig
-from .exprs import ExprLowerer
-from .lowerer import Unsupported, bin_, int_lit, not_
-from .raises import kind_ref
-from .rtypes import (
+from ..frontend.symbols import Symbol
+from ..ir import nodes as ir
+from ..ir.rtypes import (
     BOOL,
     BYTES,
     FLOAT,
@@ -28,8 +25,12 @@ from .rtypes import (
     option,
     peel,
 )
-from .symbols import Symbol
-from .types import dotted
+from ..ir.types import dotted
+from ..passes.raises import kind_ref
+from . import fstrings
+from .context import FuncSig, ModelInfo, ParamSig
+from .exprs import ExprLowerer
+from .lowerer import Unsupported, bin_, int_lit, not_
 
 KIND = {
     "String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value",
@@ -400,7 +401,7 @@ class CallLowerer(ExprLowerer):
                 node, dataclasses.replace(sym.obj, rust=f"{prefix}::{sym.obj.rust}")
             )
         if sym.kind == "model":
-            from .project_imports import use_defaults
+            from ..frontend.project_imports import use_defaults
 
             use_defaults(self.ctx, sym)
             return self._construct(

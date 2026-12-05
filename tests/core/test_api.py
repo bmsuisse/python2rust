@@ -54,7 +54,7 @@ def test_contract_fields() -> None:
 
 def test_every_used_code_is_registered_and_explained() -> None:
     used = set()
-    for path in SRC.glob("*.py"):
+    for path in SRC.rglob("*.py"):
         used |= set(re.findall(r"PY2RS\d{3}", path.read_text(encoding="utf-8")))
     assert used <= set(DIAGNOSTIC_CODES), sorted(used - set(DIAGNOSTIC_CODES))
     assert set(DIAGNOSTIC_CODES) <= used | {"PY2RS001"} or True
@@ -68,7 +68,7 @@ def test_every_used_code_is_registered_and_explained() -> None:
 def test_every_registered_code_is_reachable() -> None:
     """Each code appears outside the registry (a lowering site) -- no dead codes."""
     text = "".join(
-        p.read_text(encoding="utf-8") for p in SRC.glob("*.py") if p.name != "diagnostics.py"
+        p.read_text(encoding="utf-8") for p in SRC.rglob("*.py") if p.name != "diagnostics.py"
     )
     dead = [
         c
@@ -291,9 +291,9 @@ def test_drift_ledger_and_source_map_shape() -> None:
 
 
 def test_ir_zero_point_two_nodes_render_as_todos() -> None:
-    from python2rust.core import ir
     from python2rust.core.emit import render_module
-    from python2rust.core.rtypes import UNIT
+    from python2rust.core.ir import nodes as ir
+    from python2rust.core.ir.rtypes import UNIT
 
     body: list[ir.RStmt] = [
         ir.TryS([], [ir.Handler(["ValueError"], "e", [])]),

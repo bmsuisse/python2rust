@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TypedDict
 
 from .config import DEFAULT_LIBRARY_MAP
-from .stmts import STMT_CODES, StmtLowerer
+from .lower.stmts import STMT_CODES, StmtLowerer
 
 
 class Construct(TypedDict):

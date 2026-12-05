@@ -11,11 +11,9 @@ import ast
 import re
 from dataclasses import dataclass
 
-from . import ir
-from .context import Ctx
-from .names import mangle, snake
-from .raises import is_a, parents
-from .rtypes import (
+from ..frontend.names import mangle, snake
+from ..ir import nodes as ir
+from ..ir.rtypes import (
     BOOL,
     FLOAT,
     INT,
@@ -29,7 +27,9 @@ from .rtypes import (
     arg,
     peel,
 )  # fmt: skip
-from .types import TypeMapper
+from ..ir.types import TypeMapper
+from ..passes.raises import is_a, parents
+from .context import Ctx
 
 SIMPLE_LOCAL = re.compile(r"[a-z_][a-z0-9_]*")
 

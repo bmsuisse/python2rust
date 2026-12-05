@@ -8,9 +8,10 @@ import pytest
 from conftest import DATA, ROOT, config_for
 from rustcheck import check_modules, check_with_dependencies
 
-from python2rust.core import Config, ir, render_api_docs, translate_source
+from python2rust.core import Config, render_api_docs, translate_source
 from python2rust.core.emit import render_module
-from python2rust.core.rtypes import INT, STR, T
+from python2rust.core.ir import nodes as ir
+from python2rust.core.ir.rtypes import INT, STR, T
 
 pytestmark = pytest.mark.rustc
 

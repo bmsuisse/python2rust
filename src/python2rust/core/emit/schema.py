@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 from collections.abc import Mapping, Sequence
 
-from . import ir
-from .diagnostics import rust_escape
-from .rtypes import MAP, SET, STR, RType, option, peel
+from ..diagnostics import rust_escape
+from ..ir import nodes as ir
+from ..ir.rtypes import MAP, SET, STR, RType, option, peel
 
 # Python constraint keyword -> utoipa attribute (min/max_length become *_items on collections).
 CONSTRAINT_ATTRS = {

@@ -11,15 +11,15 @@ from dataclasses import dataclass, field
 from importlib import resources
 from typing import TypedDict
 
-from .config import Config
-from .context import Ctx
+from ..config import Config
+from ..diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
+from ..frontend.module import build_module
+from ..frontend.symbols import ProjectContext, export_symbols
+from ..ir.types import TypeMapper
+from ..lower.context import Ctx
+from ..lower.testing import TestEntry
 from .crates import CrateSpec, required_crates
-from .diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
-from .emit import SourceMapEntry, extract_markers, render_module
-from .module import build_module
-from .symbols import ProjectContext, export_symbols
-from .tests import TestEntry
-from .types import TypeMapper
+from .render import SourceMapEntry, extract_markers, render_module
 
 
 class DriftEntry(TypedDict):

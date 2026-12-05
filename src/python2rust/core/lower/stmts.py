@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import ast
 
-from . import fstrings, ir
-from .calls import expect
-from .emit import expr as expr_text
-from .exceptions import ExceptionLowerer
-from .lowerer import Unsupported, Var, local_name
-from .names import camel
-from .rtypes import (
+from ..emit.render import expr as expr_text
+from ..frontend.names import camel
+from ..frontend.walrus import hoist_walrus
+from ..ir import nodes as ir
+from ..ir.rtypes import (
     BOOL,
     FLOAT,
     INT,
@@ -26,7 +24,10 @@ from .rtypes import (
     peel,
     unify,
 )
-from .walrus import hoist_walrus
+from . import fstrings
+from .calls import expect
+from .exceptions import ExceptionLowerer
+from .lowerer import Unsupported, Var, local_name
 
 ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 # Statements that map to a dedicated TODO code instead of the generic "unsupported statement".

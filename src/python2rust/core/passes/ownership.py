@@ -6,8 +6,8 @@ decides, from the parent node, whether a use moves (MOVE) or only borrows (BORRO
 
 from __future__ import annotations
 
-from . import ir
-from .rtypes import NOT_CLONED, STR, is_copy, is_ref, peel
+from ..ir import nodes as ir
+from ..ir.rtypes import NOT_CLONED, STR, is_copy, is_ref, peel
 
 
 def _needs_clone(ty) -> bool:

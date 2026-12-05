@@ -5,14 +5,15 @@ from __future__ import annotations
 import ast
 import re
 
-from . import ir, ownership
-from .analysis import Analysis
+from ..frontend.names import fn_name
+from ..ir import nodes as ir
+from ..ir.rtypes import MAP, SET, STR, UNIT, RType, T
+from ..ir.types import TypeMapper
+from ..passes import ownership
+from ..passes.analysis import Analysis
 from .context import Ctx, FuncSig, ParamSig
 from .lowerer import Unsupported, Var, local_name
-from .names import fn_name
-from .rtypes import MAP, SET, STR, UNIT, RType, T
 from .stmts import StmtLowerer
-from .types import TypeMapper
 
 DEFAULTABLE = {"String", "i64", "f64", "bool", "Vec", "IndexMap", "IndexSet", "Option"}
 MUTABLE_DEFAULTS = (ast.List, ast.Dict, ast.Set)

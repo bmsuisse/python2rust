@@ -5,11 +5,11 @@ from __future__ import annotations
 import ast
 import dataclasses
 
-from . import ir
-from .context import Ctx
-from .funcs import todo_item
+from ..ir import nodes as ir
+from ..ir.rtypes import RType
+from ..lower.context import Ctx
+from ..lower.funcs import todo_item
 from .names import const_name, fn_name
-from .rtypes import RType
 from .symbols import ModuleSymbols, Symbol
 
 

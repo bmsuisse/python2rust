@@ -8,15 +8,15 @@ import tokenize
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from . import ir
-from .config import Config
-from .diagnostics import Collector
+from ..config import Config
+from ..diagnostics import Collector
+from ..ir import nodes as ir
 
 if TYPE_CHECKING:
-    from .symbols import ProjectContext, Symbol
+    from ..frontend.symbols import ProjectContext, Symbol
 
-from .names import mangle
-from .rtypes import BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T, option
+from ..frontend.names import mangle
+from ..ir.rtypes import BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T, option
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
 CONSUMED_MODULES = frozenset(

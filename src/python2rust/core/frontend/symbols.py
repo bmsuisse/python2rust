@@ -11,10 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import ir
-from .context import ConstInfo, Ctx, EnumInfo, FuncSig, ModelInfo
+from ..ir import nodes as ir
+from ..ir.rtypes import RType
+from ..lower.context import ConstInfo, Ctx, EnumInfo, FuncSig, ModelInfo
 from .names import mangle
-from .rtypes import RType
 
 
 @dataclass

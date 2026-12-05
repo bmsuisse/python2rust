@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 import re
 
-from . import ir
+from ..ir import nodes as ir
+from ..ir.rtypes import BOOL, FLOAT, INT, STR, peel
 from .lowerer import Lowerer, Unsupported
-from .rtypes import BOOL, FLOAT, INT, STR, peel
 
 SPEC = re.compile(r"^(?:(.)?([<>^]))?([+-])?(0)?(\d+)?(,)?(?:\.(\d+))?([dfFsxXbo])?$")
 
