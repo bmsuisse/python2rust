@@ -11,7 +11,9 @@ from typing import Any
 
 import pytest
 
-from python2rust import _core, _stub, loop, port
+from python2rust import _core, loop, port
+from python2rust.core import Config, TranslateResult
+from python2rust.patches import strip_noise
 from tests.conftest import run_cli
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
@@ -97,7 +99,7 @@ def test_converges_with_a_cmd_agent_and_the_crate_compiles(proj, tmp_path, schem
     assert doc["rounds"][0]["errors_before"] == 2 and doc["rounds"][0]["errors_after"] == 0
     assert doc["rounds"][0]["fixed"] == {"agent": 2} and doc["totals"]["tokens"] == 200
     assert sorted(c.rsplit("/", 1)[-1] for c in calls(log)) == ["shop.py::get#1", "shop.py::pick#1"]
-    assert "todo!" not in (proj / "crate/src/shop.rs").read_text()
+    assert "todo!(" not in strip_noise((proj / "crate/src/shop.rs").read_text())  # not the header
     assert (proj / "crate/Cargo.toml").is_file() and (proj / "crate/src/lib.rs").is_file()
     assert (
         sorted(p.name for p in (proj / ".python2rust/patches").glob("fn-*.rs"))
@@ -182,11 +184,16 @@ SMAP = [
 def scripted_core():
     mod: Any = types.ModuleType("scripted_core")
     mod.DIAGNOSTIC_CODES = {"PY2RS001": "x"}
+    mod.Config = Config
     mod.load_config = lambda path: None
 
     def translate_source(source, path="<string>", config=None):
-        return _stub.TranslateResult(
-            RS, (), (), {"functions_total": 2}, tuple(dict(e, py_file=path) for e in SMAP)
+        return TranslateResult(
+            RS,
+            (),
+            (),
+            {"functions_total": 2},
+            [dict(e, py_file=path) for e in SMAP],  # ty: ignore[invalid-argument-type]
         )
 
     mod.translate_source = translate_source
@@ -215,15 +222,14 @@ def test_autofix_applies_compiler_suggestions_without_any_agent(scripted_core, t
 @needs_cargo
 def test_errors_outside_any_function_cannot_converge(scripted_core, tmp_path, monkeypatch):
     (tmp_path / "m.py").write_text(PY, encoding="utf-8")
-    monkeypatch.setattr(_stub, "translate_source", scripted_core.translate_source, raising=False)
     original = scripted_core.translate_source
     scripted_core.translate_source = lambda s, p="<string>", c=None: (
-        lambda r: _stub.TranslateResult(
+        lambda r: TranslateResult(
             "use nonexistent_crate::Thing;\n" + r.rust,
             (),
             (),
             r.stats,
-            tuple(dict(e, rust_line=e["rust_line"] + 1) for e in r.source_map),
+            [dict(e, rust_line=e["rust_line"] + 1) for e in r.source_map],  # ty: ignore[invalid-argument-type]
         )
     )(original(s, p, c))
     doc, code = port.port_project(

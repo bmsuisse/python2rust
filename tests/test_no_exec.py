@@ -397,11 +397,10 @@ def test_mcp_tools_never_execute_the_input(env, tmp_path, watched):
 
 SRC = Path(python2rust.__file__).resolve().parent
 
-# The only dynamic imports allowed, by (file, constant first argument): the translator core, its
-# test stub, and the mcp 1.x FastMCP location. Anything else (or a non-constant name) fails.
+# The only dynamic imports allowed, by (file, constant first argument): the translator core and
+# the mcp 1.x FastMCP location. Anything else (or a non-constant name) fails.
 IMPORT_MODULE_ALLOWLIST = {
     ("_core.py", "python2rust.core"),
-    ("_core.py", "python2rust._stub"),
     ("mcp_server.py", "mcp.server.fastmcp"),
 }
 FORBIDDEN_CALLS = {"exec", "eval", "compile", "__import__"}

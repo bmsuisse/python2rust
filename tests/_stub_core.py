@@ -1,9 +1,9 @@
-"""Placeholder translator used only while `python2rust.core` is missing.
+"""A minimal stand-in core for the few tests that prove the CLI is core-agnostic.
 
-It implements the public core contract (`translate_source`, `load_config`,
-`DIAGNOSTIC_CODES`, `Diagnostic`, `Todo`, `TranslateResult`) for a tiny typed subset and turns
-everything else into a loud `todo!()` plus a diagnostic. It exists so the CLI, the MCP server
-and their tests run end to end; the real core replaces it on merge.
+It implements the public core contract (`translate_source`, `load_config`, `DIAGNOSTIC_CODES`,
+`Diagnostic`, `Todo`, `TranslateResult`) for a tiny typed subset. It is test-only: it lives outside
+the package and is never shipped; tests install it with `python2rust._core.set_core`. Everything
+else runs against the real core.
 """
 
 from __future__ import annotations
@@ -21,6 +21,10 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS006": "translated, but the code touches a sensitive area and needs human review",
     "PY2RS007": "rustfmt failed, the unformatted Rust was written instead",
 }
+
+CONSTRUCTS: list[dict[str, object]] = [
+    {"id": "stmt.Return", "name": "Return statement", "status": "partial", "phase": "0.1", "codes": []},
+]  # fmt: skip
 
 _DYNAMIC = {"eval", "exec", "getattr", "setattr", "hasattr", "globals", "locals", "__import__"}
 _SENSITIVE = ("hashlib", "hmac", "secrets", "subprocess")
