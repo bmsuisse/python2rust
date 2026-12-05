@@ -1,5 +1,10 @@
 # python2rust
 
+> **Work in progress: not released yet.** The command line, JSON contracts, MCP server, agent docs and CI are in
+> place. The translator core (typed IR, models and pure functions, utoipa schemas, source maps) is being built and
+> is **not in this snapshot**, so `translate` currently reports that no core is installed (exit code 3) instead of
+> producing Rust. Nothing is published to PyPI yet. Follow the branches for progress.
+
 A typed-Python to Rust transpiler built to be used by AI agents.
 
 It translates the **typed subset** of Python (Python 3.14 syntax, annotated functions and models)
