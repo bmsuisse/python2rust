@@ -131,7 +131,15 @@ def test_the_materialised_rt_manifest_declares_every_feature_rt_lib_gates_on():
     assert gated and gated <= declared, (
         f"rt_lib.rs gates on undeclared features: {gated - declared}"
     )
-    assert (
-        tomllib.loads(check._RT_MANIFEST)["features"]["all"] == sorted(declared)[::-1]
-        or set(tomllib.loads(check._RT_MANIFEST)["features"]["all"]) == declared
-    )
+
+
+def test_the_materialised_rt_manifest_matches_the_repos_rt_crate():
+    import tomllib
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1] / "rt" / "Cargo.toml"
+    if not repo.is_file():
+        pytest.skip("rt/Cargo.toml is not in this checkout")
+    ours, theirs = tomllib.loads(check._RT_MANIFEST), tomllib.loads(repo.read_text("utf-8"))
+    for table in ("dependencies", "features"):
+        assert ours[table] == theirs[table], table

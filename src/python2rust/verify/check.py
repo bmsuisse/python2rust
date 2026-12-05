@@ -670,14 +670,15 @@ regex = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 md-5 = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
-serde = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
 
 [features]
 default = []
 regex = ["dep:regex"]
 hash = ["dep:sha2", "dep:md-5"]
 base64 = ["dep:base64"]
-pydantic = ["dep:serde"]
+pydantic = []
+arc = []
 all = ["regex", "hash", "base64", "pydantic"]
 """
 
