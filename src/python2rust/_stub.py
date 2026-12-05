@@ -69,6 +69,8 @@ class TranslateResult:
 @dataclass(frozen=True)
 class Config:
     path: str | None = None
+    format: bool = True
+    vendor_runtime: bool = False
 
 
 def load_config(path: str | None) -> Config:

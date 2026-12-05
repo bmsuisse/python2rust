@@ -13,9 +13,10 @@ TODO_SRC = "def risky(x: int) -> int:\n    return hashlib_thing(x)\n"
 def make_core() -> Any:
     mod: Any = types.ModuleType("fake_core")
     mod.DIAGNOSTIC_CODES = {"PY2RS001": "unsupported construct", "PY2RS900": "made-up code"}
-    mod.load_config = lambda path: {"path": path}
+    mod.load_config = lambda path: _stub.Config(path)
 
     def translate_source(source, path="<string>", config=None):
+        mod.seen_configs.append(config)
         if "CRASH" in source:
             raise RuntimeError("boom")
         if "TODO" not in source:
@@ -41,5 +42,6 @@ def make_core() -> Any:
         }
         return _stub.TranslateResult("fn a() {}\n", diags, todos, stats)
 
+    mod.seen_configs = []
     mod.translate_source = translate_source
     return mod

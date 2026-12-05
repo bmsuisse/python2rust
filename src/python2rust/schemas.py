@@ -115,6 +115,8 @@ _DEFS: dict[str, Any] = {
             "needs_review_count": _INT,
             "error_count": _INT,
             "warning_count": _INT,
+            "drift_total": _INT,
+            "drift_by_code": {"type": "object", "additionalProperties": _INT},
         }
     ),
     "check_error": _obj(

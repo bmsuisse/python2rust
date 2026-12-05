@@ -277,3 +277,14 @@ def test_directory_walk_does_not_follow_symlinks_out_of_the_tree(cli, tmp_path):
     # an explicit file argument is the caller's own choice and is still honoured
     explicit = cli("translate", str(tree / "link.py"), "--json").json
     assert explicit["files"][0]["file"].endswith("link.py")
+
+
+def test_a_broken_pipe_is_a_failure_not_success(monkeypatch, clean_py):
+    from python2rust import cli
+
+    def gone(*a, **k):
+        raise BrokenPipeError
+
+    monkeypatch.setattr(cli, "_emit", gone)
+    monkeypatch.setattr(cli.os, "dup2", lambda *a: None)
+    assert cli.main(["translate", str(clean_py), "--json"]) == 1

@@ -272,16 +272,15 @@ class CrateWorkspace:
 # --- translate with a content-hash cache ---------------------------------------------------------
 
 
-def _cache_key(src: inputs.Source, config_path: str | None) -> str:
-    cfg = Path(config_path).read_bytes() if config_path else b""
-    parts = [__version__, core_name(), src.display, src.text or "", hashlib.sha256(cfg).hexdigest()]
+def _cache_key(src: inputs.Source, config: Any) -> str:
+    # the whole Config (format, vendor_runtime, maps, ...) is part of the key: any change retranslates
+    parts = [__version__, core_name(), src.display, src.text or "", repr(config)]
     return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:24]
 
 
 def translate_all(
     sources: list[inputs.Source],
     config: Any,
-    config_path: str | None,
     store: PatchStore,
     project: Path,
 ) -> tuple[list[FileState], dict[str, Any]]:
@@ -294,7 +293,7 @@ def translate_all(
     }
     files: list[FileState] = []
     for src in sources:
-        path = cache_dir / f"{_cache_key(src, config_path)}.json"
+        path = cache_dir / f"{_cache_key(src, config)}.json"
         entry: dict[str, Any] | None = None
         try:
             entry = json.loads(path.read_text(encoding="utf-8"))
@@ -376,11 +375,13 @@ def port_project(
     timeout: float = 300,
     target_dir: str | None = None,
     stdin_filename: str = "<stdin>.py",
+    fmt: bool = True,
+    vendor_runtime: bool = False,
     extra_fixers: Sequence[loop.Fixer] = (),
 ) -> tuple[dict[str, Any], int]:
     get_core()
     sources = inputs.collect(paths, stdin_filename=stdin_filename)
-    config = ops.load_config(config_path)
+    config = ops.load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
     allow = gate_allowlist(config_path)
     store = PatchStore(project)
     relaxed = (
@@ -390,7 +391,7 @@ def port_project(
         if allow
         else []
     )
-    files, stats = translate_all(sources, config, config_path, store, Path(project))
+    files, stats = translate_all(sources, config, store, Path(project))
     broken = [f for f in files if f.broken is not None]
     good = [f for f in files if f.broken is None]
     if not good:

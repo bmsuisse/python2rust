@@ -6,7 +6,6 @@ The CLI and the MCP server both call these, so they always return the same docum
 from __future__ import annotations
 
 import dataclasses
-import inspect
 import json
 from collections import Counter
 from pathlib import Path
@@ -42,15 +41,37 @@ def error_doc(kind: str, message: str, **extra: Any) -> dict[str, Any]:
     }
 
 
-def load_config(path: str | None) -> Any:
-    if path is None:
-        return None
+def load_config(path: str | None, *, fmt: bool = True, vendor_runtime: bool = False) -> Any:
+    """The core's Config (defaults when `path` is None) with the CLI switches applied.
+
+    The contract with the core: `core.load_config(path | None)` returns a dataclass with the boolean
+    fields `format` (run rustfmt on the output) and `vendor_runtime` (emit the runtime helpers into
+    the output instead of depending on the `python2rust-rt` crate). `--no-fmt` and `--vendor-runtime`
+    set them with `dataclasses.replace`; a core whose Config lacks the fields is an error, not a
+    silently ignored flag.
+    """
+    core = get_core()
     try:
-        return get_core().load_config(path)
+        config = core.load_config(path)
     except FileNotFoundError:
         raise UsageError(f"config file does not exist: {path}") from None
     except Exception as exc:
         raise UsageError(f"invalid config {path}: {exc}") from exc
+    wanted = {"format": (fmt, True), "vendor_runtime": (vendor_runtime, False)}  # (wanted, default)
+    changes = {}
+    for key, (want, default) in wanted.items():
+        current = getattr(config, key, None)
+        if (current is None and want != default) or (current is not None and current != want):
+            changes[key] = want
+    if not changes:
+        return config
+    missing = [k for k in changes if not hasattr(config, k)]
+    if missing or not dataclasses.is_dataclass(config):
+        raise InternalError(
+            f"the core's Config has no {', '.join(missing) or 'dataclass'} field(s): "
+            "--no-fmt/--vendor-runtime cannot be honoured"
+        )
+    return dataclasses.replace(config, **changes)  # type: ignore[type-var]
 
 
 def rust_path_for(rel: str) -> str:
@@ -89,26 +110,14 @@ def _handoff(todo: dict[str, Any], rust_file: str | None, hint: str | None) -> d
     return {**todo, "rust_file": rust_file, "hint": hint, "instruction": " ".join(steps)}
 
 
-def _call_core(source: str, display: str, config: Any, fmt: bool) -> tuple[Any, list[str]]:
-    core = get_core()
-    kwargs: dict[str, Any] = {}
-    notes: list[str] = []
-    if not fmt:
-        params = inspect.signature(core.translate_source).parameters
-        for name in ("fmt", "format"):
-            if name in params:
-                kwargs[name] = False
-                break
-        else:
-            notes.append("--no-fmt ignored: this core does not expose a formatting switch")
-    return core.translate_source(source, display, config, **kwargs), notes
+def _call_core(source: str, display: str, config: Any) -> Any:
+    return get_core().translate_source(source, display, config)
 
 
 def translate_one(
     src: Source,
     config: Any,
     *,
-    fmt: bool = True,
     store: PatchStore | None = None,
     skip: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
@@ -136,7 +145,7 @@ def translate_one(
         entry["error"] = src.read_error
         return entry
     try:
-        result, entry["notes"] = _call_core(src.text, src.display, config, fmt)
+        result = _call_core(src.text, src.display, config)
     except SyntaxError as exc:
         entry["error"] = f"syntax error: {exc}"
         return entry
@@ -211,7 +220,26 @@ def modules_for(sources: list[Source], entries: list[dict[str, Any]]) -> list[Ch
     ]
 
 
+def drift_counts(entries: list[dict[str, Any]]) -> Counter[str]:
+    """The drift ledger: places where the Rust is translated but can behave differently from Python.
+
+    The core reports them as `info` diagnostics (overflow, ordering, repr, floor division, Unicode
+    slicing, ...); if it exports `DRIFT_CODES` only those codes count, else every info diagnostic.
+    """
+    try:
+        codes = getattr(get_core(), "DRIFT_CODES", None)
+    except InternalError:
+        codes = None
+    return Counter(
+        d["code"]
+        for e in entries
+        for d in e["diagnostics"]
+        if (d["code"] in codes if codes is not None else d["severity"] == "info")
+    )
+
+
 def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    drift = drift_counts(entries)
     stats = Counter()
     for e in entries:
         stats.update(e["stats"])
@@ -232,6 +260,8 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "needs_review_count": sum(t["needs_review"] for e in entries for t in e["todos"]),
         "error_count": sev["error"],
         "warning_count": sev["warning"],
+        "drift_total": sum(drift.values()),
+        "drift_by_code": dict(sorted(drift.items())),
     }
 
 
@@ -396,6 +426,7 @@ def coverage_markdown(doc: dict[str, Any]) -> str:
         f"| models without a TODO | {t['models_no_todo']} / {t['models_total']} |",
         f"| open TODOs | {t['todo_count']} |",
         f"| TODOs patched | {t['todos_patched']} |",
+        f"| semantic drift notes (translated, may behave differently) | {t['drift_total']} |",
         f"| TODOs needing review | {t['needs_review_count']} |",
     ]
     if doc["todos_by_construct"]:
@@ -409,6 +440,7 @@ def run_translate(
     config_path: str | None,
     *,
     fmt: bool = True,
+    vendor_runtime: bool = False,
     project: str | None = None,
     skip: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
@@ -417,9 +449,9 @@ def run_translate(
     `project` is the directory whose `.python2rust/patches/` overlay is applied (None: no overlay).
     """
     get_core()  # a missing core is exit 3, not a per-file failure
-    config = load_config(config_path)
+    config = load_config(config_path, fmt=fmt, vendor_runtime=vendor_runtime)
     store = PatchStore(project) if project is not None else None
     try:
-        return [translate_one(s, config, fmt=fmt, store=store, skip=skip) for s in sources]
+        return [translate_one(s, config, store=store, skip=skip) for s in sources]
     except ImportError as exc:  # the core itself is broken
         raise InternalError(f"cannot load the translator core: {exc}") from exc

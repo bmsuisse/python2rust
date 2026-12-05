@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from python2rust import _core, inputs, ops
+from python2rust.errors import InternalError
 from tests.fake_core import make_core
 
 
@@ -91,21 +92,49 @@ def test_collect_rejects_colliding_outputs(tmp_path):
         inputs.check_rel_collisions(sources)
 
 
-def test_no_fmt_note_when_core_has_no_switch():
-    [entry] = ops.run_translate([src("a")], None, fmt=False)
-    assert entry["notes"] and "no-fmt" in entry["notes"][0]
-
-
-def test_no_fmt_is_forwarded_when_core_supports_it():
-    calls = []
+def test_no_fmt_and_vendor_runtime_are_set_on_the_core_config():
     core = make_core()
-    original = core.translate_source
-
-    def with_fmt(source, path="<string>", config=None, fmt=True):
-        calls.append(fmt)
-        return original(source, path, config)
-
-    core.translate_source = with_fmt
     _core.set_core(core)
-    [entry] = ops.run_translate([src("a")], None, fmt=False)
-    assert calls == [False] and entry["notes"] == []
+    ops.run_translate([src("a")], None)
+    assert core.seen_configs[-1].format is True and core.seen_configs[-1].vendor_runtime is False
+    ops.run_translate([src("a")], None, fmt=False, vendor_runtime=True)
+    assert core.seen_configs[-1].format is False and core.seen_configs[-1].vendor_runtime is True
+
+
+def test_a_core_whose_config_lacks_the_field_is_an_error_not_an_ignored_flag():
+    core = make_core()
+    core.load_config = lambda path: {"path": path}  # not a dataclass with `format`
+    _core.set_core(core)
+    with pytest.raises(InternalError, match="--no-fmt"):
+        ops.run_translate([src("a")], None, fmt=False)
+    ops.run_translate(
+        [src("a")], None
+    )  # defaults need no change, so nothing is demanded of the core
+
+
+def test_drift_ledger_is_grouped_in_reports():
+    from python2rust import _stub
+
+    core = make_core()
+    base = core.translate_source
+
+    def with_drift(source, path="<string>", config=None):
+        r = base(source, path, config)
+        info = (
+            _stub.Diagnostic("PY2RS041", "info", "sum() over ints", path, 1, 0),
+            _stub.Diagnostic("PY2RS041", "info", "sum() over ints", path, 2, 0),
+            _stub.Diagnostic("PY2RS044", "info", "lower()", path, 3, 0),
+        )
+        return _stub.TranslateResult(
+            r.rust, (*r.diagnostics, *info), r.todos, r.stats, r.source_map
+        )
+
+    core.translate_source = with_drift
+    _core.set_core(core)
+    entries = ops.run_translate([src("a", "a.py"), src("b", "b.py")], None)
+    s = ops.summarize(entries)
+    assert s["drift_total"] == 6 and s["drift_by_code"] == {"PY2RS041": 4, "PY2RS044": 2}
+    assert ops.coverage_doc(entries)[0]["totals"]["drift_by_code"]["PY2RS044"] == 2
+    assert "semantic drift notes" in ops.coverage_doc(entries)[0]["markdown"]
+    core.DRIFT_CODES = {"PY2RS044"}  # a core that names its drift codes: only those count
+    assert ops.summarize(entries)["drift_by_code"] == {"PY2RS044": 2}

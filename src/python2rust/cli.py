@@ -23,6 +23,7 @@ from python2rust import __version__
 from python2rust.agents import BACKENDS
 from python2rust.errors import (
     EXIT_COMPILE,
+    EXIT_FINDINGS,
     EXIT_INTERNAL,
     EXIT_OK,
     EXIT_USAGE,
@@ -79,7 +80,13 @@ def _translate_opts(p: argparse.ArgumentParser) -> None:
         help="config file: import_map, library_map, type_map, review_patterns, [patch_gate]",
     )
     p.add_argument(
-        "--no-fmt", action="store_true", help="skip rustfmt (when the core supports the switch)"
+        "--no-fmt", action="store_true", help="skip rustfmt (sets Config.format = false)"
+    )
+    p.add_argument(
+        "--vendor-runtime",
+        action="store_true",
+        help="emit the runtime helpers into the output instead of depending on python2rust-rt "
+        "(sets Config.vendor_runtime = true)",
     )
     p.add_argument(
         "--stdin-filename",
@@ -429,6 +436,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose", action="store_true", help="print the prompts sent to the agent to stderr"
     )
     p.add_argument(
+        "--no-fmt", action="store_true", help="skip rustfmt (sets Config.format = false)"
+    )
+    p.add_argument(
+        "--vendor-runtime",
+        action="store_true",
+        help="emit the runtime helpers instead of depending on python2rust-rt",
+    )
+    p.add_argument(
         "--config", metavar="TOML", help="config file (import_map, library_map, [patch_gate], ...)"
     )
     p.add_argument(
@@ -469,6 +484,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--level", choices=LEVELS, default="check", help="highest rung to run (default: check)"
+    )
+    p.add_argument(
+        "--run-py2many",
+        action="store_true",
+        help="REQUIRED for --baseline py2many: py2many executes code derived from the corpus "
+        "(it evals input-derived text), so use it only on corpora you trust",
+    )
+    p.add_argument(
+        "--py2many-cmd",
+        metavar="CMD",
+        help="command for py2many (default: `py2many` on PATH; never fetched implicitly)",
     )
     p.add_argument("--config", metavar="TOML", help="config file")
     _cargo_opts(p)
@@ -522,7 +548,11 @@ def _translate_entries(args: argparse.Namespace) -> tuple[list[Any], list[dict[s
 
     sources = inputs.collect(args.paths, stdin_filename=args.stdin_filename)
     return sources, ops.run_translate(
-        sources, args.config, fmt=not args.no_fmt, project=_project(args)
+        sources,
+        args.config,
+        fmt=not args.no_fmt,
+        vendor_runtime=args.vendor_runtime,
+        project=_project(args),
     )
 
 
@@ -609,7 +639,13 @@ def _modules(args: argparse.Namespace) -> tuple[list[dict[str, Any]], list[Any]]
     py = [s for s in sources if not s.display.endswith(".rs")]
     rs = [s for s in sources if s.display.endswith(".rs")]
     entries = (
-        ops.run_translate(py, args.config, fmt=not args.no_fmt, project=_project(args))
+        ops.run_translate(
+            py,
+            args.config,
+            fmt=not args.no_fmt,
+            vendor_runtime=args.vendor_runtime,
+            project=_project(args),
+        )
         if py
         else []
     )
@@ -669,6 +705,11 @@ def cmd_verify(args: argparse.Namespace) -> Outcome:
             lines.append(
                 f"{fl['file']}  {fn['function']}  highest={fn['highest_rung'] or 'none'}  "
                 + " ".join(f"{k}={v}" for k, v in fn["rungs"].items())
+                + (
+                    f"  equiv: {fn['equiv']} ({fn['equiv_reason']})"
+                    if fn.get("equiv_reason")
+                    else ""
+                )
             )
     note = f"verify --level {args.level}: {s['functions_total']} function(s), check-clean {s['functions_check_clean']}, failing {s['failing_functions']}"
     if args.level == "equiv" and s.get("equivalent_by_rules") is not None:
@@ -742,7 +783,7 @@ def cmd_port(args: argparse.Namespace) -> Outcome:
         strong_backend=strong, budget=loop.Budget(args.budget_iters, args.budget_tokens, args.budget_seconds),
         escalate_after=args.escalate_after, patience=args.patience, workers=args.workers,
         offline=args.offline, timeout=args.timeout, target_dir=args.target_dir,
-        stdin_filename=args.stdin_filename,
+        stdin_filename=args.stdin_filename, fmt=not args.no_fmt, vendor_runtime=args.vendor_runtime,
     )  # fmt: skip
     t = doc["totals"]
     lines = []
@@ -795,6 +836,8 @@ def cmd_eval(args: argparse.Namespace) -> Outcome:
         level=args.level,
         config_path=args.config,
         baseline=args.baseline,
+        run_py2many_baseline=args.run_py2many,
+        py2many_cmd=args.py2many_cmd,
         **_cargo_kwargs(args),
     )
     m = doc["metrics"]
@@ -907,8 +950,9 @@ def main(argv: list[str] | None = None) -> int:
     except InternalError as exc:
         return _fail(exc.kind, str(exc), EXIT_INTERNAL, as_json, quiet)
     except BrokenPipeError:
+        # the reader went away before the output was complete: that is a failure, not success
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return EXIT_OK
+        return EXIT_FINDINGS
     except KeyboardInterrupt:
         return 130
     except Exception as exc:
