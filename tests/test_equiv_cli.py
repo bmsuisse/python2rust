@@ -13,16 +13,12 @@ from tests.conftest import run_cli
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 
-BUMP = (
-    "def bump(x: int) -> int:\n"
-    '    """Mentions hashlib, so the stub flags the TODO needs_review."""\n'
-    "    return abs(x) + 1\n"
-)
+# One TODO each (a called lambda, which the core cannot translate): pure, runnable, needs_review ("token").
+BUMP = "def bump(x: int) -> int:\n    return (lambda token: abs(token) + 1)(x)\n"
 TAG = (
     "def tag(s: str) -> str:\n"
-    '    """Mentions hashlib, so the stub flags the TODO needs_review.\n\n'
-    '    >>> tag("  hi")\n    \'hi\'\n    """\n'
-    "    return s.strip()\n"
+    '    """\n    >>> tag("  hi")\n    \'hi\'\n    """\n'
+    "    return (lambda token: token.strip())(s)\n"
 )
 JUDGE = (
     "import json, sys\n"

@@ -286,10 +286,6 @@ def status_project(project: str) -> tuple[dict[str, Any], int]:
         warnings.append(
             f"{len(stale)} source file(s) changed since the plan: re-run `python2rust plan`"
         )
-    if plan and plan["core"]["is_stub"]:
-        warnings.append(
-            "the plan's coverage estimate comes from the test stub, not the real translator"
-        )
     open_q = [
         {k: interview.BY_ID[i][k] for k in ("id", "question", "why_it_matters", "default")}
         | {

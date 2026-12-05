@@ -383,17 +383,12 @@ def build_plan(
     units.sort(key=lambda u: (u["level"], u["difficulty"]["score"], u["id"]))
     for n, u in enumerate(units, 1):
         u["order"] = n
-    stub = core_name() == "stub"
-    if stub:
-        warnings.append(
-            "coverage numbers come from the bundled test stub, not the real translator: a placeholder"
-        )
     pct = [u["coverage"]["no_todo_pct"] for u in units if u["coverage"]["no_todo_pct"] is not None]
     return {
         "schema_version": SCHEMA_VERSION, "command": "plan", "version": __version__,
         "ok": not unparsable,
         "sources": sorted(p.resolve().relative_to(root).as_posix() or "." for p in scope),
-        "core": {"name": core_name(), "is_stub": stub},
+        "core": {"name": core_name()},
         "summary": {
             "modules": len(in_scope), "units": len(units),
             "cycles": sum(len(c) > 1 for c in comps), "files_unparsable": len(unparsable),

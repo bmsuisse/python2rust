@@ -43,10 +43,6 @@ jobs:
   rust-smoke:
     # Real rustfmt + cargo: the cargo-dependent tests run here, plus an end-to-end CLI smoke.
     runs-on: ubuntu-latest
-    env:
-      # A missing python2rust.core is a hard error. Until the core is merged the smoke steps run
-      # against the test stub; a real core always takes precedence over it.
-      PYTHON2RUST_ALLOW_STUB: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -59,7 +55,7 @@ jobs:
           python-version: "3.14"
       - run: uv sync --locked
       - run: uv run python2rust doctor --json
-      - run: uv run pytest tests/test_check.py tests/test_verify.py tests/test_patches.py tests/test_cli_contract.py
+      - run: uv run pytest  # with cargo present: cargo-check of zero-TODO goldens, rt crate tests, equivalence
       - name: translate, format-parse and compile a tiny synthetic module
         run: |
           printf 'LIMIT: int = 10\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n' > smoke.py
@@ -86,7 +82,12 @@ jobs:
           uv pip install --python /tmp/wheel-venv/bin/python dist/*.whl
           /tmp/wheel-venv/bin/python2rust --version
           /tmp/wheel-venv/bin/py2rust skill | head -n 3
-          unzip -l dist/*.whl | grep -q 'python2rust/skill/SKILL.md'
+          for f in skill/SKILL.md core/rt_lib.rs data/py2many_builtins.toml licenses/NOTICE licenses/LICENSE; do
+            unzip -l dist/*.whl | grep -q "$f"
+          done
+          ! unzip -l dist/*.whl | grep -q '_stub'
+          /tmp/wheel-venv/bin/python2rust doctor --json
+          /tmp/wheel-venv/bin/python2rust constructs --json > /dev/null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist

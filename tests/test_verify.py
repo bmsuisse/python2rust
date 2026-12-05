@@ -24,11 +24,6 @@ SMAP = [
 ]
 
 
-@pytest.fixture(scope="module")
-def target_dir(tmp_path_factory):
-    return str(tmp_path_factory.mktemp("verify-target"))
-
-
 def by_name(doc, name):
     return next(f for fl in doc["files"] for f in fl["functions"] if f["function"] == name)
 

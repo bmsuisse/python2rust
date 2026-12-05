@@ -29,17 +29,7 @@ def doctor_doc(config_path: str | None = None) -> tuple[dict[str, Any], int]:
         )
     )
     try:
-        core = core_name()
-        checks.append(
-            _check(
-                "core",
-                "ok" if core != "stub" else "warn",
-                core
-                if core != "stub"
-                else "TEST STUB in use (PYTHON2RUST_ALLOW_STUB=1), not a translator",
-                required=True,
-            )
-        )
+        checks.append(_check("core", "ok", core_name(), required=True))
     except InternalError as exc:
         checks.append(_check("core", "fail", str(exc), required=True))
     for tool, why in (

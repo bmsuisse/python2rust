@@ -95,7 +95,7 @@ def test_py2many_baseline_when_not_installed(corp, monkeypatch):
             "files": 2, "python_lines": 5, "functions_total": 2, "functions_translated": 1,
             "functions_check_clean": None, "files_fully_clean": None, "todos_per_100_lines": 1,
             "todos_per_100_lines_by_code": {}, "files_with_parsing_rust": 0,
-            "drift_total": 0,
+            "drift_count": 0,
         },
         res,
     )  # fmt: skip

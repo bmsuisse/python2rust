@@ -1,0 +1,102 @@
+"""User configuration (TOML): import/library/type maps and review patterns."""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_REVIEW_PATTERNS: tuple[str, ...] = (
+    r"(?i)(auth|token|password|secret|credential)",
+    r"(?i)\b(insert|update|delete)\b.*\b(into|from|set)\b",
+    r"(?i)\b(requests|httpx|urllib|aiohttp)\b",
+)
+
+# Name as written in Python source -> template. `{0}`, `{1}` are lowered positional arguments.
+DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
+    "math.sqrt": {"rust": "({0} as f64).sqrt()", "returns": "float"},
+    "math.floor": {"rust": "rt::float_to_int(({0} as f64).floor())", "returns": "int"},
+    "math.ceil": {"rust": "rt::float_to_int(({0} as f64).ceil())", "returns": "int"},
+    "math.trunc": {"rust": "rt::float_to_int(({0} as f64).trunc())", "returns": "int"},
+    "math.pi": {"rust": "std::f64::consts::PI", "returns": "float"},
+    "math.e": {"rust": "std::f64::consts::E", "returns": "float"},
+}
+
+
+# Rust types for common stdlib types (needs the chrono and uuid crates; Decimal stays a string, as in JSON).
+DEFAULT_TYPE_MAP: dict[str, str] = {
+    "datetime": "chrono::DateTime<chrono::Utc>",
+    "date": "chrono::NaiveDate",
+    "UUID": "uuid::Uuid",
+    "Decimal": "String",
+}
+
+
+@dataclass(frozen=True)
+class Config:
+    """Translation settings. Every field has a safe default.
+
+    Build one programmatically (`Config(format=False, int_overflow="wrapping")`) or load a TOML
+    file with `load_config(path)`. `format` is the one switch for rustfmt: when false the Rust text
+    is returned as emitted (`PY2RS031` is only reported when formatting was requested and failed).
+    """
+
+    import_map: dict[str, str] = field(default_factory=dict)
+    library_map: dict[str, dict[str, str]] = field(
+        default_factory=lambda: dict(DEFAULT_LIBRARY_MAP)
+    )
+    type_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TYPE_MAP))
+    review_patterns: tuple[str, ...] = DEFAULT_REVIEW_PATTERNS
+    profile: str | None = None  # "fastapi" turns schema generation on by default
+    schema: str | None = None  # "utoipa" | "none"; None = by profile
+    query_models: tuple[
+        str, ...
+    ] = ()  # models used as query parameters: IntoParams instead of ToSchema
+    format: bool = True
+    vendor_runtime: bool = False
+    set_type: str = "indexset"  # "indexset" | "btreeset" | "hashset" (Python sets are unordered)
+    int_overflow: str = (
+        "checked"  # "checked" (panic on overflow) | "wrapping" | "native" (plain Rust operators)
+    )
+    max_source_bytes: int = 4_000_000
+    max_depth: int = 250  # AST nesting depth per top-level statement
+
+    @property
+    def schema_enabled(self) -> bool:
+        return (self.schema or ("utoipa" if self.profile == "fastapi" else "none")) == "utoipa"
+
+
+def _library_entry(value: object) -> dict[str, str]:
+    if isinstance(value, str):
+        return {"rust": value}
+    if isinstance(value, dict):
+        return {str(k): str(v) for k, v in value.items()}
+    raise ValueError(f"library_map entries must be a string or a table, got {value!r}")
+
+
+def load_config(path: str | None) -> Config:
+    """Load a TOML config; `None` gives the defaults. Maps extend the built-in ones."""
+    if path is None:
+        return Config()
+    data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    library = dict(DEFAULT_LIBRARY_MAP)
+    library.update({k: _library_entry(v) for k, v in data.get("library_map", {}).items()})
+    patterns = tuple(data.get("review_patterns", DEFAULT_REVIEW_PATTERNS))
+    return Config(
+        import_map={str(k): str(v) for k, v in data.get("import_map", {}).items()},
+        library_map=library,
+        type_map={
+            **DEFAULT_TYPE_MAP,
+            **{str(k): str(v) for k, v in data.get("type_map", {}).items()},
+        },
+        review_patterns=patterns,
+        profile=data.get("profile"),
+        schema=data.get("schema"),
+        query_models=tuple(data.get("query_models", ())),
+        format=bool(data.get("format", True)),
+        vendor_runtime=bool(data.get("vendor_runtime", False)),
+        set_type=str(data.get("set_type", "indexset")),
+        int_overflow=str(data.get("int_overflow", "checked")),
+        max_source_bytes=int(data.get("max_source_bytes", 4_000_000)),
+        max_depth=int(data.get("max_depth", 250)),
+    )

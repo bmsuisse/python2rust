@@ -152,7 +152,7 @@ def build(
             {
                 "ok": {"type": "boolean"},
                 "sources": _STRS,
-                "core": obj({"name": _STR, "is_stub": {"type": "boolean"}}),
+                "core": obj({"name": _STR}),
                 "summary": obj(
                     {
                         "modules": _INT,

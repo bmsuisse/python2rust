@@ -12,80 +12,104 @@ from python2rust.ops import envelope
 # does not know still explains itself from the core's one-line text (documented = false).
 _DOCS: dict[str, dict[str, Any]] = {
     "PY2RS001": {
-        "why": "The translator has no rule for this Python construct yet. It will not guess: the "
-        "construct became a todo!() so the Rust still compiles but fails loudly if reached.",
-        "fix": "Read the todo's python_snippet and rust_context, write the Rust by hand inside the "
-        "todo!() span, keep the signature, then run `python2rust check`.",
-        "example": {
-            "python": "def total(xs: list[int]) -> int:\n    return sum(x for x in xs if x > 0)",
-            "rust_before": 'pub fn total(xs: Vec<i64>) -> i64 {\n    todo!("python2rust: total")\n}',
-            "rust_after": "pub fn total(xs: Vec<i64>) -> i64 {\n    xs.into_iter().filter(|x| *x > 0).sum()\n}",
-        },
-    },
-    "PY2RS002": {
         "why": "ast.parse rejected the file (python2rust parses with the Python 3.14 grammar), so "
-        "nothing could be translated.",
+        "no Rust could be produced; the output is a one-line comment holding the error.",
         "fix": "Fix the syntax error at the reported line, or run the file through the Python "
         "version it was written for. Nothing else in the file is reported until it parses.",
         "example": {
             "python": "def f(x: int) -> int\n    return x",
-            "rust_before": "// no output: the file does not parse",
+            "rust_before": "// python2rust PY2RS001: syntax error: expected ':' (m.py)",
             "rust_after": "pub fn f(x: i64) -> i64 {\n    x\n}",
         },
     },
     "PY2RS003": {
-        "why": "A parameter, return value or field has no annotation, or an annotation with no Rust "
-        "equivalent (Any, a forward reference that cannot be resolved). The Rust type is a placeholder.",
-        "fix": "Add a precise annotation in the Python source and re-translate; or, if the Python "
-        "cannot change, replace the placeholder type in the Rust by hand.",
+        "why": "This statement kind has no translation yet. It will not guess: it became a "
+        "todo!() whose message carries the TODO id, so the Rust fails loudly if reached.",
+        "fix": "Read the todo's python_snippet and rust_context, write the Rust for that one "
+        "statement, submit it with `python2rust apply ID --patch FILE`, then run `python2rust check`.",
         "example": {
-            "python": "def scale(x, k: float):\n    return x * k",
-            "rust_before": "pub fn scale(x: (), k: f64) -> () { /* ... */ }",
-            "rust_after": "pub fn scale(x: f64, k: f64) -> f64 {\n    x * k\n}",
+            "python": "def f(xs: list[int]) -> int:\n    for x in xs:\n        pass\n    else:\n        return 1\n    return 0",
+            "rust_before": 'todo!("python2rust t74c171c3 PY2RS003: for/else at m.py:2");',
+            "rust_after": "for _x in xs {}\nreturn 1; // no `break`, so the else branch always runs",
         },
     },
     "PY2RS004": {
-        "why": "An import has no entry in the library map, so the Rust path (crate::item) is unknown.",
-        "fix": "Add the module to `library_map` / `import_map` in your config file (--config) and "
-        "re-translate, or write the `use` line by hand.",
+        "why": "This expression kind (or a name that cannot be resolved, for example an unmapped "
+        "import) has no translation yet and became a todo!().",
+        "fix": "If the name comes from an unmapped import, add it to `library_map` / `import_map` in "
+        "your config (--config) and re-translate; otherwise write the expression by hand with "
+        "`python2rust apply ID --patch FILE`.",
         "example": {
             "python": "import humanize\n\ndef size(n: int) -> str:\n    return humanize.naturalsize(n)",
-            "rust_before": '// unmapped import: humanize\nfn size(n: i64) -> String { todo!("humanize") }',
-            "rust_after": "use humansize::{format_size, DECIMAL};\n\nfn size(n: i64) -> String {\n    format_size(n as u64, DECIMAL)\n}",
+            "rust_before": 'todo!("python2rust t9004bbb4 PY2RS004: unresolved name humanize at m.py:4")',
+            "rust_after": "humansize::format_size(n as u64, humansize::DECIMAL)",
         },
     },
     "PY2RS005": {
-        "why": "The code uses a dynamic feature (eval, exec, getattr with a computed name, **kwargs "
-        "forwarding, ...) that has no static Rust form. Silently dropping it would change behaviour.",
-        "fix": "Redesign by hand: replace getattr with a match on the known names, **kwargs with a "
-        "struct or HashMap, eval/exec with an explicit function. Then run `python2rust check`.",
+        "why": "A type annotation has no Rust mapping. An undefined placeholder type "
+        "(`Py2rsUnmapped_<name>`) marks the place, so `cargo check` reports it as unresolved-type "
+        "until it is replaced. This TODO has no todo!() to patch.",
+        "fix": "Map the type in `type_map` in your config and re-translate, or define the type "
+        "yourself in the Rust file.",
         "example": {
-            "python": "def get(obj, name: str):\n    return getattr(obj, name)",
-            "rust_before": 'todo!("dynamic getattr")',
-            "rust_after": 'match name {\n    "id" => obj.id.into(),\n    "title" => obj.title.clone().into(),\n    _ => return Err(Error::UnknownField(name.into())),\n}',
+            "python": "def g(x: Frob) -> int:\n    return 1",
+            "rust_before": "pub fn g(x: Py2rsUnmapped_Frob) -> i64 { 1 }",
+            "rust_after": 'pub fn g(x: Frob) -> i64 { 1 }  // with `type_map = { Frob = "Frob" }`',
         },
     },
     "PY2RS006": {
-        "why": "The translation may be complete, but the code touches an area configured as sensitive "
-        "(authentication, cryptography, subprocesses, ...), where a plausible-looking port can be "
-        "subtly wrong.",
-        "fix": "Have a human or a stronger model review the Rust against the Python. Adjust "
-        "`review_patterns` in your config to change what is flagged.",
+        "why": "A parameter or return annotation is missing, so the Rust signature cannot be "
+        "written. The whole function became a stub `fn py2rs_todo_<id>() { todo!(...) }`.",
+        "fix": "Add precise annotations in the Python source and re-translate (preferred), or "
+        "write the whole function in Rust with `python2rust apply ID --patch FILE`.",
         "example": {
-            "python": "import hashlib\n\ndef digest(b: bytes) -> str:\n    return hashlib.sha256(b).hexdigest()",
-            "rust_before": "// needs_review: uses hashlib\npub fn digest(b: &[u8]) -> String { /* ... */ }",
-            "rust_after": "// reviewed: output is lowercase hex, same as hexdigest()\npub fn digest(b: &[u8]) -> String {\n    hex::encode(Sha256::digest(b))\n}",
+            "python": "def scale(x, k: float):\n    return x * k",
+            "rust_before": 'fn py2rs_todo_te64483ba() {\n    todo!("python2rust te64483ba PY2RS006: missing annotation for parameter x of scale() at m.py:1")\n}',
+            "rust_after": "def scale(x: float, k: float) -> float:  # then re-translate",
         },
     },
     "PY2RS007": {
-        "why": "rustfmt could not parse the generated Rust, usually because of an earlier translation "
-        "bug. The unformatted text was written anyway so nothing is lost.",
-        "fix": "Run `python2rust check` on the output to see the syntax error and its Python line, "
-        "fix the offending span, or re-translate with --no-fmt to inspect the raw output.",
+        "why": "Any, object or an unparameterised list/dict maps to serde_json::Value, so type "
+        "information is lost (informational: the Rust compiles).",
+        "fix": "Give the Python a precise type (`list[int]` instead of `list`) and re-translate.",
         "example": {
-            "python": "x: int = 1",
-            "rust_before": "pub const X: i64 = ;",
-            "rust_after": "pub const X: i64 = 1;",
+            "python": "def f(x: list) -> int:\n    return 1",
+            "rust_before": "pub fn f(x: Vec<serde_json::Value>) -> i64 { 1 }",
+            "rust_after": "pub fn f(x: Vec<i64>) -> i64 { 1 }",
+        },
+    },
+    "PY2RS010": {
+        "why": "An import is not mapped to a Rust crate or module; every use of the imported name "
+        "becomes a TODO.",
+        "fix": "Add the module to `library_map` / `import_map` in your config file (--config) and "
+        "re-translate, or write the `use` line by hand.",
+        "example": {
+            "python": "import humanize",
+            "rust_before": 'fn py2rs_todo_tdb0782a0() {\n    todo!("python2rust tdb0782a0 PY2RS010: import humanize at m.py:1")\n}',
+            "rust_after": "use humansize::{format_size, DECIMAL};",
+        },
+    },
+    "PY2RS019": {
+        "why": "A call or method could not be resolved: unknown callee, or a receiver whose type "
+        "is not known. It became a todo!() instead of a guess.",
+        "fix": "If it is a library call, add it to `library_map` in your config; otherwise write the "
+        "Rust for the call with `python2rust apply ID --patch FILE`.",
+        "example": {
+            "python": "def get(o: Item, name: str) -> str:\n    return getattr(o, name)",
+            "rust_before": 'todo!("python2rust teb7ba511 PY2RS019: call to unknown function getattr() at m.py:15");',
+            "rust_after": 'match name {\n    "id" => o.id.to_string(),\n    _ => String::new(),\n}',
+        },
+    },
+    "PY2RS041": {
+        "why": "Drift, not an error: Python ints are unbounded, Rust's i64 is not. With the default "
+        '`int_overflow = "checked"` an overflow panics; `wrapping` and `native` wrap silently. '
+        "The Rust compiles and agrees with Python for every value that fits.",
+        "fix": "Decide per call site whether values can exceed i64. If they can, use a wider "
+        "type or a bigint crate by hand; otherwise keep the checked arithmetic and add a test.",
+        "example": {
+            "python": "def add(a: int, b: int) -> int:\n    return a + b",
+            "rust_before": "pub fn add(a: i64, b: i64) -> i64 {\n    rt::add(a, b)  // panics on overflow\n}",
+            "rust_after": "pub fn add(a: i64, b: i64) -> i64 {\n    rt::add(a, b)  // reviewed: inputs are small\n}",
         },
     },
 }

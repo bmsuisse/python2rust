@@ -93,8 +93,8 @@ def metrics(
             k: _per_100(v, lines) for k, v in sorted(Counter(t["kind"] for t in open_todos).items())
         },
         "needs_review": sum(t["needs_review"] for e in entries for t in e["todos"]),
-        "drift_total": sum(ops.drift_counts(entries).values()),
-        "drift_by_code": dict(sorted(ops.drift_counts(entries).items())),
+        "drift_count": ops.summarize(entries)["drift_count"],
+        "drift_by_code": ops.summarize(entries)["drift_by_code"],
     }
 
 
@@ -238,7 +238,7 @@ def markdown(m: dict[str, Any], py2many: dict[str, Any] | None) -> str:
         f"| **functions check-clean** (no todo!(), passes `cargo check`) | {pct(m['functions_check_clean'], m['functions_total'])} |",
         f"| files fully clean | {pct(m['files_fully_clean'], m['files'])} |",
         f"| open TODOs per 100 lines | {m['todos_per_100_lines']} |",
-        f"| semantic drift notes | {m['drift_total']} |",
+        f"| drift notes (may behave differently) | {m['drift_count']} |",
     ]
     rows += [
         f"| TODOs per 100 lines, `{k}` | {v} |" for k, v in m["todos_per_100_lines_by_code"].items()

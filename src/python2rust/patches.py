@@ -379,6 +379,7 @@ def _macro_end(text: str, open_paren: int) -> int:
     raise SpliceError("unbalanced todo!(...) in the generated Rust")
 
 
+_TAIL_SEMICOLON = re.compile(r"\s*;(?=\s*\})")
 _TODO_CALL = re.compile(r"\btodo\s*!\s*\(")
 _ANY_ID = re.compile(r"python2rust[ :]*(?:fn-)?[0-9A-Za-z]{6,}")
 
@@ -386,12 +387,15 @@ _ANY_ID = re.compile(r"python2rust[ :]*(?:fn-)?[0-9A-Za-z]{6,}")
 def find_span(rust: str, todo: dict[str, Any]) -> Span | None:
     """Locate the todo to replace.
 
-    The id is the anchor: the marker pair carrying it, else the todo!(...) call that contains it.
+    The id is the anchor: the marker pair carrying it, else the todo!(...) call whose message holds
+    the core's marker `python2rust <ID> PY2RS0xx: ...` (the id is matched whole, so `t1` never
+    matches `t1-2`; item-level TODOs are real `todo!()` calls inside a stub fn, so they splice too).
     Only real code is searched (comments and string literals are blanked first), so a `todo!(` that
     sits inside a comment or a string can never be spliced. The recorded `rust_line` is a hint
     used only when no todo!() carries any id at all; it never overrides an id that points elsewhere.
     """
     tid = re.escape(todo["id"])
+    marker = re.compile(rf"python2rust[ :]+{tid}(?![\w-])")
     if m := re.search(
         rf"/\*\s*python2rust:{tid}\{{\s*\*/(.*?)/\*\s*\}}python2rust:{tid}\s*\*/", rust, re.S
     ):
@@ -401,7 +405,7 @@ def find_span(rust: str, todo: dict[str, Any]) -> Span | None:
     for m in _TODO_CALL.finditer(code):
         end = _macro_end(rust, m.end() - 1)
         calls.append((m.start(), end))
-        if todo["id"] in rust[m.start() : end]:
+        if marker.search(rust[m.start() : end]):
             return Span(m.start(), end, "macro")
     line = todo.get("rust_line") or 0
     for start, end in calls:  # hint: the todo!() on the recorded line, if it names no other id
@@ -453,6 +457,10 @@ def splice(
             "strings are not searched); re-run translate so ids and output agree"
         )
     tid, body = todo["id"], patch.strip()
+    # A statement TODO is emitted as `todo!(..);`. When it is the last statement of its block, that
+    # `;` would throw the patch's value away, so it is replaced together with the macro.
+    if span.kind == "macro" and (tail := _TAIL_SEMICOLON.match(strip_noise(rust), span.end)):
+        span = Span(span.start, tail.end(), span.kind)
     if span.kind == "marker":
         new = f"\n{body}\n"
     else:

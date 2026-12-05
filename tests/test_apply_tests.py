@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 
-from python2rust import _core, _stub, apply
+from python2rust import _core, apply
+from python2rust.core import Config, Todo, TranslateResult
 from python2rust.patches import PatchStore
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
@@ -28,15 +29,15 @@ SMAP = [{"rust_line": 1, "py_file": "m.py", "py_line": 1, "py_end_line": 2, "ite
 def make_core(rust: str = RUST) -> Any:
     mod: Any = types.ModuleType("scripted_core")
     mod.DIAGNOSTIC_CODES = {"PY2RS001": "x"}
-    mod.load_config = lambda path: _stub.Config(path)
+    mod.load_config = lambda path: Config()
 
     def translate_source(source, path="<string>", config=None):
-        todo = _stub.Todo(
+        todo = Todo(
             "fn1abc", "PY2RS001", path, 2, 'eval("x * 2")', "pub fn double(x: i64) -> i64 {", 2,
             "function-body", False, None,
         )  # fmt: skip
-        smap = tuple(dict(e, py_file=path) for e in SMAP)
-        return _stub.TranslateResult(rust, (), (todo,), {"functions_total": 1}, smap)
+        smap: Any = [dict(e, py_file=path) for e in SMAP]
+        return TranslateResult(rust, (), (todo,), {"functions_total": 1}, smap)
 
     mod.translate_source = translate_source
     return mod

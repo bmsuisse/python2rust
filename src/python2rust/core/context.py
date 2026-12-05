@@ -1,0 +1,136 @@
+"""Module-level translation context: symbol tables, imports and source comments."""
+
+from __future__ import annotations
+
+import ast
+import io
+import tokenize
+from dataclasses import dataclass, field
+
+from . import ir
+from .config import Config
+from .diagnostics import Collector
+from .rtypes import BOOL, FLOAT, INT, STR, UNKNOWN, RType
+
+# Imports the type system consumes itself: they never produce output or diagnostics.
+CONSUMED_MODULES = frozenset(
+    {
+        "__future__", "typing", "typing_extensions", "dataclasses", "enum", "pydantic",
+        "collections.abc", "abc", "types", "annotated_types",
+    }
+)  # fmt: skip
+
+
+@dataclass
+class ParamSig:
+    name: str
+    rust: str
+    ty: RType
+    conv: str = ""  # "" by value, "&" shared borrow, "&mut" mutable borrow
+    default: ast.expr | None = None
+    kind: str = "pos"  # "pos" | "kwonly" | "vararg" | "kwarg"
+    mutable: bool = False
+
+
+@dataclass
+class FuncSig:
+    name: str
+    rust: str
+    params: list[ParamSig]
+    ret: RType
+
+
+@dataclass
+class FieldInfo:
+    py_name: str
+    rust: str
+    ty: RType
+    default: ir.RExpr | None  # Rust expression used when the field is omitted, None if required
+
+
+@dataclass
+class ModelInfo:
+    rust: str
+    fields: dict[str, FieldInfo] = field(default_factory=dict)
+    ir_fields: list = field(default_factory=list)  # ir.FieldDef copies, for subclasses
+    newtype: RType | None = None
+
+
+@dataclass
+class EnumInfo:
+    rust: str
+    members: dict[str, str] = field(default_factory=dict)  # python member -> Rust variant
+
+
+@dataclass
+class ConstInfo:
+    rust: str  # the path expression, e.g. `LIMIT` or `&*TABLE`
+    ty: RType
+    borrowed: bool = False  # const/static item: already `&T`, converted when moved
+
+
+@dataclass
+class Ctx:
+    cfg: Config
+    col: Collector
+    sigs: dict[str, FuncSig] = field(default_factory=dict)
+    models: dict[str, ModelInfo] = field(default_factory=dict)
+    enums: dict[str, EnumInfo] = field(default_factory=dict)
+    lit_enums: dict[str, dict[object, str]] = field(
+        default_factory=dict
+    )  # rust enum -> value -> variant
+    unions: dict[str, list[tuple[str, RType]]] = field(default_factory=dict)  # untagged enums
+    aliases: dict[str, RType] = field(default_factory=dict)
+    consts: dict[str, ConstInfo] = field(default_factory=dict)
+    imports: dict[str, str] = field(default_factory=dict)  # local name -> dotted original
+    opaque: set[str] = field(default_factory=set)  # names imported through import_map
+    uses: list[str] = field(default_factory=list)  # `use` lines from import_map
+    templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
+    schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
+    alias_meta: dict[str, list[ast.expr]] = field(
+        default_factory=dict
+    )  # Annotated[...] metadata of aliases
+    _comments: list[tuple[int, str]] = field(default_factory=list)
+
+    def load_comments(self) -> None:
+        """Collect whole-line comments so they can be re-attached before the next statement."""
+        try:
+            tokens = list(tokenize.generate_tokens(io.StringIO(self.col.source).readline))
+        except tokenize.TokenError, SyntaxError:
+            return
+        lines = self.col.source.splitlines()
+        for tok in tokens:
+            if tok.type == tokenize.COMMENT and lines[tok.start[0] - 1].lstrip().startswith("#"):
+                text = tok.string.lstrip("#").strip()
+                if not text.startswith(("!", "type:", "noqa", "fmt:")):
+                    self._comments.append((tok.start[0], text))
+
+    def take_comments(self, after: int, before: int) -> list[str]:
+        """Pop (in order) the pending comments on lines strictly between `after` and `before`."""
+        taken = [f"// {text}".rstrip() for line, text in self._comments if after < line < before]
+        self._comments = [c for c in self._comments if not after < c[0] < before]
+        return taken
+
+    def derives(self, *base: str, schema: bool = True) -> list[str]:
+        """Derive list for a generated type; adds ToSchema when schema generation is on."""
+        out = list(base)
+        if schema and self.cfg.schema_enabled:
+            out.append("ToSchema")
+        return out
+
+    def model_by_rust(self, rust: str) -> ModelInfo | None:
+        return next((m for m in self.models.values() if m.rust == rust), None)
+
+    def library_entry(self, dotted_name: str) -> dict[str, str] | None:
+        lib = self.cfg.library_map
+        return lib.get(self.resolve(dotted_name)) or lib.get(dotted_name)
+
+    def library_type(self, entry: dict[str, str]) -> RType:
+        kinds = {"int": INT, "float": FLOAT, "str": STR, "bool": BOOL}
+        return kinds.get(entry.get("returns", ""), UNKNOWN)
+
+    def resolve(self, dotted: str) -> str:
+        """Resolve the first component of a dotted name through the import table."""
+        head, _, rest = dotted.partition(".")
+        base = self.imports.get(head, head)
+        return f"{base}.{rest}" if rest else base

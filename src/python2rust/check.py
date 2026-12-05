@@ -23,6 +23,7 @@ import tempfile
 import tomllib
 from collections import Counter
 from dataclasses import dataclass, field
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -366,6 +367,10 @@ def clippy_version() -> str | None:
 TARGET_DIR_ENV = "PYTHON2RUST_TARGET_DIR"
 
 
+def _cache_root() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "python2rust"
+
+
 def _cache_dir(deps: dict[str, Any] | None = None) -> Path:
     """The cargo target dir: PYTHON2RUST_TARGET_DIR, else one per dependency table.
 
@@ -374,11 +379,10 @@ def _cache_dir(deps: dict[str, Any] | None = None) -> Path:
     """
     if override := os.environ.get(TARGET_DIR_ENV):
         return Path(override)
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
     key = hashlib.sha256(json.dumps(deps or {}, sort_keys=True, default=str).encode()).hexdigest()[
         :12
     ]
-    return Path(base) / "python2rust" / "check-target" / key
+    return _cache_root() / "check-target" / key
 
 
 @dataclass
@@ -412,20 +416,45 @@ DEFAULT_DEPS: dict[str, Any] = {
 }
 
 
+_RT_MANIFEST = """[package]
+name = "python2rust-rt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde_json = "1"
+"""
+
+
+def _bundled_runtime_crate() -> Path | None:
+    """The `python2rust-rt` crate written from the `rt_lib.rs` that ships inside the package.
+
+    A wheel has no repo checkout, so the crate is materialised once per content hash under the
+    cache dir (single source of truth: `python2rust/core/rt_lib.rs`, also what `vendor_runtime`
+    inlines). None when the file is missing or the cache dir is not writable.
+    """
+    try:
+        lib = resources.files("python2rust.core").joinpath("rt_lib.rs").read_text(encoding="utf-8")
+        crate = _cache_root() / f"rt-{hashlib.sha256(lib.encode()).hexdigest()[:12]}"
+        for rel, text in (("Cargo.toml", _RT_MANIFEST), ("src/lib.rs", lib)):
+            dest = crate / rel
+            if not dest.is_file() or dest.read_text(encoding="utf-8") != text:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_name(f".{dest.name}.{os.getpid()}")
+                tmp.write_text(text, encoding="utf-8")
+                tmp.replace(dest)  # atomic: concurrent runs never see half a file
+        return crate
+    except ModuleNotFoundError, OSError:
+        return None
+
+
 def runtime_crate_path() -> Path | None:
-    """The local `python2rust-rt` crate (env override, bundled in the package, or the repo's rt/)."""
-    here = Path(__file__).resolve().parent
-    candidates = [
-        os.environ.get("PYTHON2RUST_RT_PATH"),
-        here / "data" / "rt",  # bundled with the wheel (package data)
-        here / "rt",
-        here / "core" / "rt",
-        here.parent.parent / "rt",  # a source checkout
-    ]
-    for c in candidates:
-        if c and (Path(c) / "Cargo.toml").is_file():
-            return Path(c)
-    return None
+    """The `python2rust-rt` crate: `PYTHON2RUST_RT_PATH` if it holds one, else the bundled one."""
+    override = os.environ.get("PYTHON2RUST_RT_PATH")
+    if override and (Path(override) / "Cargo.toml").is_file():
+        return Path(override)
+    return _bundled_runtime_crate()
 
 
 def default_dependencies() -> tuple[dict[str, Any], list[str]]:
@@ -435,8 +464,8 @@ def default_dependencies() -> tuple[dict[str, Any], list[str]]:
         deps["python2rust-rt"] = {"path": str(rt)}
     else:
         notes.append(
-            "python2rust-rt crate not found locally (set PYTHON2RUST_RT_PATH); "
-            "code that uses it shows up as unresolved-import"
+            "python2rust-rt could not be written to the cache dir (set XDG_CACHE_HOME or "
+            "PYTHON2RUST_RT_PATH); code that uses it shows up as unresolved-import"
         )
     return deps, notes
 

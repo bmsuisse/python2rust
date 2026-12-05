@@ -202,14 +202,15 @@ def test_coverage_json_and_markdown(cli, schema_check, tmp_path, clean_py, dynam
     assert md.out == doc["markdown"]
 
 
-def test_constructs_makes_no_support_claims_of_its_own(cli, schema_check):
+def test_constructs_is_exactly_the_cores_list(cli, schema_check):
+    from python2rust.core import CONSTRUCTS
+
     r = cli("constructs", "--json")
     doc = r.json
     schema_check("constructs", doc)
-    assert r.code == 0 and doc["constructs"]
-    if doc["source"] == "fallback":  # the core exports no CONSTRUCTS: nothing may claim "supported"
-        assert {c["status"] for c in doc["constructs"]} == {"unknown"} and doc["note"]
-    assert "unknown" in cli("constructs").out or doc["source"] == "core"
+    assert r.code == 0 and doc["constructs"] == CONSTRUCTS  # no claims of python2rust's own
+    text = cli("constructs").out
+    assert all(c["id"] in text for c in CONSTRUCTS) and "supported" in text
 
 
 def test_schema_lists_and_every_schema_is_valid(cli, schema_check):

@@ -25,6 +25,7 @@ from python2rust.errors import (
 )
 from python2rust.inputs import Source
 from python2rust.patches import PatchStore, apply_overlay
+from python2rust.review import apply_floor
 
 STAT_KEYS = ("functions_total", "functions_clean", "models_total", "models_clean", "todo_count")
 
@@ -42,36 +43,34 @@ def error_doc(kind: str, message: str, **extra: Any) -> dict[str, Any]:
 
 
 def load_config(path: str | None, *, fmt: bool = True, vendor_runtime: bool = False) -> Any:
-    """The core's Config (defaults when `path` is None) with the CLI switches applied.
+    """The core's Config for `path` (None: the core's defaults, represented as None).
 
-    The contract with the core: `core.load_config(path | None)` returns a dataclass with the boolean
-    fields `format` (run rustfmt on the output) and `vendor_runtime` (emit the runtime helpers into
-    the output instead of depending on the `python2rust-rt` crate). `--no-fmt` and `--vendor-runtime`
-    set them with `dataclasses.replace`; a core whose Config lacks the fields is an error, not a
-    silently ignored flag.
+    The CLI switches are Config fields: `--no-fmt` sets `format = False` and `--vendor-runtime` sets
+    `vendor_runtime = True` with `dataclasses.replace`, on the loaded config or on `core.Config()`.
+    A core whose Config lacks a requested field is an error, never a silently ignored flag.
     """
     core = get_core()
-    try:
-        config = core.load_config(path)
-    except FileNotFoundError:
-        raise UsageError(f"config file does not exist: {path}") from None
-    except Exception as exc:
-        raise UsageError(f"invalid config {path}: {exc}") from exc
-    wanted = {"format": (fmt, True), "vendor_runtime": (vendor_runtime, False)}  # (wanted, default)
-    changes = {}
-    for key, (want, default) in wanted.items():
-        current = getattr(config, key, None)
-        if (current is None and want != default) or (current is not None and current != want):
-            changes[key] = want
+    config = None
+    if path is not None:
+        try:
+            config = core.load_config(path)
+        except FileNotFoundError:
+            raise UsageError(f"config file does not exist: {path}") from None
+        except Exception as exc:
+            raise UsageError(f"invalid config {path}: {exc}") from exc
+    changes: dict[str, bool] = {}
+    if not fmt:
+        changes["format"] = False
+    if vendor_runtime:
+        changes["vendor_runtime"] = True
     if not changes:
         return config
-    missing = [k for k in changes if not hasattr(config, k)]
-    if missing or not dataclasses.is_dataclass(config):
+    try:
+        return dataclasses.replace(config if config is not None else core.Config(), **changes)
+    except (AttributeError, TypeError) as exc:
         raise InternalError(
-            f"the core's Config has no {', '.join(missing) or 'dataclass'} field(s): "
-            "--no-fmt/--vendor-runtime cannot be honoured"
-        )
-    return dataclasses.replace(config, **changes)  # type: ignore[type-var]
+            f"the core's Config cannot honour --no-fmt/--vendor-runtime ({', '.join(changes)}): {exc}"
+        ) from exc
 
 
 def rust_path_for(rel: str) -> str:
@@ -110,10 +109,6 @@ def _handoff(todo: dict[str, Any], rust_file: str | None, hint: str | None) -> d
     return {**todo, "rust_file": rust_file, "hint": hint, "instruction": " ".join(steps)}
 
 
-def _call_core(source: str, display: str, config: Any) -> Any:
-    return get_core().translate_source(source, display, config)
-
-
 def translate_one(
     src: Source,
     config: Any,
@@ -137,6 +132,7 @@ def translate_one(
         diagnostics=[],
         todos=[],
         patches=[],
+        drift=[],
         notes=[],
         error=None,
     )
@@ -145,7 +141,7 @@ def translate_one(
         entry["error"] = src.read_error
         return entry
     try:
-        result = _call_core(src.text, src.display, config)
+        result = get_core().translate_source(src.text, src.display, config)
     except SyntaxError as exc:
         entry["error"] = f"syntax error: {exc}"
         return entry
@@ -159,7 +155,7 @@ def translate_one(
     )
     hints = {(d["line"], d["code"]): d["hint"] for d in diags if d.get("hint")}
     todos = sorted(
-        (dataclasses.asdict(t) for t in result.todos),
+        (apply_floor(dataclasses.asdict(t)) for t in result.todos),
         key=lambda t: (t["line"], t["rust_line"], t["id"]),
     )
     todos = [
@@ -173,6 +169,11 @@ def translate_one(
         )
     entry["rust"], entry["source_map"] = rust, smap
     entry["diagnostics"], entry["todos"] = diags, todos
+    # the drift ledger: where the Rust may behave differently from the Python (info diagnostics)
+    entry["drift"] = sorted(
+        (dict(d) for d in getattr(result, "drift", ())),
+        key=lambda d: (d["line"], d["code"], d["message"]),
+    )
     open_todos = sum(t["state"] == "open" for t in todos)
     entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats, "todo_count": open_todos}
     has_error = any(d["severity"] == "error" for d in diags)
@@ -220,30 +221,12 @@ def modules_for(sources: list[Source], entries: list[dict[str, Any]]) -> list[Ch
     ]
 
 
-def drift_counts(entries: list[dict[str, Any]]) -> Counter[str]:
-    """The drift ledger: places where the Rust is translated but can behave differently from Python.
-
-    The core reports them as `info` diagnostics (overflow, ordering, repr, floor division, Unicode
-    slicing, ...); if it exports `DRIFT_CODES` only those codes count, else every info diagnostic.
-    """
-    try:
-        codes = getattr(get_core(), "DRIFT_CODES", None)
-    except InternalError:
-        codes = None
-    return Counter(
-        d["code"]
-        for e in entries
-        for d in e["diagnostics"]
-        if (d["code"] in codes if codes is not None else d["severity"] == "info")
-    )
-
-
 def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    drift = drift_counts(entries)
     stats = Counter()
     for e in entries:
         stats.update(e["stats"])
     sev = Counter(d["severity"] for e in entries for d in e["diagnostics"])
+    drift = Counter(d["code"] for e in entries for d in e["drift"])
     status = Counter(e["status"] for e in entries)
     return {
         "files": len(entries),
@@ -260,7 +243,8 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "needs_review_count": sum(t["needs_review"] for e in entries for t in e["todos"]),
         "error_count": sev["error"],
         "warning_count": sev["warning"],
-        "drift_total": sum(drift.values()),
+        # where the Rust may differ from the Python even when it compiles (PY2RS041..PY2RS049)
+        "drift_count": sum(drift.values()),
         "drift_by_code": dict(sorted(drift.items())),
     }
 
@@ -426,12 +410,18 @@ def coverage_markdown(doc: dict[str, Any]) -> str:
         f"| models without a TODO | {t['models_no_todo']} / {t['models_total']} |",
         f"| open TODOs | {t['todo_count']} |",
         f"| TODOs patched | {t['todos_patched']} |",
-        f"| semantic drift notes (translated, may behave differently) | {t['drift_total']} |",
         f"| TODOs needing review | {t['needs_review_count']} |",
+        f"| drift notes (Rust may behave differently from Python, even if it compiles) | {t['drift_count']} |",
     ]
     if doc["todos_by_construct"]:
         lines += ["", "| construct | open TODOs |", "|---|---:|"]
         lines += [f"| {k} | {v} |" for k, v in doc["todos_by_construct"].items()]
+    if t["drift_by_code"]:
+        codes = getattr(get_core(), "DIAGNOSTIC_CODES", {})
+        lines += ["", "| drift code | places | what may differ |", "|---|---:|---|"]
+        for code, n in t["drift_by_code"].items():
+            what = codes.get(code, "").removeprefix("Drift: ").replace("|", "\\|")
+            lines.append(f"| {code} | {n} | {what} |")
     return "\n".join(lines) + "\n"
 
 

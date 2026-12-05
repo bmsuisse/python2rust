@@ -16,14 +16,17 @@ from typing import Any
 import jsonschema
 import pytest
 
-# Tests run against the bundled stub when python2rust.core is absent; the real core always wins.
-os.environ["PYTHON2RUST_ALLOW_STUB"] = "1"
-# Fast tests: no default crate table (utoipa & co. are only exercised in tests/test_default_deps.py).
-os.environ["PYTHON2RUST_NO_DEFAULT_DEPS"] = "1"
-
 # Every CLI run happens in this scratch directory, so a default --project never pollutes the repo.
 SCRATCH_CWD = tempfile.mkdtemp(prefix="python2rust-tests-")
 atexit.register(shutil.rmtree, SCRATCH_CWD, ignore_errors=True)
+# One cache dir for the whole session: the materialised python2rust-rt crate lives in it and one
+# cargo target dir is shared by every cargo-running test, so dependencies compile once and
+# ~/.cache is never touched.
+CACHE_HOME = tempfile.mkdtemp(prefix="python2rust-tests-cache-")
+atexit.register(shutil.rmtree, CACHE_HOME, ignore_errors=True)
+os.environ["XDG_CACHE_HOME"] = CACHE_HOME
+SHARED_TARGET = str(Path(CACHE_HOME) / "target")
+os.environ["PYTHON2RUST_TARGET_DIR"] = SHARED_TARGET
 
 CLEAN = "X: int = 1\n\n\ndef add(a: int, b: int) -> int:\n    return a + b\n"
 # getattr with a computed name has no static Rust form: always a TODO, in any core version.
@@ -53,6 +56,12 @@ def run_cli(*args: str, input: str | None = None, env: dict[str, str] | None = N
         timeout=120,
     )
     return Run(proc.returncode, proc.stdout, proc.stderr)
+
+
+@pytest.fixture(scope="session")
+def target_dir() -> str:
+    """The cargo target dir shared by every cargo-running test (also the CLI's, via the env)."""
+    return SHARED_TARGET
 
 
 @pytest.fixture

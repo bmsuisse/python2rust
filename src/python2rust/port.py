@@ -205,8 +205,13 @@ class CrateWorkspace:
         for f, u in zip(self.files, units, strict=True):
             clean = ladder._strip(u.module.rust).splitlines()
             for n, line in enumerate(clean, 1):
-                if ladder._STUB_CALL.search(line) and (fn := u.fn_of(n)):
+                if not ladder._STUB_CALL.search(line):
+                    continue
+                if (fn := u.fn_of(n)) and any(i["name"] == fn for i in f.funcs.values()):
                     todos[f"{f.display}::{fn}"] += 1
+                else:  # an item-level TODO: no function body to repair, but never "converged"
+                    where = f"{f.display}: item-level todo!() at Rust line {n}; fix it with `apply`"
+                    report.unattributed.append(loop.Err("TODO", where, n))
         for key in sorted(set(errors) | set(todos)):
             failure = self._failure(key, errors.get(key, []), todos.get(key, 0))
             if failure is not None:
@@ -433,8 +438,11 @@ def port_doc(
     notes: list[str], crate: str, backend: agents.Backend | None, strong: agents.Backend | None, dry_run: bool,
 ) -> tuple[dict[str, Any], int]:  # fmt: skip
     rep = result.report
-    todos_left = sum(f.todos for f in rep.failures.values())
-    compile_errors = sum(len(f.errors) for f in rep.failures.values()) + len(rep.unattributed)
+    item_todos = sum(e.code == "TODO" for e in rep.unattributed)
+    todos_left = sum(f.todos for f in rep.failures.values()) + item_todos
+    compile_errors = (
+        sum(len(f.errors) for f in rep.failures.values()) + len(rep.unattributed) - item_todos
+    )
     if result.status == "converged":
         code = EXIT_OK
     elif compile_errors:

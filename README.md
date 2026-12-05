@@ -16,10 +16,12 @@ to an agent as a precise, machine-readable task.
 
 </div>
 
-> **Work in progress, not released yet.** The command line, JSON contracts, MCP server, agent docs and CI are in
-> place. The translator core (typed IR, models and pure functions, `utoipa` schemas, source maps) is being built and
-> is **not in this snapshot**, so `translate` currently reports that no core is installed (exit code 3) instead of
-> producing Rust. Nothing is published to PyPI yet.
+> **Alpha, work in progress, not yet on PyPI.** The translator core is in this snapshot: Pydantic models, dataclasses,
+> enums, typed synchronous functions, exceptions (`try`/`except`/`raise`) and basic `async`/`await` translate, with
+> `utoipa` schemas, source maps and a checked-output runtime crate. Classes, most of the async library
+> (`gather`, tasks, locks), cross-file imports and most third-party libraries are still explicit `todo!()`s
+> (`python2rust constructs` lists exactly what is covered). Verification by running Python against the Rust output,
+> the `port` repair loop and the `init`/`plan`/`next` agent flow are being built next.
 
 ## Start here: tell your agent
 

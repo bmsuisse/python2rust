@@ -98,25 +98,32 @@ OpenAPI document against the Python one (stable `PY2RS-C###` codes, exit 0 ident
 {"schema_version": 1, "command": "translate", "version": "0.1.0", "ok": false,
  "summary": {"files": 1, "files_clean": 0, "files_with_todos": 1, "files_failed": 0,
              "functions_total": 2, "functions_clean": 1, "models_total": 1, "models_clean": 1,
-             "todo_count": 1, "needs_review_count": 0, "error_count": 0, "warning_count": 1},
+             "todo_count": 1, "needs_review_count": 0, "error_count": 0, "warning_count": 1,
+             "drift_count": 1, "drift_by_code": {"PY2RS041": 1}},
  "files": [{"file": "shop.py", "status": "todo", "rust_path": "out/shop.rs", "rust": null,
             "stats": {"functions_total": 2, "functions_clean": 1, "models_total": 1, "models_clean": 1, "todo_count": 1},
-            "diagnostics": [{"code": "PY2RS005", "severity": "warning", "message": "...", "file": "shop.py",
-                             "line": 6, "col": 0, "construct": "function-body", "hint": "..."}],
-            "todos": [], "notes": [], "error": null}]}
+            "diagnostics": [{"code": "PY2RS019", "severity": "warning", "message": "...", "file": "shop.py",
+                             "line": 15, "col": 11, "construct": "call to unknown function getattr()", "hint": null}],
+            "todos": [], "patches": [], "notes": [], "error": null,
+            "drift": [{"code": "PY2RS041", "file": "shop.py", "line": 9,
+                       "message": "Drift: int is i64 while Python ints are unbounded; ...",
+                       "construct": "i64 arithmetic"}]}]}
 ```
+`drift` is the drift ledger: places where the Rust compiles but may behave differently from the
+Python (PY2RS041..PY2RS049: overflow, float formatting, strict deserialisation, panics instead of
+exceptions, ...). A clean, compiling file can still have drift notes: read them before trusting it.
 `status` is `clean | todo | error | internal_error`. Without `-o`, `rust` holds the source inline and
-`rust_path` is null. Diagnostic codes are `PY2RS<NNN>`; `python2rust explain PY2RS005` says what a code
+`rust_path` is null. Diagnostic codes are `PY2RS<NNN>`; `python2rust explain PY2RS019` says what a code
 means, why, the typical fix and a before/after example.
 
 `todos --json` (schema `todos`): `{"count": N, "todos": [...], "failed_files": [...]}`; each todo, the unit of work for one agent:
 ```json
-{"id": "T1", "code": "PY2RS005", "file": "shop.py", "line": 6, "kind": "function-body",
- "python_snippet": "def get(o, name: str):\n    return getattr(o, name)",
- "rust_context": "pub fn get(o: (), name: String) -> () {", "rust_line": 8,
+{"id": "teb7ba511", "code": "PY2RS019", "file": "shop.py", "line": 15, "kind": "stmt",
+ "python_snippet": "getattr(o, name)",
+ "rust_context": "pub fn get(o: Item, name: String) -> String {\n    todo!(\"python2rust teb7ba511 PY2RS019: call to unknown function getattr() at shop.py:15\");\n}", "rust_line": 18,
  "needs_review": false, "review_reason": null,
  "rust_file": "out/shop.rs", "hint": "translate by hand from the python snippet",
- "instruction": "Replace the todo!() for T1 (function-body, PY2RS005) at out/shop.rs:8 with Rust that does what the Python at shop.py:6 does. Hint from the translator: ... Edit only that span (plus `use` lines); keep every signature, name and the rest of the file unchanged. ... Then run `python2rust check` on the Rust file and make sure no new compile error appears."}
+ "instruction": "Fix teb7ba511 (stmt, PY2RS019): write Rust that does what the Python at shop.py:15 does, to replace the todo!() at out/shop.rs:18. Do not edit the generated file. Submit only the replacement for that todo!() with `python2rust apply teb7ba511 --patch FILE` ... keep signatures; take types and helper names from rust_context."}
 ```
 `instruction` is the exact task text: follow it literally. `--jsonl` prints one such object per line.
 
@@ -127,7 +134,7 @@ means, why, the typical fix and a before/after example.
            "errors_by_category": {"type-mismatch": 1},
            "diagnostics": [{"file": "shop.py", "rust_file": "src/m000.rs", "rust_line": 8, "rust_col": 5,
                             "code": "E0308", "category": "type-mismatch", "message": "mismatched types",
-                            "python_line": 6, "mapped_by": "todo", "todo_id": "T1"}]}}
+                            "python_line": 15, "mapped_by": "source_map", "todo_id": "teb7ba511"}]}}
 ```
 `skipped` means cargo is not installed: the code was NOT compiled; say so, do not report success.
 `failed` means cargo itself failed (offline cache, bad `--deps-from`); read `reason`. Categories:
@@ -136,7 +143,7 @@ mutability, type-annotations-needed, lifetime, wrong-arg-count, no-such-field, a
 Crate imports show as `unresolved-import` unless you pass `--deps-from Cargo.toml`.
 
 Other commands: `coverage PATH... --json` (corpus metrics, plus a markdown table), `constructs`
-(supported / partial / planned / todo-by-design constructs), `doctor --json` (python, core, rustfmt, cargo,
+(the core's own list: supported / partial / todo constructs with their PY2RS codes), `doctor --json` (python, core, rustfmt, cargo,
 config), `schema`, `skill`, `mcp` (stdio MCP server, needs `python2rust[mcp]`).
 
 ## Configuration
@@ -150,19 +157,27 @@ config and re-translate rather than patching every file.
 
 ```text
 $ cat shop.py
-MAX: int = 10
+from dataclasses import dataclass
+
+
+@dataclass
+class Item:
+    id: int
+    title: str
+
 
 def add(a: int, b: int) -> int:
     return a + b
 
-def get(o, name: str):
+
+def get(o: Item, name: str) -> str:
     return getattr(o, name)
 
-$ python2rust todos shop.py -o out --json --quiet    # exit 1: one todo, T1 = function `get`
-$ cat -n out/shop.rs                                  # line 8 is the todo!() named by rust_line
-     7  pub fn get(o: (), name: String) -> () {
-     8      todo!("python2rust: get at shop.py:6")
-     9  }
+$ python2rust todos shop.py -o out --json --quiet    # exit 1: one todo, teb7ba511 = function `get`
+$ cat -n out/shop.rs                                  # line 18 is the todo!() named by rust_line
+    17  pub fn get(o: Item, name: String) -> String {
+    18      todo!("python2rust teb7ba511 PY2RS019: call to unknown function getattr() at shop.py:15");
+    19  }
 ```
 Read `python_snippet` (`getattr` with a computed name): no static Rust form, so decide with the
 caller which attributes are valid and write a `match`:

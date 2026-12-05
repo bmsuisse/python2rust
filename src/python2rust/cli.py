@@ -582,7 +582,8 @@ def _summary_line(doc: dict[str, Any]) -> str:
     return (
         f"{s['files']} file(s): {s['files_clean']} clean, {s['files_with_todos']} with open TODOs, "
         f"{s['files_failed']} failed; {s['todo_count']} open TODO(s) ({s['todos_patched']} patched), "
-        f"{s['error_count']} error(s), {s['warning_count']} warning(s)"
+        f"{s['error_count']} error(s), {s['warning_count']} warning(s), "
+        f"{s['drift_count']} drift note(s)"
     )
 
 
@@ -723,7 +724,11 @@ def cmd_verify(args: argparse.Namespace) -> Outcome:
                     else ""
                 )
             )
-    note = f"verify --level {args.level}: {s['functions_total']} function(s), check-clean {s['functions_check_clean']}, failing {s['failing_functions']}"
+    note = (
+        f"verify --level {args.level}: {s['functions_total']} function(s), "
+        f"check-clean {s['functions_check_clean']}, failing {s['failing_functions']}, "
+        f"{s['drift_count']} drift note(s)"
+    )
     if args.level == "equiv" and s.get("equivalent_by_rules") is not None:
         note += (
             f"; equivalent by rules {s['equivalent_by_rules']}, "

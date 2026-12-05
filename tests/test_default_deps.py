@@ -7,24 +7,39 @@ import shutil
 import pytest
 
 from python2rust import check
+from python2rust.core import runtime_source
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 
 
 def test_default_table_has_the_expected_crates():
     deps, _ = check.default_dependencies()
-    assert {"serde", "serde_json", "indexmap", "utoipa"} <= set(deps)
+    assert {"serde", "serde_json", "indexmap", "utoipa", "chrono", "uuid", "python2rust-rt"} <= set(
+        deps
+    )
     assert deps["serde"]["features"] == ["derive"]
     assert {"uuid", "chrono", "indexmap", "axum_extras"} <= set(deps["utoipa"]["features"])
 
 
-def test_runtime_crate_is_included_only_when_it_exists(tmp_path, monkeypatch):
+def test_runtime_crate_is_written_from_the_installed_package(tmp_path, monkeypatch):
+    """No repo checkout is needed: the crate comes from the rt_lib.rs inside the package."""
+    monkeypatch.delenv("PYTHON2RUST_RT_PATH", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    crate = check.runtime_crate_path()
+    assert crate is not None and crate.is_relative_to(tmp_path)
+    assert (crate / "src" / "lib.rs").read_text(encoding="utf-8") == runtime_source()
+    assert 'name = "python2rust-rt"' in (crate / "Cargo.toml").read_text(encoding="utf-8")
+    deps, notes = check.default_dependencies()
+    assert deps["python2rust-rt"] == {"path": str(crate)} and notes == []
+    assert check.runtime_crate_path() == crate  # idempotent
+
+
+def test_runtime_crate_env_override_wins_only_when_it_holds_a_crate(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("PYTHON2RUST_RT_PATH", str(tmp_path))
-    deps, notes = check.default_dependencies()
-    assert "python2rust-rt" not in deps or check.runtime_crate_path() is not None
+    assert check.runtime_crate_path() != tmp_path  # no Cargo.toml there: fall back to the bundled
     (tmp_path / "Cargo.toml").write_text('[package]\nname = "python2rust-rt"\nversion = "0.1.0"\n')
-    deps, notes = check.default_dependencies()
-    assert deps["python2rust-rt"] == {"path": str(tmp_path)} and notes == []
+    assert check.runtime_crate_path() == tmp_path
 
 
 def test_deps_from_overrides_the_defaults(tmp_path, monkeypatch):
@@ -77,14 +92,3 @@ def test_target_dir_is_per_dependency_table_with_an_env_override(tmp_path, monke
     assert a != b and a == check._cache_dir({"serde": "1"}) and a.is_relative_to(tmp_path)
     monkeypatch.setenv(check.TARGET_DIR_ENV, str(tmp_path / "mine"))
     assert check._cache_dir({"serde": "1"}) == tmp_path / "mine"
-
-
-def test_runtime_crate_is_found_in_package_data(tmp_path, monkeypatch):
-    monkeypatch.delenv("PYTHON2RUST_RT_PATH", raising=False)
-    fake_here = tmp_path / "pkg"
-    (fake_here / "data" / "rt").mkdir(parents=True)
-    (fake_here / "data" / "rt" / "Cargo.toml").write_text(
-        '[package]\nname = "python2rust-rt"\nversion = "0.1.0"\n'
-    )
-    monkeypatch.setattr(check, "__file__", str(fake_here / "check.py"))
-    assert check.runtime_crate_path() == fake_here / "data" / "rt"
