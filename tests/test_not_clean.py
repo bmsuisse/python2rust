@@ -31,7 +31,7 @@ def test_every_not_clean_item_blocks_when_nothing_replaced_it():
     assert unhealed_not_clean(entry(), "") == ["a", "b"]
 
 
-def test_an_item_holding_a_patched_todo_is_healed():
+def test_an_item_with_its_own_todo_is_reported_as_a_todo_not_twice():
     smap = [
         {"rust_line": 1, "py_file": "m.py", "py_line": 1, "py_end_line": 2, "item": "a"},
         {"rust_line": 6, "py_file": "m.py", "py_line": 5, "py_end_line": 6, "item": "b"},
@@ -40,7 +40,11 @@ def test_an_item_holding_a_patched_todo_is_healed():
         {"id": "t1", "rust_line": 2, "state": "patched"},
         {"id": "t2", "rust_line": 7, "state": "open"},
     ]
-    assert unhealed_not_clean(entry(source_map=smap, todos=todos), "") == ["b"]  # `a` was patched
+    assert (
+        unhealed_not_clean(entry(source_map=smap, todos=todos), "") == []
+    )  # `a` patched, `b` open
+    only_patched = [{"id": "t1", "rust_line": 2, "state": "patched"}]
+    assert unhealed_not_clean(entry(source_map=smap, todos=only_patched), "") == ["b"]
 
 
 def test_a_function_body_patch_heals_the_function_of_that_name():

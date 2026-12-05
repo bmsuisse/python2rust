@@ -155,7 +155,8 @@ def texts_of(sources: list[Any]) -> dict[str, str]:
 
 
 def unhealed_not_clean(entry: dict[str, Any], python: str) -> list[str]:
-    """The items the core counts not clean, minus those an accepted patch has since replaced.
+    """The items the core counts not clean, minus those with a TODO of their own (reported as `todo`)
+    and those an accepted patch has since replaced.
 
     The core cannot see patches: after a stored fix replaces a TODO, its item is still listed.
     An item is healed when a patched TODO sits in it (found through the source map) or a
@@ -167,7 +168,8 @@ def unhealed_not_clean(entry: dict[str, Any], python: str) -> list[str]:
     healed: set[str] = set()
     smap = sorted(entry.get("source_map") or [], key=lambda e: e["rust_line"])
     for t in entry["todos"]:
-        if t.get("state") == "patched" and smap and (hit := map_line(smap, t["rust_line"])):
+        # a patched TODO healed its item; an open one is already reported as a `todo` finding
+        if smap and (hit := map_line(smap, t["rust_line"])):
             healed.add(str(hit.get("item") or ""))
     names = py_function_ids(python)
     for p in entry.get("patches", ()):
