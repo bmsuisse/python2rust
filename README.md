@@ -52,6 +52,50 @@ translate  ->  todos  ->  fix each todo!() from its python_snippet + rust_contex
 [AGENTS.md](AGENTS.md) holds the rules (never edit generated files blindly, always check, escalate
 review items). [docs/AGENT_WORKFLOW.md](docs/AGENT_WORKFLOW.md) is the short version.
 
+### Start a port: a prompt for your agent
+
+Paste this into Claude Code, Codex or any coding agent that can run shell commands. Replace the
+three values in angle brackets first.
+
+````text
+You are porting a typed Python codebase to Rust with python2rust. Work in small, checked steps.
+
+Setup
+- Python source: <path/to/python/src>. Rust target crate: <path/to/rust/crate> (create it with
+  `cargo new --lib` if missing; add the dependencies python2rust reports as unresolved).
+- Run `uvx python2rust doctor --json` and `uvx python2rust skill` first. Read the skill: it has the exact
+  JSON contracts. Never guess a command; `uvx python2rust --help` lists them.
+
+Plan
+1. Measure: `uvx python2rust coverage <python src> --json`. Pick the smallest module with the highest share
+   of clean functions. Port in this order: models and enums, pure functions, async services, HTTP routes.
+2. Translate one module: `uvx python2rust translate <module.py> -o <rust crate>/src/ --json`.
+3. List the work: `uvx python2rust todos <module.py> -o <rust crate>/src/ --json`. Each item has the Python
+   snippet, the Rust context and an instruction.
+4. Fix every `todo!()` by hand from its snippet. Edit only the `todo!()` span, keep the surrounding
+   generated code, and keep behaviour identical to the Python (error cases, defaults, order of checks).
+5. Verify: `uvx python2rust check <rust crate>/src/ --deps-from <rust crate>/Cargo.toml --json`, then
+   `cargo test`. Fix by category until both pass. Do not silence errors with `unwrap()`, `as any`-style
+   escapes or `#[allow]`.
+6. Port the Python tests for the module and make them pass against the Rust code.
+7. Commit one module at a time, then repeat from step 1.
+
+Rules
+- Items marked `needs_review: true` (auth, tokens, SQL writes, outbound HTTP, crypto, permissions) must be
+  listed in your final report for a human to review. Do not mark them done yourself.
+- If python2rust emits a wrong translation (not just a TODO), do not hand-patch it quietly: write the
+  Python snippet, the wrong Rust and the correct Rust into `PYTHON2RUST_FEEDBACK.md` so the tool can be
+  fixed.
+- Never delete the Python original until the Rust version passes the ported tests.
+- Stop and ask when the Python behaviour is unclear or relies on dynamic features (`getattr`, `**kwargs`
+  forwarding, monkeypatching).
+
+Report at the end: modules ported, tests passing, the review list, the feedback file, and what is left.
+````
+
+For a web framework port (FastAPI to Axum), add: "Port routes after their models, keep every status
+code, path and response model, and compare the generated OpenAPI with the original."
+
 ### MCP server
 
 `pip install 'python2rust[mcp]'`, then register `python2rust mcp` (stdio) with your MCP client. Tools:
