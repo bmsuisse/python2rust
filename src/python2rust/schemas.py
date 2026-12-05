@@ -65,6 +65,24 @@ _DEFS: dict[str, Any] = {
             },
         }
     ),
+    "drift_entry": _obj(
+        {
+            "code": {"type": "string", "pattern": "^PY2RS04[1-79]$"},
+            "file": {"type": "string"},
+            "line": _INT,
+            "message": {"type": "string"},
+            "construct": _STR_OR_NULL,
+        }
+    ),
+    "source_map_entry": _obj(
+        {
+            "rust_line": _INT,
+            "py_file": {"type": "string"},
+            "py_line": _INT,
+            "py_end_line": _INT,
+            "item": {"type": "string"},
+        }
+    ),
     "stats": _obj(
         {
             k: _INT
@@ -87,6 +105,11 @@ _DEFS: dict[str, Any] = {
             "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
             "todos": {"type": "array", "items": {"$ref": "#/$defs/todo"}},
             "patches": {"type": "array", "items": {"$ref": "#/$defs/patch_report"}},
+            "drift": {
+                "type": "array",
+                "items": {"$ref": "#/$defs/drift_entry"},
+                "description": "Drift ledger: where the Rust may behave differently from the Python.",
+            },
             "notes": {"type": "array", "items": {"type": "string"}},
             "error": _STR_OR_NULL,
         }
@@ -115,6 +138,8 @@ _DEFS: dict[str, Any] = {
             "needs_review_count": _INT,
             "error_count": _INT,
             "warning_count": _INT,
+            "drift_count": {**_INT, "description": "Entries in the drift ledger (PY2RS041..049)."},
+            "drift_by_code": {"type": "object", "additionalProperties": _INT},
         }
     ),
     "check_error": _obj(
@@ -351,20 +376,22 @@ SCHEMAS: dict[str, dict[str, Any]] = {
     "constructs": _head(
         "constructs",
         {
-            "source": {"enum": ["core", "fallback"]},
-            "note": {"type": "string"},
             "constructs": {
                 "type": "array",
                 "items": _obj(
                     {
                         "id": {"type": "string"},
-                        "description": {"type": "string"},
+                        "name": {"type": "string"},
                         "status": {
-                            "type": "string",
-                            "description": "As reported by the core; `unknown` when it reports none.",
+                            "enum": ["supported", "partial", "todo"],
+                            "description": "partial: a subset; todo: always an explicit TODO.",
                         },
                         "phase": {"type": "string"},
-                        "note": {"type": "string"},
+                        "codes": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "The PY2RS codes this construct can produce.",
+                        },
                     }
                 ),
             },

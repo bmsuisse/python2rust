@@ -6,7 +6,6 @@ The CLI and the MCP server both call these, so they always return the same docum
 from __future__ import annotations
 
 import dataclasses
-import inspect
 import json
 from collections import Counter
 from pathlib import Path
@@ -42,15 +41,23 @@ def error_doc(kind: str, message: str, **extra: Any) -> dict[str, Any]:
     }
 
 
-def load_config(path: str | None) -> Any:
-    if path is None:
-        return None
-    try:
-        return get_core().load_config(path)
-    except FileNotFoundError:
-        raise UsageError(f"config file does not exist: {path}") from None
-    except Exception as exc:
-        raise UsageError(f"invalid config {path}: {exc}") from exc
+def load_config(path: str | None, *, fmt: bool = True) -> Any:
+    """The core's Config for `path` (None: the core's defaults, represented as None).
+
+    The core takes rustfmt from `Config.format`, so `--no-fmt` (`fmt=False`) is applied here.
+    """
+    core = get_core()
+    config = None
+    if path is not None:
+        try:
+            config = core.load_config(path)
+        except FileNotFoundError:
+            raise UsageError(f"config file does not exist: {path}") from None
+        except Exception as exc:
+            raise UsageError(f"invalid config {path}: {exc}") from exc
+    if not fmt:
+        config = dataclasses.replace(config if config is not None else core.Config(), format=False)
+    return config
 
 
 def rust_path_for(rel: str) -> str:
@@ -89,26 +96,10 @@ def _handoff(todo: dict[str, Any], rust_file: str | None, hint: str | None) -> d
     return {**todo, "rust_file": rust_file, "hint": hint, "instruction": " ".join(steps)}
 
 
-def _call_core(source: str, display: str, config: Any, fmt: bool) -> tuple[Any, list[str]]:
-    core = get_core()
-    kwargs: dict[str, Any] = {}
-    notes: list[str] = []
-    if not fmt:
-        params = inspect.signature(core.translate_source).parameters
-        for name in ("fmt", "format"):
-            if name in params:
-                kwargs[name] = False
-                break
-        else:
-            notes.append("--no-fmt ignored: this core does not expose a formatting switch")
-    return core.translate_source(source, display, config, **kwargs), notes
-
-
 def translate_one(
     src: Source,
     config: Any,
     *,
-    fmt: bool = True,
     store: PatchStore | None = None,
     skip: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
@@ -128,6 +119,7 @@ def translate_one(
         diagnostics=[],
         todos=[],
         patches=[],
+        drift=[],
         notes=[],
         error=None,
     )
@@ -136,7 +128,7 @@ def translate_one(
         entry["error"] = src.read_error
         return entry
     try:
-        result, entry["notes"] = _call_core(src.text, src.display, config, fmt)
+        result = get_core().translate_source(src.text, src.display, config)
     except SyntaxError as exc:
         entry["error"] = f"syntax error: {exc}"
         return entry
@@ -164,6 +156,11 @@ def translate_one(
         )
     entry["rust"], entry["source_map"] = rust, smap
     entry["diagnostics"], entry["todos"] = diags, todos
+    # the drift ledger: where the Rust may behave differently from the Python (info diagnostics)
+    entry["drift"] = sorted(
+        (dict(d) for d in getattr(result, "drift", ())),
+        key=lambda d: (d["line"], d["code"], d["message"]),
+    )
     open_todos = sum(t["state"] == "open" for t in todos)
     entry["stats"] = {**dict.fromkeys(STAT_KEYS, 0), **result.stats, "todo_count": open_todos}
     has_error = any(d["severity"] == "error" for d in diags)
@@ -216,6 +213,7 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
     for e in entries:
         stats.update(e["stats"])
     sev = Counter(d["severity"] for e in entries for d in e["diagnostics"])
+    drift = Counter(d["code"] for e in entries for d in e["drift"])
     status = Counter(e["status"] for e in entries)
     return {
         "files": len(entries),
@@ -232,6 +230,9 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
         "needs_review_count": sum(t["needs_review"] for e in entries for t in e["todos"]),
         "error_count": sev["error"],
         "warning_count": sev["warning"],
+        # where the Rust may differ from the Python even when it compiles (PY2RS041..PY2RS049)
+        "drift_count": sum(drift.values()),
+        "drift_by_code": dict(sorted(drift.items())),
     }
 
 
@@ -396,10 +397,17 @@ def coverage_markdown(doc: dict[str, Any]) -> str:
         f"| open TODOs | {t['todo_count']} |",
         f"| TODOs patched | {t['todos_patched']} |",
         f"| TODOs needing review | {t['needs_review_count']} |",
+        f"| drift notes (Rust may behave differently from Python, even if it compiles) | {t['drift_count']} |",
     ]
     if doc["todos_by_construct"]:
         lines += ["", "| construct | open TODOs |", "|---|---:|"]
         lines += [f"| {k} | {v} |" for k, v in doc["todos_by_construct"].items()]
+    if t["drift_by_code"]:
+        codes = getattr(get_core(), "DIAGNOSTIC_CODES", {})
+        lines += ["", "| drift code | places | what may differ |", "|---|---:|---|"]
+        for code, n in t["drift_by_code"].items():
+            what = codes.get(code, "").removeprefix("Drift: ").replace("|", "\\|")
+            lines.append(f"| {code} | {n} | {what} |")
     return "\n".join(lines) + "\n"
 
 
@@ -416,9 +424,9 @@ def run_translate(
     `project` is the directory whose `.python2rust/patches/` overlay is applied (None: no overlay).
     """
     get_core()  # a missing core is exit 3, not a per-file failure
-    config = load_config(config_path)
+    config = load_config(config_path, fmt=fmt)
     store = PatchStore(project) if project is not None else None
     try:
-        return [translate_one(s, config, fmt=fmt, store=store, skip=skip) for s in sources]
+        return [translate_one(s, config, store=store, skip=skip) for s in sources]
     except ImportError as exc:  # the core itself is broken
         raise InternalError(f"cannot load the translator core: {exc}") from exc

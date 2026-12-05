@@ -91,21 +91,22 @@ def test_collect_rejects_colliding_outputs(tmp_path):
         inputs.check_rel_collisions(sources)
 
 
-def test_no_fmt_note_when_core_has_no_switch():
-    [entry] = ops.run_translate([src("a")], None, fmt=False)
-    assert entry["notes"] and "no-fmt" in entry["notes"][0]
-
-
-def test_no_fmt_is_forwarded_when_core_supports_it():
-    calls = []
+def test_no_fmt_sets_config_format_false():
+    """`--no-fmt` is Config.format = False: the core owns formatting, nothing is probed."""
+    seen = []
     core = make_core()
     original = core.translate_source
-
-    def with_fmt(source, path="<string>", config=None, fmt=True):
-        calls.append(fmt)
-        return original(source, path, config)
-
-    core.translate_source = with_fmt
+    core.translate_source = lambda s, p="<string>", c=None: (seen.append(c), original(s, p, c))[1]
     _core.set_core(core)
-    [entry] = ops.run_translate([src("a")], None, fmt=False)
-    assert calls == [False] and entry["notes"] == []
+    ops.run_translate([src("a")], None, fmt=False)
+    ops.run_translate([src("a")], None)
+    assert [c.format for c in seen[:1]] == [False] and seen[1] is None
+
+
+def test_no_fmt_overrides_a_config_file_that_enables_formatting(tmp_path):
+    cfg = tmp_path / "c.toml"
+    cfg.write_text("format = true\nint_overflow = 'wrapping'\n", encoding="utf-8")
+    _core.set_core(None)
+    config = ops.load_config(str(cfg), fmt=False)
+    assert config.format is False and config.int_overflow == "wrapping"  # the rest is untouched
+    assert ops.load_config(str(cfg)).format is True
