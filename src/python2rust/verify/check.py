@@ -124,7 +124,9 @@ VETTED_CRATES = frozenset(
         "rand", "async-trait", "futures", "axum", "hyper", "reqwest", "sqlx", "python2rust-rt",
     }
 )  # fmt: skip
-ALLOW_UNVETTED_DEFAULT: bool = False  # the CLI sets it from --allow-unvetted-deps (module-wide opt-in)
+ALLOW_UNVETTED_DEFAULT: bool = (
+    False  # the CLI sets it from --allow-unvetted-deps (module-wide opt-in)
+)
 _OPT_IN = "pass --allow-unvetted-deps to accept it, or list the crate under [deps] allow in python2rust.toml"
 
 
