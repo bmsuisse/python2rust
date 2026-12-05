@@ -1,7 +1,7 @@
 """Whole programs: translate, build with cargo, run, and diff stdout with CPython.
 
 Each program in tests/data/programs ends with a module-level call that runs it. The Rust side calls
-`py2rs_module_init()` when the translation has one (the import-time statements), else `main()`.
+`py2rs_main()` (import-time code, then the main guard) when the translation has one, else `main()`.
 A program may differ from CPython only if the translation says so: a TODO that the run reaches,
 or drift that keeps its items out of the clean counts. KNOWN_FAILING programs are strict xfails
 until their fix lands.
@@ -24,28 +24,20 @@ from python2rust.core.diagnostics import UNENFORCED
 
 PROGRAMS = DATA / "programs"
 # program -> the review item whose fix makes it match (strict xfail until then)
-KNOWN_FAILING: dict[str, str] = {
-    "r3_n01_order": "S3",
-    "r3_n05_closures": "S4 comprehension lambdas",
-    "r3_n07_exc": "S2/other",
-    "r3_n08_globals": "S4 module list mutation",
-    "r3_n09_reassign": "S4 reassigned module value",
-    "r3_n10_lazy": "S3",
-    "r3_n11_modloop": "S4 module loop",
-    "r3_n14_latebind": "S4",
-    "r3_n21_stub_unreached": "S5",
-    "r3_n22_custom_exc_init": "S4 taint",
-    "r3_p01_models": "other",
-    "r3_p05_wire": "S4 wire name",
-    "r3_p06_schema": "other",
-}
+KNOWN_FAILING: dict[str, str] = {}
+
+
+class CompileFailure(Exception):
+    """The generated crate does not compile (allowed only when the translation says why)."""
 
 
 def entry_points(rust: str) -> list[tuple[str, bool]]:
-    """The calls that run the translated program (name, is async), in order."""
-    names = ("py2rs_module_init", "py2rs_main_block")
-    found = [(n, bool(m[1])) for n in names if (m := re.search(rf"pub (async )?fn {n}\(\)", rust))]
-    return found or [("main", bool(re.search(r"pub async fn main\(\)", rust)))]
+    """The call that runs the translated program (name, is async): `py2rs_main()` when the module
+    has import-time code or a main guard, else `main()`."""
+    found = re.search(r"pub (async )?fn py2rs_main\(\)", rust)
+    if found:
+        return [("py2rs_main", bool(found[1]))]
+    return [("main", bool(re.search(r"pub async fn main\(\)", rust)))]
 
 
 def run_rust(name: str, rust: str, work: Path, target: Path) -> tuple[list[str], str]:
@@ -79,9 +71,8 @@ def run_rust(name: str, rust: str, work: Path, target: Path) -> tuple[list[str],
         text=True,
         check=False,
     )
-    assert done.returncode == 0 or "panicked" in done.stderr, (
-        f"{name}: cargo failed:\n{done.stderr[-2500:]}"
-    )
+    if done.returncode != 0 and "panicked" not in done.stderr:
+        raise CompileFailure(done.stderr)
     return done.stdout.splitlines(), done.stderr
 
 
@@ -101,8 +92,17 @@ def test_program_matches_cpython(
     if path.stem in KNOWN_FAILING:
         request.applymarker(pytest.mark.xfail(reason=KNOWN_FAILING[path.stem], strict=True))
     result = translate_source(path.read_text(encoding="utf-8"), path.name)
+    if not re.search(r"pub (async )?fn (py2rs_main|main)\(\)", result.rust):
+        return  # a library module: test_compile compiles it
     expected = run_python(path)
-    got, stderr = run_rust(path.stem, result.rust, tmp_path_factory.mktemp(path.stem), target_dir)
+    try:
+        got, stderr = run_rust(
+            path.stem, result.rust, tmp_path_factory.mktemp(path.stem), target_dir
+        )
+    except CompileFailure as failure:
+        # test_compile pins WHICH items may fail; here the translation must at least admit it
+        assert result.todos or result.not_clean, f"clean output does not compile:\n{failure}"
+        return
     if got == expected:
         return
     if result.todos:  # untranslated on purpose: it must be reached when the program runs

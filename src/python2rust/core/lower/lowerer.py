@@ -98,6 +98,7 @@ class Lowerer:
         self.closure_depth = (
             0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
         )
+        self.comp_vars: list[set[str]] = []  # variables of the comprehensions being lowered
         self.loop_inplace: set[str] = set()  # loop variables that the body changes in place
         self.alias_hazards: dict[
             int, tuple[str, bool]

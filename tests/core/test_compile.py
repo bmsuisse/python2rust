@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -57,23 +58,38 @@ def _enclosing_item(rust: str, line: int) -> str:
     return "\n".join(lines[start:end])
 
 
-def test_compile_errors_only_happen_in_items_with_a_todo(tmp_path: Path, target_dir: Path) -> None:
-    """A function or model that is counted clean must compile: every compiler error of a fixture
-    that has TODOs sits in an item that contains a TODO (or its unmapped-type marker)."""
-    outputs = {}
-    for py in sorted(DATA.glob("*.py")):
+ITEM_NAME = re.compile(
+    r"^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?(?:fn|struct|enum|static|const|type)\s+(\w+)"
+    r"|^\s*impl\b.*\bfor\s+(\w+)",
+    re.M,
+)
+
+
+def test_compile_errors_only_happen_in_items_that_are_not_clean(
+    tmp_path: Path, target_dir: Path
+) -> None:
+    """A function or model that is counted clean must compile: every compiler error of a fixture,
+    program or review repro sits in an item with a TODO or one the result lists as not clean."""
+    outputs: dict[str, str] = {}
+    unclean: dict[str, set[str]] = {}
+    sources = [*sorted(DATA.glob("*.py")), *sorted((DATA / "programs").glob("*.py"))]
+    for py in sources:
         if py.stem.startswith("hostile_huge"):
             continue
         r = translate_source(py.read_text(encoding="utf-8"), py.name, config_for(py.stem))
-        if r.todos:
-            outputs[py.stem] = r.rust
+        name = f"prog_{py.stem}" if py.parent.name == "programs" else py.stem
+        if r.todos or r.not_clean:
+            outputs[name], unclean[name] = r.rust, set(r.not_clean)
     errors = check_modules(outputs, tmp_path, target_dir)
     bad = []
     for name, found in errors.items():
         for err in found:
             item = _enclosing_item(outputs[name], int(err.split(":")[0]))
-            if "todo!(" not in item and "Py2rsUnmapped" not in item and "python2rust t" not in item:
-                bad.append(f"{name}:{err}")
+            m = ITEM_NAME.search(item)
+            own = (m.group(1) or m.group(2)) if m else None
+            marked = "todo!(" in item or "Py2rsUnmapped" in item or "python2rust t" in item
+            if not marked and own not in unclean[name]:
+                bad.append(f"{name}:{err} in {own}")
     assert not bad, bad[:10]
 
 

@@ -11,8 +11,8 @@ fn py2rs_todo_tb18cdb54() {
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(from = "rt::pydantic::Object<NodeWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<__NodeWire>")]
 pub struct Node {
     pub name: String,
     #[serde(default)]
@@ -20,15 +20,15 @@ pub struct Node {
 }
 
 #[derive(Deserialize)]
-struct NodeWire {
+struct __NodeWire {
     pub name: String,
     #[serde(default)]
     pub children: Vec<Node>,
 }
 
-impl From<rt::pydantic::Object<NodeWire>> for Node {
-    fn from(w: rt::pydantic::Object<NodeWire>) -> Self {
-        let NodeWire { name, children } = w.0;
+impl From<rt::pydantic::Object<__NodeWire>> for Node {
+    fn from(w: rt::pydantic::Object<__NodeWire>) -> Self {
+        let __NodeWire { name, children } = w.0;
         Node { name, children }
     }
 }
@@ -39,8 +39,8 @@ fn py2rs_todo_t41f6080e() {
     )
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(from = "rt::pydantic::Object<PageWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<__PageWire>")]
 pub struct Page {
     pub items: Vec<
         Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
@@ -48,15 +48,15 @@ pub struct Page {
 }
 
 #[derive(Deserialize)]
-struct PageWire {
+struct __PageWire {
     pub items: Vec<
         Py2rsUnmapped_T, /* python2rust t50d17990 PY2RS005: type T at schema_recursive.py:14 */
     >,
 }
 
-impl From<rt::pydantic::Object<PageWire>> for Page {
-    fn from(w: rt::pydantic::Object<PageWire>) -> Self {
-        let PageWire { items } = w.0;
+impl From<rt::pydantic::Object<__PageWire>> for Page {
+    fn from(w: rt::pydantic::Object<__PageWire>) -> Self {
+        let __PageWire { items } = w.0;
         Page { items }
     }
 }
@@ -65,4 +65,18 @@ fn py2rs_todo_t5bee23b9() {
     todo!(
         "python2rust t5bee23b9 PY2RS048: recursive or generic model Page at schema_recursive.py:13"
     )
+}
+
+pub fn py2rs_run(py2rs_main: bool) {
+    py2rs_todo_tb18cdb54();
+}
+
+static PY2RS_INIT: std::sync::Once = std::sync::Once::new();
+
+pub fn py2rs_module_init() {
+    rt::module_init(&PY2RS_INIT, || py2rs_run(false));
+}
+
+pub fn py2rs_main() {
+    rt::module_main(&PY2RS_INIT, || py2rs_run(true));
 }

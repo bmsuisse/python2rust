@@ -4,8 +4,8 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<JobWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__JobWire>")]
 pub struct Job {
     #[serde(default = "default_job_status")]
     pub status: JobStatus,
@@ -13,15 +13,15 @@ pub struct Job {
 }
 
 #[derive(Deserialize)]
-struct JobWire {
+struct __JobWire {
     #[serde(default = "default_job_status")]
     pub status: JobStatus,
     pub kind: JobKind,
 }
 
-impl From<rt::pydantic::Object<JobWire>> for Job {
-    fn from(w: rt::pydantic::Object<JobWire>) -> Self {
-        let JobWire { status, kind } = w.0;
+impl From<rt::pydantic::Object<__JobWire>> for Job {
+    fn from(w: rt::pydantic::Object<__JobWire>) -> Self {
+        let __JobWire { status, kind } = w.0;
         Job { status, kind }
     }
 }
@@ -48,20 +48,20 @@ pub fn default_job_status() -> JobStatus {
     JobStatus::Queued
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<OtherWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__OtherWire>")]
 pub struct Other {
     pub status: JobStatus,
 }
 
 #[derive(Deserialize)]
-struct OtherWire {
+struct __OtherWire {
     pub status: JobStatus,
 }
 
-impl From<rt::pydantic::Object<OtherWire>> for Other {
-    fn from(w: rt::pydantic::Object<OtherWire>) -> Self {
-        let OtherWire { status } = w.0;
+impl From<rt::pydantic::Object<__OtherWire>> for Other {
+    fn from(w: rt::pydantic::Object<__OtherWire>) -> Self {
+        let __OtherWire { status } = w.0;
         Other { status }
     }
 }

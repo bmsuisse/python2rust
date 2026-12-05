@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 /// Numeric and string limits.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(from = "rt::pydantic::Object<LimitsWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<__LimitsWire>")]
 pub struct Limits {
     /// Page size
     #[serde(default = "default_limits_top", deserialize_with = "check_limits_top")]
@@ -47,7 +47,7 @@ pub struct Limits {
 }
 
 #[derive(Deserialize)]
-struct LimitsWire {
+struct __LimitsWire {
     #[serde(default = "default_limits_top", deserialize_with = "check_limits_top")]
     pub top: i64,
     #[serde(
@@ -75,9 +75,9 @@ struct LimitsWire {
     pub count: i64,
 }
 
-impl From<rt::pydantic::Object<LimitsWire>> for Limits {
-    fn from(w: rt::pydantic::Object<LimitsWire>) -> Self {
-        let LimitsWire {
+impl From<rt::pydantic::Object<__LimitsWire>> for Limits {
+    fn from(w: rt::pydantic::Object<__LimitsWire>) -> Self {
+        let __LimitsWire {
             top,
             ratio,
             step,

@@ -6,8 +6,8 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(from = "rt::pydantic::Object<RecordWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<__RecordWire>")]
 pub struct Record {
     pub ident: uuid::Uuid,
     pub created: chrono::DateTime<chrono::Utc>,
@@ -30,7 +30,7 @@ pub struct Record {
 }
 
 #[derive(Deserialize)]
-struct RecordWire {
+struct __RecordWire {
     pub ident: uuid::Uuid,
     pub created: chrono::DateTime<chrono::Utc>,
     #[serde(default)]
@@ -46,9 +46,9 @@ struct RecordWire {
     pub names: IndexSet<String>,
 }
 
-impl From<rt::pydantic::Object<RecordWire>> for Record {
-    fn from(w: rt::pydantic::Object<RecordWire>) -> Self {
-        let RecordWire {
+impl From<rt::pydantic::Object<__RecordWire>> for Record {
+    fn from(w: rt::pydantic::Object<__RecordWire>) -> Self {
+        let __RecordWire {
             ident,
             created,
             day,

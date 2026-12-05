@@ -420,6 +420,11 @@ def _function(f: ir.Function) -> list[str]:
 
 def _const(c: ir.Const) -> list[str]:
     out = _docs(c.doc)
+    if c.kind == "cell":
+        return [
+            *out,
+            f"{c.vis}static {c.name}: std::sync::OnceLock<{c.ty.rust()}> = {expr(c.value)};",
+        ]
     if c.kind == "static_plain":
         return [*out, f"{c.vis}static {c.name}: {c.ty.rust()} = {expr(c.value)};"]
     if c.kind == "static":

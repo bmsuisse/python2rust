@@ -22,8 +22,8 @@ pub enum Rank {
     Second,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(from = "rt::pydantic::Object<ThingWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(from = "rt::pydantic::Object<__ThingWire>")]
 pub struct Thing {
     #[serde(default = "default_thing_kind")]
     pub kind: Kind,
@@ -36,7 +36,7 @@ pub struct Thing {
 }
 
 #[derive(Deserialize)]
-struct ThingWire {
+struct __ThingWire {
     #[serde(default = "default_thing_kind")]
     pub kind: Kind,
     pub rank: Rank,
@@ -47,9 +47,9 @@ struct ThingWire {
     pub choice: Option<IntOrStr>,
 }
 
-impl From<rt::pydantic::Object<ThingWire>> for Thing {
-    fn from(w: rt::pydantic::Object<ThingWire>) -> Self {
-        let ThingWire {
+impl From<rt::pydantic::Object<__ThingWire>> for Thing {
+    fn from(w: rt::pydantic::Object<__ThingWire>) -> Self {
+        let __ThingWire {
             kind,
             rank,
             state,
@@ -74,7 +74,7 @@ pub enum ThingState {
     Off,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(untagged)]
 pub enum IntOrStr {
     Int(i64),

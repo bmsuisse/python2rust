@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import ast
+import copy
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ..ir import nodes as ir
 from ..ir.rtypes import BOOL, FLOAT, INT, STR, T, peel
@@ -48,6 +49,7 @@ class Deferred:
 class Build:
     module: ir.Module
     stats: Counter[str]
+    not_clean: tuple[str, ...] = ()  # Rust names of the items counted not clean
 
 
 def looks_like_type(ctx: Ctx, node: ast.expr) -> bool:
@@ -270,13 +272,19 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)
     slots: list[ir.Item | Deferred] = []
-    for fn in (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
+    test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
+    script = Script(list(body))
+    if not test_module:
+        script = _split_script(tree, body, ctx)
+        body = script.keep
+        ctx.volatile, ctx.async_entry = script.volatile, script.async_entry
+    probes = [n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+    if script.stmts:
+        probes.append(_synthetic("py2rs_probe", [copy.deepcopy(st) for st in script.stmts], True))
+    for fn in probes:  # module values that functions or the import-time script change in place
         params = {a.arg for a in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]}
         found = analyze(fn, params)
         ctx.mutated_globals |= (found.method_mut | found.attr_mut) - params
-    test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
-    if not test_module:
-        body = _split_script(tree, body)
     prev = body[0].lineno - 1 if body else 0
     for stmt in body:
         comments = ctx.take_comments(prev, stmt.lineno)
@@ -300,6 +308,11 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
                 slots += _top(ctx, mapper, stmt, stats, start)
         except Exception as exc:
             slots.append(todo_item(ctx, "PY2RS002", stmt, f"{type(exc).__name__}: {exc}"[:120]))
+    entry = _run_function(ctx, script, stats)
+    if entry is not None:
+        slots += _top(ctx, mapper, entry, stats, ctx.col.mark())
+        stats["functions_total"] -= 1  # the run function is generated, not translated source
+        tree.body.append(entry)
     propagate_mut(ctx, [s for s in slots if isinstance(s, Deferred)])
     seeds = ctx.project.index.catchable if ctx.project is not None else None
     escapes, propagates = analyze_raises(tree, ctx, seeds)  # which functions return Result
@@ -308,6 +321,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             slot.sig.fallible = bool(escapes.get(slot.node.name))
             slot.sig.raises = frozenset(escapes.get(slot.node.name, ()))
             slot.sig.propagates = frozenset(propagates.get(slot.node.name, ()))
+    functions: set[str] = set()
     for slot in slots:
         if not isinstance(slot, Deferred):
             module.items.append(slot)
@@ -315,11 +329,12 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         before = ctx.col.mark()
         with ctx.col.enclosing(slot.node.name):
             lowered = lower_function(ctx, mapper, slot.node, slot.sig, slot.ana)
-        if slot.node.name == SCRIPT_FN:
-            _run_stubs(ctx, lowered)
         module.items += [*mapper.flush(), *lowered]
-        if ctx.col.clean_since(before) and slot.todos_sig == 0:
-            stats["functions_clean"] += 1
+        if slot.node.name == SCRIPT_FN:
+            module.items += _entry_items(ctx, slot.sig)
+            continue
+        functions.add(slot.node.name)
+        ctx.set_status(slot.node.name, before, slot.todos_sig == 0)
     if ctx.cfg.tests:
         with ctx.col.enclosing("tests"):
             result = lower_tests(ctx, mapper, tree, ctx.col.file, test_module)
@@ -327,11 +342,121 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         if result.items:
             cfg_test = ir.Attribute("cfg", [("test", None)])
             module.items.append(ir.ModItem("tests", result.items, [cfg_test], ["use super::*;"]))
-    return Build(module, stats)
+    dirty = _count_clean(ctx, tree, stats, functions)
+    cells = any(kind == "cell" for kind, *_ in ctx.value_steps.values())
+    if script.effects or cells:
+        stats["module_init_effects"] = 1
+        if not ctx.cfg.assume_module_init:
+            ctx.col.diag(
+                "PY2RS058",
+                script.first_effect,
+                "statements and values computed at import time run in py2rs_module_init()",
+                severity="info",
+                construct="module init",
+            )
+            stats["functions_clean"] = stats["models_clean"] = 0
+            stats["models_clean_modulo_int_range"] = 0
+            dirty = {*ctx.status}
+    return Build(module, stats, tuple(sorted(_rust_name(ctx, n) for n in dirty)))
 
 
-SCRIPT_FN = "py2rs_module_init"  # the statements Python runs at import time
-MAIN_FN = "py2rs_main_block"  # the `if __name__ == "__main__":` block
+def _rust_name(ctx: Ctx, name: str) -> str:
+    if name in ctx.sigs:
+        return ctx.sigs[name].rust
+    if name in ctx.models:
+        return ctx.models[name].rust
+    return const_name(name) if name.isupper() else camel(name)
+
+
+def _run_function(
+    ctx: Ctx, script: Script, stats: Counter[str]
+) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    """The synthetic `py2rs_run(py2rs_main)`: import-time statements and module value markers,
+    in source order."""
+    steps = [
+        (line, ast.Expr(ast.Call(ast.Name(VALUE_MARKER, ast.Load()), [ast.Constant(name)], [])))
+        for name, (kind, _, line) in ctx.value_steps.items()
+        if kind in ("cell", "stub")
+    ]
+    ordered = sorted([*((st.lineno, st) for st in script.stmts), *steps], key=lambda pair: pair[0])
+    if not ordered:
+        return None
+    nodes = []
+    for line, st in ordered:
+        st.lineno = st.end_lineno = line if isinstance(st, ast.Expr) else st.lineno
+        nodes.append(st)
+    return _synthetic(SCRIPT_FN, nodes, True)
+
+
+def _count_clean(ctx: Ctx, tree: ast.Module, stats: Counter[str], functions: set[str]) -> set[str]:
+    """clean = no TODO or unenforced behaviour of its own, and no reference to a symbol that has
+    one (transitively; cycle-safe): its translation is only as good as what it uses."""
+    refs: dict[str, set[str]] = {}
+    for node in tree.body:
+        name = getattr(node, "name", None) or (
+            node.targets[0].id
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            else node.target.id
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+            else None
+        )
+        if name in ctx.status:
+            used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+            refs[name] = (used | _string_names(node)) & set(ctx.status) - {name}
+
+    def spread(status: dict[str, bool]) -> set[str]:
+        dirty = {n for n, clean in status.items() if not clean}
+        changed = True
+        while changed:
+            changed = False
+            for name, uses in refs.items():
+                if name not in dirty and uses & dirty:
+                    dirty.add(name)
+                    changed = True
+        return dirty
+
+    strict, modulo = spread(ctx.status), spread(ctx.status_mod)
+    stats["functions_clean"] += len(functions - modulo)  # int ranges only concern model input
+    stats["models_clean"] += len(ctx.model_names - strict)
+    stats["models_clean_modulo_int_range"] += len(ctx.model_names - modulo)
+    for name in ctx.model_names & set(ctx.models):
+        ctx.models[name].dirty = name in modulo
+    return (
+        (functions & modulo)
+        | (ctx.model_names & strict)
+        | {n for n in modulo | strict if n not in functions and n not in ctx.model_names}
+    )
+
+
+def _string_names(node: ast.AST) -> set[str]:
+    """Identifiers inside string annotations (`"Span"`)."""
+    out: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier():
+            out.add(n.value)
+    return out
+
+
+SCRIPT_FN = "py2rs_run"  # the import-time statements of a module, in source order
+VALUE_MARKER = "__py2rs_value__"  # `__py2rs_value__("NAME")`: where a module value is assigned
+MAIN_FLAG = "py2rs_main"  # parameter of the run function: true for `python module.py`
+PURE_CALLS = {
+    "len", "str", "int", "float", "bool", "list", "dict", "set", "tuple", "frozenset", "sorted",
+    "min", "max", "sum", "abs", "range", "enumerate", "zip", "reversed", "any", "all", "round",
+    "repr", "ord", "chr", "bytes", "isinstance",
+}  # fmt: skip
+
+
+@dataclass
+class Script:
+    keep: list[ast.stmt]  # definitions and module values, in order
+    stmts: list[ast.stmt] = field(
+        default_factory=list
+    )  # run at import time (main guards rewritten)
+    volatile: set[str] = field(default_factory=set)  # module names assigned more than once
+    async_entry: bool = False  # the script calls asyncio.run(..)
+    effects: bool = False  # statements other than the main guard run at import time
+    first_effect: ast.stmt | None = None
 
 
 def _is_definition(stmt: ast.stmt) -> bool:
@@ -376,13 +501,22 @@ class _AsyncRun(ast.NodeTransformer):
         return node
 
 
-def _synthetic(name: str, stmts: list[ast.stmt]) -> ast.FunctionDef | ast.AsyncFunctionDef:
+def _synthetic(
+    name: str, stmts: list[ast.stmt], main_flag: bool = False
+) -> ast.FunctionDef | ast.AsyncFunctionDef:
     rewrite = _AsyncRun()
     stmts = [rewrite.visit(s) for s in stmts]
     make = ast.AsyncFunctionDef if rewrite.found else ast.FunctionDef
+    flag = ast.arg(arg=MAIN_FLAG, annotation=ast.Name(id="bool", ctx=ast.Load()))
     fn = make(
         name=name,
-        args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]),
+        args=ast.arguments(
+            posonlyargs=[],
+            args=[flag] if main_flag else [],
+            kwonlyargs=[],
+            kw_defaults=[],
+            defaults=[],
+        ),
         body=stmts,
         decorator_list=[],
         returns=ast.Constant(None),
@@ -392,37 +526,125 @@ def _synthetic(name: str, stmts: list[ast.stmt]) -> ast.FunctionDef | ast.AsyncF
     return ast.fix_missing_locations(fn)
 
 
-def _split_script(tree: ast.Module, body: list[ast.stmt]) -> list[ast.stmt]:
+def _stored_names(stmts: list[ast.stmt], top: bool, counts: Counter[str], nested: set[str]) -> None:
+    """Names a module-level statement assigns (nested: inside a loop, branch or with block)."""
+
+    def names(t: ast.AST) -> list[str]:
+        return [n.id for n in ast.walk(t) if isinstance(n, ast.Name)]
+
+    for s in stmts:
+        found: list[str] = []
+        match s:
+            case ast.Assign():
+                found = [n for t in s.targets for n in names(t)]
+            case ast.AnnAssign() if s.value is not None:
+                found = names(s.target)
+            case ast.AugAssign():
+                found = names(s.target)
+                nested.update(found)  # `x += 1` always changes an existing value
+            case ast.For() | ast.AsyncFor():
+                found = names(s.target)
+        for n in found:
+            counts[n] += 1
+            if not top:
+                nested.add(n)
+        if isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        for block in ("body", "orelse", "finalbody"):
+            inner = getattr(s, block, None)
+            if isinstance(inner, list) and inner and isinstance(inner[0], ast.stmt):
+                _stored_names(inner, False, counts, nested)
+        for h in getattr(s, "handlers", []):
+            _stored_names(h.body, False, counts, nested)
+
+
+def _split_script(tree: ast.Module, body: list[ast.stmt], ctx: Ctx) -> Script:
     """Module-level statements that are not definitions run at import time in Python. Rust has no
-    such thing, so they become two entry points the caller runs: `py2rs_module_init` and, for the
-    `if __name__ == "__main__":` block, `py2rs_main_block`."""
-    keep: list[ast.stmt] = []
-    init: list[ast.stmt] = []
-    main: list[ast.stmt] = []
+    such thing: they become `py2rs_run(main)` (in source order, with module values assigned where
+    Python assigns them), run once through `py2rs_module_init()` or `py2rs_main()`."""
+    script = Script([])
     for stmt in body:
         if _is_main_block(stmt):
             assert isinstance(stmt, ast.If)
-            main += stmt.body
+            guard = ast.If(test=ast.Name(id=MAIN_FLAG, ctx=ast.Load()), body=stmt.body, orelse=[])
+            script.stmts.append(ast.copy_location(guard, stmt))
         elif _is_definition(stmt):
-            keep.append(stmt)
+            script.keep.append(stmt)
         else:
-            init.append(stmt)
-    entries = [(SCRIPT_FN, init), (MAIN_FN, main)]
-    keep += [_synthetic(name, stmts) for name, stmts in entries if stmts]
-    tree.body = keep
-    return keep
+            script.stmts.append(stmt)
+            if not script.effects:
+                script.effects, script.first_effect = True, stmt
+    counts: Counter[str] = Counter()
+    nested: set[str] = set()
+    _stored_names(body, True, counts, nested)
+    script.volatile = {n for n, c in counts.items() if c > 1} | nested
+    script.async_entry = any(
+        isinstance(n, ast.Call) and dotted(n.func) == "asyncio.run"
+        for st in script.stmts
+        for n in ast.walk(st)
+    )
+    tree.body = script.keep
+    return script
 
 
-def _run_stubs(ctx: Ctx, lowered: list[ir.Item]) -> None:
-    """Module values that could not be translated are TODO stubs; calling them from the module
-    entry point makes sure the TODO is reached when the module is run."""
-    calls = [
-        ir.ExprS(ir.Call(func=ir.Path(path=f"py2rs_todo_{name}"), args=[], ty=ir.UNIT))
-        for name in ctx.module_stubs
-    ]
-    for item in lowered:
-        if isinstance(item, ir.Function):
-            item.body = [*calls, *item.body]
+def _effectful(ctx: Ctx, value: ast.expr) -> bool:
+    """Does computing a module value run code with side effects (a call of a module function)?"""
+    for n in ast.walk(value):
+        if isinstance(n, ast.Call):
+            name = dotted(n.func)
+            if isinstance(n.func, ast.Name) and n.func.id in PURE_CALLS:
+                continue
+            if name in ctx.cfg.library_map or ctx.library_entry(name):
+                continue
+            if isinstance(n.func, ast.Name) and (n.func.id in ctx.models or n.func.id in ctx.enums):
+                continue
+            if isinstance(n.func, ast.Attribute):
+                continue  # a method call on a value
+            return True
+    return False
+
+
+def _entry_items(ctx: Ctx, sig: FuncSig) -> list[ir.Item]:
+    """`py2rs_module_init()` and `py2rs_main()`: the idempotent entry points of the run function."""
+
+    def run(main: bool) -> ir.RExpr:
+        call: ir.RExpr = ir.Call(
+            func=ir.Path(path=SCRIPT_FN), args=[ir.lit("bool", main, BOOL)], ty=ir.UNIT
+        )
+        if sig.is_async:
+            call = ir.AwaitX(operand=call, ty=ir.UNIT)
+        if sig.fallible:
+            call = ir.Call(func=ir.Path(path="rt::or_panic"), args=[call], ty=ir.UNIT)
+        return call
+
+    items: list[ir.Item] = []
+    if sig.is_async:  # no idempotence guard: a Once cannot wrap an async block
+        for name, main in (("py2rs_module_init", False), ("py2rs_main", True)):
+            items.append(ir.Function(name, [], ir.UNIT, [ir.ExprS(run(main))], is_async=True))
+        return items
+    items.append(
+        ir.Const(
+            "PY2RS_INIT",
+            T("std::sync::Once"),
+            ir.Path(path="std::sync::Once::new()"),
+            "static_plain",
+            "",
+        )
+    )
+    for name, helper, main in (
+        ("py2rs_module_init", "module_init", False),
+        ("py2rs_main", "module_main", True),
+    ):
+        guarded = ir.Call(
+            func=ir.Path(path=f"rt::{helper}"),
+            args=[
+                ir.Ref(operand=ir.Path(path="PY2RS_INIT")),
+                ir.Closure(params=[], body=run(main)),
+            ],
+            ty=ir.UNIT,
+        )
+        items.append(ir.Function(name, [], ir.UNIT, [ir.ExprS(guarded)]))
+    return items
 
 
 def _is_fixture(stmt: ast.stmt) -> bool:
@@ -430,7 +652,7 @@ def _is_fixture(stmt: ast.stmt) -> bool:
 
 
 def _top(
-    ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: tuple[int, int]
+    ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: tuple[int, int, int]
 ) -> list[ir.Item | Deferred]:
     if isinstance(stmt, (ast.Import, ast.ImportFrom)):
         return [*lower_import(ctx, stmt)]
@@ -439,10 +661,8 @@ def _top(
         stats["functions_total"] += res.methods
         if res.is_model:
             stats["models_total"] += 1
-            clean = ctx.col.clean_since(start)
-            stats["models_clean"] += clean
-            if stmt.name in ctx.models:
-                ctx.models[stmt.name].dirty = not clean
+            ctx.model_names.add(stmt.name)
+        ctx.set_status(stmt.name, start)
         return [*res.items]
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         stats["functions_total"] += 1
@@ -455,7 +675,7 @@ def _top(
             sig = build_sig(ctx, mapper, stmt, ana)
         except Unsupported as exc:
             return [todo_item(ctx, exc.code, exc.node or stmt, exc.construct)]
-        if stmt.name not in (SCRIPT_FN, MAIN_FN):  # entry points are not importable names
+        if stmt.name != SCRIPT_FN:  # the entry point is not an importable name
             ctx.sigs[stmt.name] = sig
         return [
             *mapper.flush(),
@@ -503,7 +723,7 @@ def _assign(
     value: ast.expr,
     stmt: ast.stmt,
     stats: Counter[str],
-    start: tuple[int, int],
+    start: tuple[int, int, int],
 ) -> list[ir.Item | Deferred]:
     if name == "__all__":
         return []
@@ -514,19 +734,64 @@ def _assign(
         return []
     if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] == "NewType":
         assert isinstance(stmt, ast.Assign)
-        items = lower_newtype(ctx, mapper, stmt)
+        newtype = lower_newtype(ctx, mapper, stmt)
         stats["models_total"] += 1
-        stats["models_clean"] += ctx.col.clean_since(start)
-        return [*items]
+        ctx.model_names.add(name)
+        ctx.set_status(name, start)
+        return [*newtype]
     if ann is None and looks_like_type(ctx, value):
         return _alias(ctx, mapper, name, value, stmt)
-    items = lower_const(ctx, mapper, name, ann, value, stmt)
-    ctx.module_stubs += [
-        "".join(c if c.isalnum() else "_" for c in i.marker.split()[1])
-        for i in items
-        if isinstance(i, ir.TodoItem)
-    ]
-    return [*items]
+    items: list[ir.Item | Deferred] = []
+    if name in ctx.volatile:
+        message = f"module value {name} is assigned more than once"
+        items.append(todo_item(ctx, "PY2RS032", stmt, message, "const"))
+    elif _effectful(ctx, value):
+        items.extend(lower_cell(ctx, mapper, name, ann, value, stmt))
+    else:
+        items.extend(lower_const(ctx, mapper, name, ann, value, stmt))
+    for item in items:
+        if isinstance(item, ir.TodoItem):
+            ident = "".join(c if c.isalnum() else "_" for c in item.marker.split()[1])
+            ctx.value_steps[name] = ("stub", ident, stmt.lineno)
+            ctx.status[name] = ctx.status_mod[name] = False
+    return items
+
+
+def lower_cell(
+    ctx: Ctx, mapper: TypeMapper, name: str, ann: ast.expr | None, value: ast.expr, stmt: ast.stmt
+) -> list[ir.Item]:
+    """A module value computed by a call: assigned by `py2rs_run` where Python assigns it, read
+    through an accessor that runs the module init first when it has not run yet."""
+    rust = const_name(name)
+    span = ir.span_of(stmt, ctx.col.file)
+    try:
+        if ctx.async_entry:
+            raise Unsupported(
+                "PY2RS032", f"module value {name} in a module that runs asyncio.run", stmt
+            )
+        lw = CallLowerer(ctx, mapper)
+        e = lw.expr(value)  # only for its type: the statement is lowered in py2rs_run
+        declared = mapper.map(ann, rust) if ann is not None else None
+        ty = declared if declared is not None and declared.known else peel(e.ty)
+        if not ty.known or ty.name in ("Iter", "Fn", "Future"):
+            raise Unsupported("PY2RS032", f"module value {name} has no usable type", stmt)
+    except Unsupported as exc:
+        return [todo_item(ctx, "PY2RS032", stmt, exc.construct, "const")]
+    accessor = f"py2rs_get_{rust.lower()}"
+    ctx.consts[name] = ConstInfo(f"{accessor}()", ty, True, accessor)
+    ctx.value_steps[name] = ("cell", (value, ty), stmt.lineno)
+    cell = ir.Const(rust, ty, ir.Path(path="std::sync::OnceLock::new()"), "cell", "pub ", span=span)
+    fetch = ir.Call(
+        func=ir.Path(path="rt::module_value"),
+        args=[
+            ir.Ref(operand=ir.Path(path=rust)),
+            ir.lit("str", name, STR),
+            ir.Path(path="py2rs_module_init"),
+        ],
+        ty=T(f"&'static {ty.rust()}"),
+    )
+    getter = ir.Function(accessor, [], T(f"&'static {ty.rust()}"), [ir.Return(fetch, True)])
+    return [cell, getter]
 
 
 def _alias(

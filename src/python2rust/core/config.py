@@ -190,6 +190,7 @@ class Config:
         default_factory=dict
     )  # exception class -> Rust ExcKind path
     omit_none: bool = False  # skip None fields when serialising (Pydantic itself writes null)
+    assume_module_init: bool = False  # import-time code is run by py2rs_main(): items stay clean
     builtin_errors: str = "reachable"  # reachable | always: which built-in errors are Results
     i64_models: bool = False  # accept that model ints are limited to i64 (otherwise: not clean)
     # external model base classes: dotted name -> its model_config keys (e.g. {"extra": "forbid"})
@@ -245,6 +246,7 @@ def load_config(path: str | None) -> Config:
         tests=bool(data.get("tests", True)),
         exception_map={str(k): str(v) for k, v in data.get("exception_map", {}).items()},
         omit_none=bool(data.get("omit_none", False)),
+        assume_module_init=bool(data.get("assume_module_init", False)),
         builtin_errors=str(data.get("builtin_errors", "reachable")),
         i64_models=bool(data.get("i64_models", False)),
         model_bases={str(k): dict(v) for k, v in data.get("model_bases", {}).items()},

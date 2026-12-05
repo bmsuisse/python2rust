@@ -4,22 +4,22 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<RetryWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__RetryWire>")]
 pub struct Retry {
     #[serde(default = "default_retry_attempts")]
     pub attempts: i64,
 }
 
 #[derive(Deserialize)]
-struct RetryWire {
+struct __RetryWire {
     #[serde(default = "default_retry_attempts")]
     pub attempts: i64,
 }
 
-impl From<rt::pydantic::Object<RetryWire>> for Retry {
-    fn from(w: rt::pydantic::Object<RetryWire>) -> Self {
-        let RetryWire { attempts } = w.0;
+impl From<rt::pydantic::Object<__RetryWire>> for Retry {
+    fn from(w: rt::pydantic::Object<__RetryWire>) -> Self {
+        let __RetryWire { attempts } = w.0;
         Retry { attempts }
     }
 }

@@ -4,8 +4,8 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<ValueWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__ValueWire>")]
 pub struct Value {
     pub ident: IntOrStr,
     #[serde(deserialize_with = "check_value_amount")]
@@ -16,7 +16,7 @@ pub struct Value {
 }
 
 #[derive(Deserialize)]
-struct ValueWire {
+struct __ValueWire {
     pub ident: IntOrStr,
     #[serde(deserialize_with = "check_value_amount")]
     pub amount: f64,
@@ -25,9 +25,9 @@ struct ValueWire {
     pub data: StrOrListStr,
 }
 
-impl From<rt::pydantic::Object<ValueWire>> for Value {
-    fn from(w: rt::pydantic::Object<ValueWire>) -> Self {
-        let ValueWire {
+impl From<rt::pydantic::Object<__ValueWire>> for Value {
+    fn from(w: rt::pydantic::Object<__ValueWire>) -> Self {
+        let __ValueWire {
             ident,
             amount,
             maybe,
@@ -42,14 +42,14 @@ impl From<rt::pydantic::Object<ValueWire>> for Value {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum IntOrStr {
     Int(i64),
     Str(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StrOrListStr {
     Str(String),

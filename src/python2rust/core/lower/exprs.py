@@ -561,7 +561,9 @@ class ExprLowerer(Lowerer):
             late = {
                 n.id
                 for n in ast.walk(node.body)
-                if isinstance(n, ast.Name) and n.id not in own and n.id in self.late_bound
+                if isinstance(n, ast.Name)
+                and n.id not in own
+                and (n.id in self.late_bound or any(n.id in c for c in self.comp_vars))
             }
             if late:
                 raise Unsupported(
@@ -611,11 +613,15 @@ class ExprLowerer(Lowerer):
         if any(g.is_async for g in node.generators):
             raise Unsupported("PY2RS011", "async comprehension", node)
         self.push()
+        self.comp_vars.append(
+            {n.id for g in node.generators for n in ast.walk(g.target) if isinstance(n, ast.Name)}
+        )
         try:
             if len(node.generators) == 1:
                 return self._comp_chain(node, kind)
             return self._comp_loops(node, kind)
         finally:
+            self.comp_vars.pop()
             self.pop()
 
     def _comp_elt(

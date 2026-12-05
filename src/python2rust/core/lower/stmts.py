@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 
 from ..emit.render import expr as expr_text
-from ..frontend.names import camel
+from ..frontend.names import camel, const_name
 from ..frontend.walrus import hoist_walrus
 from ..ir import nodes as ir
 from ..ir.rtypes import (
@@ -152,9 +152,29 @@ class StmtLowerer(ExceptionLowerer):
     def st_Continue(self, s: ast.Continue) -> list[ir.RStmt]:
         return [ir.Continue()]
 
+    def _value_step(self, name: str) -> list[ir.RStmt]:
+        """Where `py2rs_run` assigns a module value, or reaches the TODO stub that replaced it."""
+        kind, payload, _ = self.ctx.value_steps[name]
+        if kind == "stub":
+            assert isinstance(payload, str)
+            stub = ir.Call(func=ir.Path(path=f"py2rs_todo_{payload}"), args=[], ty=UNIT)
+            return [ir.ExprS(stub)]
+        assert isinstance(payload, tuple)
+        value_ast, ty = payload  # ty: the cell's type
+        value = self.coerce(self.expr(value_ast), ty)
+        cell = ir.Ref(operand=ir.Path(path=const_name(name)))
+        return [ir.ExprS(ir.rt("module_set", cell, value, ty=UNIT))]
+
     def st_Expr(self, s: ast.Expr) -> list[ir.RStmt]:
         if isinstance(s.value, ast.Constant):
             return []
+        v = s.value
+        if (
+            isinstance(v, ast.Call)
+            and isinstance(v.func, ast.Name)
+            and v.func.id == "__py2rs_value__"
+        ):
+            return self._value_step(ast.literal_eval(v.args[0]))
         return [ir.ExprS(self.expr(s.value))]
 
     def st_Return(self, s: ast.Return, tail: bool = False) -> list[ir.RStmt]:

@@ -46,6 +46,7 @@ class TranslateResult:
     required_crates: dict[str, CrateSpec] = field(
         default_factory=dict
     )  # crate -> version + features
+    not_clean: tuple[str, ...] = ()  # Rust names of the items counted not clean
 
 
 def runtime_source() -> str:
@@ -154,6 +155,8 @@ def _failure(
         "functions_clean": 0,
         "models_total": 0,
         "models_clean": 0,
+        "models_clean_modulo_int_range": 0,
+        "module_init_effects": 0,
         "todo_count": 0,
     }
     return TranslateResult(f"// python2rust {text} ({path})\n", (diag,), (), stats)
@@ -215,7 +218,14 @@ def _translate(
     todos = _finish_todos(col, text)
     stats = {
         k: build.stats.get(k, 0)
-        for k in ("functions_total", "functions_clean", "models_total", "models_clean")
+        for k in (
+            "functions_total",
+            "functions_clean",
+            "models_total",
+            "models_clean",
+            "models_clean_modulo_int_range",
+            "module_init_effects",
+        )
     }
     stats["todo_count"] = len(todos)
     for t in todos:
@@ -252,4 +262,5 @@ def _translate(
         drift,
         tuple(sorted(ctx.features)),
         required_crates(text, ctx.features),
+        build.not_clean,
     )

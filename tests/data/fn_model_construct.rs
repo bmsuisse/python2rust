@@ -4,7 +4,7 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
     #[serde(default = "default_item_qty")]
@@ -17,8 +17,8 @@ pub fn default_item_qty() -> i64 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<OrderWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__OrderWire>")]
 pub struct Order {
     #[serde(deserialize_with = "check_order_ident")]
     pub ident: i64,
@@ -29,7 +29,7 @@ pub struct Order {
 }
 
 #[derive(Deserialize)]
-struct OrderWire {
+struct __OrderWire {
     #[serde(deserialize_with = "check_order_ident")]
     pub ident: i64,
     #[serde(default = "default_order_status")]
@@ -38,9 +38,9 @@ struct OrderWire {
     pub note: Option<String>,
 }
 
-impl From<rt::pydantic::Object<OrderWire>> for Order {
-    fn from(w: rt::pydantic::Object<OrderWire>) -> Self {
-        let OrderWire {
+impl From<rt::pydantic::Object<__OrderWire>> for Order {
+    fn from(w: rt::pydantic::Object<__OrderWire>) -> Self {
+        let __OrderWire {
             ident,
             status,
             note,

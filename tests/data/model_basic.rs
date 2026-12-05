@@ -6,8 +6,8 @@ use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
 /// A support ticket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<TicketWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__TicketWire>")]
 pub struct Ticket {
     /// Short summary
     #[serde(deserialize_with = "check_ticket_title")]
@@ -24,7 +24,7 @@ pub struct Ticket {
 }
 
 #[derive(Deserialize)]
-struct TicketWire {
+struct __TicketWire {
     #[serde(deserialize_with = "check_ticket_title")]
     pub title: String,
     #[serde(
@@ -38,9 +38,9 @@ struct TicketWire {
     pub tags: Vec<String>,
 }
 
-impl From<rt::pydantic::Object<TicketWire>> for Ticket {
-    fn from(w: rt::pydantic::Object<TicketWire>) -> Self {
-        let TicketWire {
+impl From<rt::pydantic::Object<__TicketWire>> for Ticket {
+    fn from(w: rt::pydantic::Object<__TicketWire>) -> Self {
+        let __TicketWire {
             title,
             priority,
             done,

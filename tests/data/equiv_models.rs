@@ -5,8 +5,8 @@ use indexmap::IndexMap;
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(from = "rt::pydantic::Object<PointWire>")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "rt::pydantic::Object<__PointWire>")]
 pub struct Point {
     #[serde(deserialize_with = "check_point_x")]
     pub x: i64,
@@ -19,7 +19,7 @@ pub struct Point {
 }
 
 #[derive(Deserialize)]
-struct PointWire {
+struct __PointWire {
     #[serde(deserialize_with = "check_point_x")]
     pub x: i64,
     #[serde(default, deserialize_with = "check_point_y")]
@@ -30,9 +30,9 @@ struct PointWire {
     pub tags: Vec<String>,
 }
 
-impl From<rt::pydantic::Object<PointWire>> for Point {
-    fn from(w: rt::pydantic::Object<PointWire>) -> Self {
-        let PointWire { x, y, label, tags } = w.0;
+impl From<rt::pydantic::Object<__PointWire>> for Point {
+    fn from(w: rt::pydantic::Object<__PointWire>) -> Self {
+        let __PointWire { x, y, label, tags } = w.0;
         Point { x, y, label, tags }
     }
 }

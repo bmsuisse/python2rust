@@ -138,8 +138,9 @@ def test_decimal_literal_default_is_its_string_form_and_not_counted_clean() -> N
 def test_untranslated_module_statements_are_reached_by_the_entry_point() -> None:
     """A TODO that nothing calls would let the program run as if the statement was not there."""
     rust = translate_source('LIMIT = len(str(print("x")))\n\nprint("y")\n', "m.py").rust
-    init = rust[rust.index("pub fn py2rs_module_init") :]
-    assert "py2rs_todo_t" in init.split("}")[0] and 'println!("{}", "y")' in init
+    run = rust[rust.index("pub fn py2rs_run") :]
+    assert "py2rs_todo_t" in run.split("\n}\n")[0] and 'println!("{}", "y")' in run
+    assert "pub fn py2rs_module_init" in rust and "pub fn py2rs_main" in rust
 
 
 def test_decorated_function_reaches_its_todo_when_called() -> None:
@@ -176,7 +177,55 @@ def test_unmapped_program_has_no_skipped_statement() -> None:
     """Imports that are not mapped, a dropped decorator and sys.exit: nothing is silently skipped."""
     result = translate_source((DATA / "untranslatable" / "unmapped.py").read_text(), "m.py")
     rust = result.rust
-    assert "pub fn py2rs_module_init" in rust and "main();" in rust  # the call is not dropped
+    assert "pub fn py2rs_run" in rust and "main();" in rust  # the call is not dropped
     cached = rust[rust.index("pub fn cached(") :].split("\n}\n")[0]
     assert cached.lstrip().index("todo!(") < cached.index("computing")  # reached before the body
     assert result.stats["functions_clean"] < result.stats["functions_total"]
+
+
+def test_int_range_is_reported_apart_from_the_other_unenforced_behaviour() -> None:
+    plain = translate_source(CASES["unbounded_int"][0], "m.py").stats
+    assert (plain["models_clean"], plain["models_clean_modulo_int_range"]) == (0, 1)
+    validator = translate_source(CASES["validator"][0], "m.py").stats
+    assert (validator["models_clean"], validator["models_clean_modulo_int_range"]) == (0, 0)
+    assert translate_source(CASES["plain"][0], "m.py").stats["models_clean_modulo_int_range"] == 1
+
+
+def test_functions_are_not_tainted_by_a_models_int_range() -> None:
+    source = MODEL + "    n: int = 1\n\n\ndef f(a: A) -> int:\n    return a.n\n"
+    stats = translate_source(source, "m.py").stats
+    assert stats["functions_clean"] == 1 and stats["models_clean"] == 0
+
+
+def test_a_function_that_uses_an_item_with_a_todo_is_not_clean() -> None:
+    source = (
+        "class NotFound(Exception):\n    def __init__(self, key: str) -> None:\n"
+        "        super().__init__(key)\n\n\ndef find(k: str) -> int:\n"
+        "    if k == 'x':\n        raise NotFound(k)\n    return 1\n\n\n"
+        "def caller() -> int:\n    return find('a')\n\n\ndef unrelated() -> int:\n    return 3\n"
+    )
+    stats = translate_source(source, "m.py").stats
+    assert stats["functions_clean"] == 1  # only `unrelated`; find and caller use the broken class
+
+
+def test_lambda_over_a_comprehension_variable_is_a_todo() -> None:
+    source = "def f(n: int) -> list[int]:\n    fs = [lambda: i for i in range(n)]\n    return [g() for g in fs]\n"
+    assert "PY2RS026" in [t.code for t in translate_source(source, "m.py").todos]
+
+
+def test_reassigned_and_mutated_module_values_are_todos() -> None:
+    source = "LIMIT: int = 10\n\n\ndef lim() -> int:\n    return LIMIT\n\n\nLIMIT = 20\n"
+    result = translate_source(source, "m.py")
+    assert any(t.code == "PY2RS032" for t in result.todos) and result.stats["functions_clean"] == 0
+    names = 'NAMES: list[str] = ["a"]\nNAMES.append("b")\n\n\ndef count() -> int:\n    return len(NAMES)\n'
+    assert any(t.code == "PY2RS032" for t in translate_source(names, "m.py").todos)
+
+
+def test_wire_struct_names_do_not_collide_with_user_models() -> None:
+    source = (
+        MODEL.replace("class A", "class Order")
+        + "    a: str = 'x'\n\n\nclass OrderWire(BaseModel):\n    b: str = 'y'\n"
+    )
+    rust = translate_source(source, "m.py").rust
+    assert "pub struct Order {" in rust and "pub struct OrderWire {" in rust
+    assert "struct __OrderWire" in rust and "struct __OrderWireWire" in rust
