@@ -8,10 +8,34 @@ from collections.abc import Callable
 from . import ir
 from .context import Ctx
 from .names import camel, variant_name
-from .rtypes import BOOL, BYTES, FLOAT, INT, MAP, SET, STR, UNIT, UNKNOWN, VALUE, RType, T, arg, option
+from .rtypes import (
+    BOOL,
+    BYTES,
+    FLOAT,
+    INT,
+    MAP,
+    SET,
+    STR,
+    UNIT,
+    UNKNOWN,
+    VALUE,
+    RType,
+    T,
+    arg,
+    option,
+)
 
 SIMPLE = {"str": STR, "int": INT, "float": FLOAT, "bool": BOOL, "bytes": BYTES, "None": UNIT}
-LISTS = {"list", "List", "Sequence", "MutableSequence", "Iterable", "Collection", "deque", "Iterator"}
+LISTS = {
+    "list",
+    "List",
+    "Sequence",
+    "MutableSequence",
+    "Iterable",
+    "Collection",
+    "deque",
+    "Iterator",
+}
 DICTS = {"dict", "Dict", "Mapping", "MutableMapping", "OrderedDict", "defaultdict"}
 SETS = {"set", "Set", "frozenset", "FrozenSet", "AbstractSet", "MutableSet"}
 ANYS = {"Any", "object", "JsonValue", "JSON"}
@@ -89,14 +113,18 @@ class TypeMapper:
         for key in (name, resolved, last):
             if key in cfg:
                 if last == "Decimal" and cfg[key] == "String":
-                    self.ctx.col.diag("PY2RS009", node, "Decimal is kept as a String (JSON form)", severity="info")
+                    self.ctx.col.diag(
+                        "PY2RS009", node, "Decimal is kept as a String (JSON form)", severity="info"
+                    )
                 return T(cfg[key])
         if last in self.ctx.aliases and "." not in name:
             return self.ctx.aliases[last]
         if last in SIMPLE and "." not in name:
             return SIMPLE[last]
         if last in ANYS:
-            self.ctx.col.diag("PY2RS007", node, f"{last} maps to serde_json::Value", severity="info")
+            self.ctx.col.diag(
+                "PY2RS007", node, f"{last} maps to serde_json::Value", severity="info"
+            )
             return VALUE
         if last in LISTS | SETS | DICTS | {"tuple", "Tuple"}:
             return self._subscript_args(last, [], node, hint)
@@ -144,7 +172,9 @@ class TypeMapper:
         return T("tuple", *(self.map(a, hint) for a in args))
 
     def _any(self, node: ast.AST) -> RType:
-        self.ctx.col.diag("PY2RS007", node, "unparameterised container: Value elements", severity="info")
+        self.ctx.col.diag(
+            "PY2RS007", node, "unparameterised container: Value elements", severity="info"
+        )
         return VALUE
 
     def _unknown(self, node: ast.AST) -> RType:
@@ -162,7 +192,9 @@ class TypeMapper:
         if kinds == {str}:
             return self._string_enum([str(v) for v in values], hint)
         if kinds <= {int, bool} and len(kinds) == 1:
-            self.ctx.col.diag("PY2RS009", node, "Literal of ints/bools maps to its base type", severity="info")
+            self.ctx.col.diag(
+                "PY2RS009", node, "Literal of ints/bools maps to its base type", severity="info"
+            )
             return BOOL if kinds == {bool} else INT
         return self._unknown(node)
 
@@ -213,17 +245,23 @@ class TypeMapper:
             self._used.add(enum_name)
             taken: set[str] = set()
             variants = []
-            for name, ty in zip(names, types):
+            for name, ty in zip(names, types, strict=False):
                 vname = name
                 while vname in taken:
                     vname += "2"
                 taken.add(vname)
                 variants.append(ir.Variant(vname, payload=ty))
-            self.ctx.unions[enum_name] = [(v.name, t) for v, t in zip(variants, types)]
+            self.ctx.unions[enum_name] = [
+                (v.name, t) for v, t in zip(variants, types, strict=False)
+            ]
             derives = self.ctx.derives("Debug", "Clone", "Serialize", "Deserialize")
-            self.generated.append(ir.EnumDef(enum_name, variants, derives, attrs=["#[serde(untagged)]"]))
+            self.generated.append(
+                ir.EnumDef(enum_name, variants, derives, attrs=["#[serde(untagged)]"])
+            )
             self._register(enum_name)
-            self.ctx.col.diag("PY2RS008", node, f"union -> untagged enum {enum_name}", severity="info")
+            self.ctx.col.diag(
+                "PY2RS008", node, f"union -> untagged enum {enum_name}", severity="info"
+            )
         return T(enum_name)
 
 

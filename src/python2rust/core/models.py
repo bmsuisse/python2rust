@@ -20,8 +20,26 @@ from .schema import ANNOTATED_TYPES, field_items
 from .types import ENUM_DERIVES, TypeMapper, dotted
 
 ENUM_BASES = {"Enum", "StrEnum", "IntEnum", "IntFlag", "Flag", "ReprEnum"}
-CONSTRAINTS = ("ge", "le", "gt", "lt", "min_length", "max_length", "pattern", "multiple_of", "min_items", "max_items")
-VALIDATORS = {"field_validator", "model_validator", "validator", "root_validator", "computed_field", "property"}
+CONSTRAINTS = (
+    "ge",
+    "le",
+    "gt",
+    "lt",
+    "min_length",
+    "max_length",
+    "pattern",
+    "multiple_of",
+    "min_items",
+    "max_items",
+)
+VALIDATORS = {
+    "field_validator",
+    "model_validator",
+    "validator",
+    "root_validator",
+    "computed_field",
+    "property",
+}
 DEFAULT_TYPES = {"String", "i64", "f64", "bool", "Vec", MAP, SET}
 FACTORIES = {"list", "dict", "set"}
 
@@ -72,7 +90,9 @@ def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult
     out = ClassResult()
     for d in node.decorator_list:
         if _tail(d) != "dataclass":
-            out.items.append(todo_item(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator"))
+            out.items.append(
+                todo_item(ctx, "PY2RS014", d, f"decorator @{ast.unparse(d)}", "decorator")
+            )
     methods = [s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
     out.methods = len(methods)
     if kind == "plain":
@@ -97,7 +117,16 @@ def lower_newtype(ctx: Ctx, mapper: TypeMapper, node: ast.Assign) -> list[ir.Ite
     info = ctx.models[py] = ModelInfo(camel(py), newtype=inner)
     derives = ctx.derives("Debug", "Clone", "PartialEq", "Serialize", "Deserialize")
     _register(ctx, info.rust)
-    struct = ir.Struct(info.rust, [], derives, [], ["#[serde(transparent)]"], "pub ", inner, span=ir.span_of(node, ctx.col.file))
+    struct = ir.Struct(
+        info.rust,
+        [],
+        derives,
+        [],
+        ["#[serde(transparent)]"],
+        "pub ",
+        inner,
+        span=ir.span_of(node, ctx.col.file),
+    )
     return [struct, *mapper.flush()]
 
 
@@ -114,14 +143,20 @@ def _enum(ctx: Ctx, node: ast.ClassDef) -> list[ir.Item]:
     extra: list[ir.Item] = []
     counter, taken = 0, set()
     for stmt in node.body:
-        if not (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)):
+        if not (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
             continue
         member = stmt.targets[0].id
         if member.startswith("_"):
             continue
         value = _enum_value(stmt.value, member, is_str, counter)
         if value is None:
-            extra.append(todo_item(ctx, "PY2RS037", stmt, f"enum member {node.name}.{member}", "enum"))
+            extra.append(
+                todo_item(ctx, "PY2RS037", stmt, f"enum member {node.name}.{member}", "enum")
+            )
             continue
         vname = camel(member)
         while vname in taken:
@@ -131,13 +166,27 @@ def _enum(ctx: Ctx, node: ast.ClassDef) -> list[ir.Item]:
         if isinstance(value, int):
             counter = value + 1
             variants.append(ir.Variant(vname, discriminant=str(value)))
-            ctx.col.diag("PY2RS009", stmt, f"{node.name}.{member} serialises by variant name, not by value {value}", severity="info")
+            ctx.col.diag(
+                "PY2RS009",
+                stmt,
+                f"{node.name}.{member} serialises by variant name, not by value {value}",
+                severity="info",
+            )
         else:
             attrs = [f'#[serde(rename = "{_esc(value)}")]'] if value != vname else []
             variants.append(ir.Variant(vname, attrs=attrs))
     doc = docstring(node.body)[0]
     _register(ctx, info.rust)
-    return [ir.EnumDef(info.rust, variants, ctx.derives(*ENUM_DERIVES), doc, span=ir.span_of(node, ctx.col.file)), *extra]
+    return [
+        ir.EnumDef(
+            info.rust,
+            variants,
+            ctx.derives(*ENUM_DERIVES),
+            doc,
+            span=ir.span_of(node, ctx.col.file),
+        ),
+        *extra,
+    ]
 
 
 def _esc(text: str) -> str:
@@ -147,7 +196,11 @@ def _esc(text: str) -> str:
 def _enum_value(node: ast.expr, member: str, is_str: bool, counter: int) -> str | int | None:
     if isinstance(node, ast.Call) and dotted(node.func).split(".")[-1] == "auto":
         return member.lower() if is_str else counter + 1
-    if isinstance(node, ast.Constant) and isinstance(node.value, (str, int)) and not isinstance(node.value, bool):
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (str, int))
+        and not isinstance(node.value, bool)
+    ):
         return node.value
     return None
 
@@ -161,11 +214,20 @@ class _Flags:
 
 
 def _config_flags(node: ast.ClassDef) -> _Flags:
-    total = not any(k.arg == "total" and isinstance(k.value, ast.Constant) and k.value.value is False for k in node.keywords)
+    total = not any(
+        k.arg == "total" and isinstance(k.value, ast.Constant) and k.value.value is False
+        for k in node.keywords
+    )
     flags = _Flags(total=total)
     for stmt in node.body:
-        if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets):
-            kws = {k.arg: k.value for k in stmt.value.keywords} if isinstance(stmt.value, ast.Call) else {}
+        if isinstance(stmt, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets
+        ):
+            kws = (
+                {k.arg: k.value for k in stmt.value.keywords}
+                if isinstance(stmt.value, ast.Call)
+                else {}
+            )
             extra, pbn = kws.get("extra"), kws.get("populate_by_name")
             flags.forbid = isinstance(extra, ast.Constant) and extra.value == "forbid"
             flags.populate_by_name = isinstance(pbn, ast.Constant) and bool(pbn.value)
@@ -184,14 +246,29 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
             fields += parent.ir_fields
     for stmt in node.body:
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            built = _field(ctx, mapper, info, node.name, stmt, flags, kind, "param" if node.name in ctx.cfg.query_models else "schema")
+            built = _field(
+                ctx,
+                mapper,
+                info,
+                node.name,
+                stmt,
+                flags,
+                kind,
+                "param" if node.name in ctx.cfg.query_models else "schema",
+            )
             if built:
                 fields.append(built[0])
                 extra += built[1]
         elif isinstance(stmt, ast.ClassDef):
-            extra.append(todo_item(ctx, "PY2RS018", stmt, f"nested class {node.name}.{stmt.name}", "class"))
-        elif isinstance(stmt, ast.Assign) and not any(isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets):
-            extra.append(todo_item(ctx, "PY2RS013", stmt, f"class attribute in {node.name}", "class"))
+            extra.append(
+                todo_item(ctx, "PY2RS018", stmt, f"nested class {node.name}.{stmt.name}", "class")
+            )
+        elif isinstance(stmt, ast.Assign) and not any(
+            isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets
+        ):
+            extra.append(
+                todo_item(ctx, "PY2RS013", stmt, f"class attribute in {node.name}", "class")
+            )
     info.ir_fields = list(fields)
     if kind == "model":
         ctx.col.drift("PY2RS043", node, "strict deserialisation of models")
@@ -204,18 +281,38 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         derives = ctx.derives(*derives)
         _register(ctx, info.rust)
     if _is_generic(node) or any(re.search(rf"\b{info.rust}\b", f.ty.rust()) for f in fields):
-        extra.append(todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class"))
-    struct = ir.Struct(info.rust, fields, derives, docstring(node.body)[0], attrs, "pub ", span=ir.span_of(node, ctx.col.file))
+        extra.append(
+            todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class")
+        )
+    struct = ir.Struct(
+        info.rust,
+        fields,
+        derives,
+        docstring(node.body)[0],
+        attrs,
+        "pub ",
+        span=ir.span_of(node, ctx.col.file),
+    )
     return [struct, *mapper.flush(), *extra]
 
 
 def _is_generic(node: ast.ClassDef) -> bool:
-    return bool(getattr(node, "type_params", None)) or any(dotted(b.value if isinstance(b, ast.Subscript) else b).split(".")[-1] == "Generic" for b in node.bases)
+    return bool(getattr(node, "type_params", None)) or any(
+        dotted(b.value if isinstance(b, ast.Subscript) else b).split(".")[-1] == "Generic"
+        for b in node.bases
+    )
+
+
+def _const(node: ast.expr | None) -> object:
+    """The value of a literal keyword argument, else None."""
+    return node.value if isinstance(node, ast.Constant) else None
 
 
 def _constraint_call(node: ast.expr) -> ast.Call | None:
     """`StringConstraints(...)`, `annotated_types.Ge(1)` and friends inside Annotated[...]."""
-    if isinstance(node, ast.Call) and (_tail(node) in ANNOTATED_TYPES or _tail(node) == "StringConstraints"):
+    if isinstance(node, ast.Call) and (
+        _tail(node) in ANNOTATED_TYPES or _tail(node) == "StringConstraints"
+    ):
         return node
     return None
 
@@ -227,17 +324,30 @@ def _field_call(node: ast.expr | None) -> ast.Call | None:
 
 
 def _field(
-    ctx: Ctx, mapper: TypeMapper, info: ModelInfo, struct: str, stmt: ast.AnnAssign, flags: _Flags, kind: str, attr: str = "schema"
+    ctx: Ctx,
+    mapper: TypeMapper,
+    info: ModelInfo,
+    struct: str,
+    stmt: ast.AnnAssign,
+    flags: _Flags,
+    kind: str,
+    attr: str = "schema",
 ) -> tuple[ir.FieldDef, list[ir.Item]] | None:
     assert isinstance(stmt.target, ast.Name)
     py = stmt.target.id
-    head = dotted(stmt.annotation.value if isinstance(stmt.annotation, ast.Subscript) else stmt.annotation).split(".")[-1]
+    head = dotted(
+        stmt.annotation.value if isinstance(stmt.annotation, ast.Subscript) else stmt.annotation
+    ).split(".")[-1]
     if head == "ClassVar":
         return None
     ty, meta = mapper.map_meta(stmt.annotation, f"{struct}_{py}")
     kw: dict[str, ast.expr] = {}
     notes: list[str] = []
-    for name in (n.id for n in ast.walk(stmt.annotation) if isinstance(n, ast.Name) and n.id in ctx.alias_meta):
+    for name in (
+        n.id
+        for n in ast.walk(stmt.annotation)
+        if isinstance(n, ast.Name) and n.id in ctx.alias_meta
+    ):
         meta = [*ctx.alias_meta[name], *meta]
         break
     for m in meta:
@@ -251,7 +361,9 @@ def _field(
     call = _field_call(stmt.value)
     if call:
         kw.update({k.arg: k.value for k in call.keywords if k.arg})
-        if call.args and not (isinstance(call.args[0], ast.Constant) and call.args[0].value is Ellipsis):
+        if call.args and not (
+            isinstance(call.args[0], ast.Constant) and call.args[0].value is Ellipsis
+        ):
             kw.setdefault("default", call.args[0])
     default = kw.get("default") if (call or meta) else None
     if stmt.value is not None and not call:
@@ -264,7 +376,12 @@ def _field(
     is_none = isinstance(default, ast.Constant) and default.value is None
     if optional_by_absence or is_none:
         if ty.name != "Option":
-            ctx.col.diag("PY2RS009", stmt, f"{struct}.{py} becomes Option (default None / not required)", severity="info")
+            ctx.col.diag(
+                "PY2RS009",
+                stmt,
+                f"{struct}.{py} becomes Option (default None / not required)",
+                severity="info",
+            )
         ty = option(ty)
         attrs += ["default", 'skip_serializing_if = "Option::is_none"']
         default_expr = ir.Lit(kind="none", ty=ty)
@@ -274,18 +391,24 @@ def _field(
     docs: list[str] = []
     schema_attr: list[str] = []
     if isinstance(kw.get("description"), ast.Constant):
-        docs.append(str(kw["description"].value))  # type: ignore[attr-defined]
+        docs.append(str(_const(kw["description"])))
     constraints = [f"{k}={ast.unparse(kw[k])}" for k in CONSTRAINTS if k in kw] + notes
     if ctx.cfg.schema_enabled:
         items, _ = field_items(ty, kw, default)
         if items:
             schema_attr.append(f"#[{attr}({', '.join(items)})]")
         if constraints:
-            ctx.col.diag("PY2RS049", stmt, f"{struct}.{py}: {', '.join(constraints)} (schema only, not validated)", severity="info", construct=py)
+            ctx.col.diag(
+                "PY2RS049",
+                stmt,
+                f"{struct}.{py}: {', '.join(constraints)} (schema only, not validated)",
+                severity="info",
+                construct=py,
+            )
     elif constraints:
         docs.append("constraints (not enforced): " + ", ".join(constraints))
         ctx.col.diag("PY2RS017", stmt, f"{struct}.{py}: {', '.join(constraints)}", construct=py)
-    if isinstance(kw.get("exclude"), ast.Constant) and kw["exclude"].value:  # type: ignore[attr-defined]
+    if _const(kw.get("exclude")):
         attrs.append("skip_serializing")
     rust = snake(py)
     alias = kw.get("alias")
@@ -296,7 +419,9 @@ def _field(
             attrs.insert(1, f'alias = "{_esc(py)}"')
     info.fields[py] = FieldInfo(py, rust, ty, default_expr)
     serde = [f"#[serde({', '.join(attrs)})]"] if attrs else []
-    return ir.FieldDef(rust, ty, docs, serde + schema_attr, span=ir.span_of(stmt, ctx.col.file)), extra
+    return ir.FieldDef(
+        rust, ty, docs, serde + schema_attr, span=ir.span_of(stmt, ctx.col.file)
+    ), extra
 
 
 def _emptyish(node: ast.expr | None, ty: RType) -> bool:
@@ -311,25 +436,50 @@ def _emptyish(node: ast.expr | None, ty: RType) -> bool:
 
 
 def _default(
-    ctx: Ctx, mapper: TypeMapper, struct: str, py: str, default: ast.expr | None, factory: ast.expr | None, ty: RType
+    ctx: Ctx,
+    mapper: TypeMapper,
+    struct: str,
+    py: str,
+    default: ast.expr | None,
+    factory: ast.expr | None,
+    ty: RType,
 ) -> tuple[str, ir.RExpr, list[ir.Item]]:
     """(serde attribute, Rust default expression, helper items) for a field default."""
     std = ir.Call(func=ir.Path(path="Default::default"), ty=ty)
-    if factory is not None and isinstance(factory, ast.Name) and factory.id in FACTORIES and ty.name in DEFAULT_TYPES:
+    if (
+        factory is not None
+        and isinstance(factory, ast.Name)
+        and factory.id in FACTORIES
+        and ty.name in DEFAULT_TYPES
+    ):
         return "default", std, []
     if _emptyish(default, ty):
         return "default", std, []
     source: ast.expr | None = default
     if factory is not None:
-        source = factory.body if isinstance(factory, ast.Lambda) else ast.Call(func=factory, args=[], keywords=[])
+        source = (
+            factory.body
+            if isinstance(factory, ast.Lambda)
+            else ast.Call(func=factory, args=[], keywords=[])
+        )
         ast.copy_location(source, factory)
         ast.fix_missing_locations(source)
     fn = f"default_{snake(struct)}_{snake(py)}"
     lw = ExprLowerer(ctx, mapper)
     try:
-        value = lw.coerce(lw.expr(source), ty)  # type: ignore[arg-type]
+        assert source is not None
+        value = lw.coerce(lw.expr(source), ty)
     except Unsupported as exc:
-        value = ir.TodoX(marker=ctx.col.todo(exc.code, exc.node or source, f"default of {struct}.{py}: {exc.construct}", kind="expr"))
-    helper = ir.Function(fn, [], ty, [ir.Return(value, True)], vis="", span=ir.span_of(source, ctx.col.file))
+        value = ir.TodoX(
+            marker=ctx.col.todo(
+                exc.code,
+                exc.node or source,
+                f"default of {struct}.{py}: {exc.construct}",
+                kind="expr",
+            )
+        )
+    helper = ir.Function(
+        fn, [], ty, [ir.Return(value, True)], vis="", span=ir.span_of(source, ctx.col.file)
+    )
     ownership.apply(helper)
     return f'default = "{fn}"', ir.Call(func=ir.Path(path=fn), ty=ty), [helper]

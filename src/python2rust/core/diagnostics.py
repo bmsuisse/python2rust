@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Iterator
 
 DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS001": "The Python source has a syntax error; no Rust could be produced.",
@@ -55,7 +55,7 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS040": "A mutable container is aliased and then mutated; Rust clones, Python shares.",
     "PY2RS041": "Drift: int is i64 while Python ints are unbounded; overflow panics (checked) or wraps (wrapping/native).",
     "PY2RS042": "Drift: str(float)/repr/format are emulated by the runtime crate and may differ in rare cases.",
-    "PY2RS043": "Drift: deserialisation is strict; Pydantic's lax coercion (\"25\" -> 25) is not reproduced.",
+    "PY2RS043": 'Drift: deserialisation is strict; Pydantic\'s lax coercion ("25" -> 25) is not reproduced.',
     "PY2RS044": "Drift: Unicode-sensitive str methods (isdigit, lower, upper) follow Rust, not Python, rules.",
     "PY2RS045": "Drift: IndexError/KeyError/ValueError/ZeroDivisionError become panics instead of exceptions.",
     "PY2RS046": "Drift: float division by zero yields inf/nan instead of raising ZeroDivisionError.",
@@ -108,7 +108,9 @@ class PendingTodo:
 
     def stable_id(self) -> str:
         """Hash of (construct, normalised snippet, enclosing item): survives re-translation."""
-        text = "\0".join((self.code, self.construct, " ".join(self.snippet.split()), self.enclosing))
+        text = "\0".join(
+            (self.code, self.construct, " ".join(self.snippet.split()), self.enclosing)
+        )
         return "t" + hashlib.sha256(text.encode()).hexdigest()[:8]
 
 
@@ -139,7 +141,7 @@ class Collector:
     _seen_drift: set[tuple[str, str]] = field(default_factory=set)
 
     @contextmanager
-    def enclosing(self, name: str) -> Iterator[None]:
+    def enclosing(self, name: str) -> Generator[None]:
         """Name the item being translated; it feeds stable TODO ids and drift de-duplication."""
         self._scope.append(name)
         try:
@@ -161,7 +163,16 @@ class Collector:
             raise KeyError(f"unregistered diagnostic code {code}")
         line, col = getattr(node, "lineno", 0), getattr(node, "col_offset", 0)
         self.diagnostics.append(
-            Diagnostic(code, severity, message or DIAGNOSTIC_CODES[code], self.file, line, col, construct, hint)
+            Diagnostic(
+                code,
+                severity,
+                message or DIAGNOSTIC_CODES[code],
+                self.file,
+                line,
+                col,
+                construct,
+                hint,
+            )
         )
 
     def drift(self, code: str, node: ast.AST | None, what: str) -> None:
@@ -169,14 +180,24 @@ class Collector:
         key = (code, ".".join(self._scope))
         if key not in self._seen_drift:
             self._seen_drift.add(key)
-            self.diag(code, node, f"{DIAGNOSTIC_CODES[code]} ({what})", severity="info", construct=what)
+            self.diag(
+                code, node, f"{DIAGNOSTIC_CODES[code]} ({what})", severity="info", construct=what
+            )
 
     def todo(
-        self, code: str, node: ast.AST | None, construct: str, *, kind: str = "stmt", hint: str | None = None
+        self,
+        code: str,
+        node: ast.AST | None,
+        construct: str,
+        *,
+        kind: str = "stmt",
+        hint: str | None = None,
     ) -> str:
         """Record a TODO and return the marker text that goes inside `todo!("...")`."""
         line = getattr(node, "lineno", 0)
-        self.diag(code, node, f"{DIAGNOSTIC_CODES[code]} ({construct})", construct=construct, hint=hint)
+        self.diag(
+            code, node, f"{DIAGNOSTIC_CODES[code]} ({construct})", construct=construct, hint=hint
+        )
         marker = f"python2rust {code}: {construct} at {self.file}:{line}"
         snippet = (ast.get_source_segment(self.source, node) or "") if node is not None else ""
         self.todos.append(

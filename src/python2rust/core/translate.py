@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import resources
@@ -37,7 +37,12 @@ def format_rust(text: str, timeout: float = 30.0) -> tuple[str, str | None]:
     """Run `rustfmt --edition 2024`; returns (text, error). On any failure the input is returned."""
     try:
         done = subprocess.run(
-            ["rustfmt", "--edition", "2024"], input=text, capture_output=True, text=True, timeout=timeout, check=False
+            ["rustfmt", "--edition", "2024"],
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
         )
     except FileNotFoundError:
         return text, "rustfmt is not installed"
@@ -49,12 +54,18 @@ def format_rust(text: str, timeout: float = 30.0) -> tuple[str, str | None]:
 
 
 def _syntax_error(exc: Exception, path: str) -> TranslateResult:
-    if isinstance(exc, (RecursionError, MemoryError)):  # not a syntax problem: the input is too big or too nested
+    if isinstance(
+        exc, (RecursionError, MemoryError)
+    ):  # not a syntax problem: the input is too big or too nested
         hint = "split the file or flatten the deeply nested expression"
-        return _failure(path, "PY2RS050", f"input too complex to parse ({type(exc).__name__})", hint=hint)
+        return _failure(
+            path, "PY2RS050", f"input too complex to parse ({type(exc).__name__})", hint=hint
+        )
     line = getattr(exc, "lineno", 0) or 0
     msg = getattr(exc, "msg", None) or str(exc) or type(exc).__name__
-    return _failure(path, "PY2RS001", f"syntax error: {msg}", line, (getattr(exc, "offset", 0) or 0) - 1)
+    return _failure(
+        path, "PY2RS001", f"syntax error: {msg}", line, (getattr(exc, "offset", 0) or 0) - 1
+    )
 
 
 def _locate(pending_marker: str, lines: list[str], start: int) -> int:
@@ -83,13 +94,24 @@ def _finish_todos(col: Collector, text: str) -> tuple[Todo, ...]:
             tid = f"{tid}-{seen[tid]}"
         context = "\n".join(lines[max(0, i - 5) : i + 6]) if i >= 0 else ""
         out.append(
-            Todo(tid, p.code, col.file, p.line, p.snippet, context, i + 1 if i >= 0 else 0, p.kind, bool(p.review_reason), p.review_reason)
+            Todo(
+                tid,
+                p.code,
+                col.file,
+                p.line,
+                p.snippet,
+                context,
+                i + 1 if i >= 0 else 0,
+                p.kind,
+                bool(p.review_reason),
+                p.review_reason,
+            )
         )
     return tuple(out)
 
 
 @contextmanager
-def _deep_recursion(limit: int = 10_000) -> Iterator[None]:
+def _deep_recursion(limit: int = 10_000) -> Generator[None]:
     """Pure-Python recursion is cheap in 3.12+; give hostile-but-bounded input room before it is a TODO."""
     old = sys.getrecursionlimit()
     sys.setrecursionlimit(max(old, limit))
@@ -99,22 +121,34 @@ def _deep_recursion(limit: int = 10_000) -> Iterator[None]:
         sys.setrecursionlimit(old)
 
 
-def _failure(path: str, code: str, message: str, line: int = 0, col: int = 0, hint: str | None = None) -> TranslateResult:
+def _failure(
+    path: str, code: str, message: str, line: int = 0, col: int = 0, hint: str | None = None
+) -> TranslateResult:
     diag = Diagnostic(code, "error", message, path, line, max(col, 0), None, hint)
     text = " ".join(f"{code}: {message}".split())
-    stats = {"functions_total": 0, "functions_clean": 0, "models_total": 0, "models_clean": 0, "todo_count": 0}
+    stats = {
+        "functions_total": 0,
+        "functions_clean": 0,
+        "models_total": 0,
+        "models_clean": 0,
+        "todo_count": 0,
+    }
     return TranslateResult(f"// python2rust {text} ({path})\n", (diag,), (), stats)
 
 
-def translate_source(source: str, path: str = "<string>", config: Config | None = None) -> TranslateResult:
+def translate_source(
+    source: str, path: str = "<string>", config: Config | None = None
+) -> TranslateResult:
     """Translate Python `source` to Rust. Never raises, never runs the source (`ast.parse` only)."""
     cfg = config or Config()
     if len(source.encode("utf-8", errors="replace")) > cfg.max_source_bytes:
-        return _failure(path, "PY2RS050", f"input is larger than the {cfg.max_source_bytes} byte limit")
+        return _failure(
+            path, "PY2RS050", f"input is larger than the {cfg.max_source_bytes} byte limit"
+        )
     with _deep_recursion():
         try:
             return _translate(source, path, cfg)
-        except Exception as exc:  # noqa: BLE001 - the contract is "never raises"
+        except Exception as exc:
             return _failure(path, "PY2RS002", f"internal error: {type(exc).__name__}: {exc}"[:200])
 
 
@@ -135,7 +169,10 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
             col.diag("PY2RS031", None, f"rustfmt: {error}")
     text, source_map = extract_markers(text)
     todos = _finish_todos(col, text)
-    stats = {k: build.stats.get(k, 0) for k in ("functions_total", "functions_clean", "models_total", "models_clean")}
+    stats = {
+        k: build.stats.get(k, 0)
+        for k in ("functions_total", "functions_clean", "models_total", "models_clean")
+    }
     stats["todo_count"] = len(todos)
     for t in todos:
         stats[f"todo.{t.code}"] = stats.get(f"todo.{t.code}", 0) + 1
@@ -143,4 +180,6 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
         if d.severity == "info" and d.code in DRIFT_CODES:
             stats[f"drift.{d.code}"] = stats.get(f"drift.{d.code}", 0) + 1
     stats["needs_review"] = sum(1 for d in col.diagnostics if d.code == "PY2RS030")
-    return TranslateResult(text, tuple(col.diagnostics), todos, stats, source_map, tuple(dict.fromkeys(ctx.schemas)))
+    return TranslateResult(
+        text, tuple(col.diagnostics), todos, stats, source_map, tuple(dict.fromkeys(ctx.schemas))
+    )

@@ -10,7 +10,7 @@ from . import ir
 from .rtypes import NOT_CLONED, STR, is_copy, is_ref, peel
 
 
-def _needs_clone(ty) -> bool:  # noqa: ANN001
+def _needs_clone(ty) -> bool:
     return is_ref(ty) or not (is_copy(ty) or ty.name in NOT_CLONED)
 
 
@@ -45,7 +45,10 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             e.recv, e.args = expr(e.recv, False), [expr(a, True) for a in e.args]
         case ir.Macro():
             by_move = e.name in ("vec", "vec_repeat", "json")
-            e.args = [expr(a, by_move and not (e.name == "vec_repeat" and i == 1)) for i, a in enumerate(e.args)]
+            e.args = [
+                expr(a, by_move and not (e.name == "vec_repeat" and i == 1))
+                for i, a in enumerate(e.args)
+            ]
         case ir.Bin():
             e.left, e.right = expr(e.left, False), expr(e.right, False)
         case ir.RangeX():
@@ -79,7 +82,9 @@ def block(stmts: list[ir.RStmt]) -> None:
             case ir.ExprS():
                 s.expr = expr(s.expr, False)
             case ir.Return():
-                keep = isinstance(s.value, ir.Var) and not is_ref(s.value.ty)  # the function ends: a move is fine
+                keep = isinstance(s.value, ir.Var) and not is_ref(
+                    s.value.ty
+                )  # the function ends: a move is fine
                 s.value = _opt(s.value, not keep)
             case ir.IfS():
                 s.cond = expr(s.cond, False)

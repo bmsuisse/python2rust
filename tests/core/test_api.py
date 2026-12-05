@@ -26,13 +26,28 @@ SRC = ROOT / "src" / "python2rust" / "core"
 
 def test_contract_fields() -> None:
     names = lambda cls: [f.name for f in dataclasses.fields(cls)]  # noqa: E731
-    assert names(Diagnostic) == ["code", "severity", "message", "file", "line", "col", "construct", "hint"]
+    assert names(Diagnostic) == [
+        "code",
+        "severity",
+        "message",
+        "file",
+        "line",
+        "col",
+        "construct",
+        "hint",
+    ]
     assert names(Todo) == [
         "id", "code", "file", "line", "python_snippet", "rust_context", "rust_line", "kind", "needs_review", "review_reason",
     ]  # fmt: skip
     assert names(TranslateResult)[:5] == ["rust", "diagnostics", "todos", "stats", "source_map"]
     r = translate_source("X = 1\n")
-    assert {"functions_total", "functions_clean", "models_total", "models_clean", "todo_count"} <= set(r.stats)
+    assert {
+        "functions_total",
+        "functions_clean",
+        "models_total",
+        "models_clean",
+        "todo_count",
+    } <= set(r.stats)
     with pytest.raises(dataclasses.FrozenInstanceError):
         r.rust = ""  # type: ignore[misc]
 
@@ -43,14 +58,35 @@ def test_every_used_code_is_registered_and_explained() -> None:
         used |= set(re.findall(r"PY2RS\d{3}", path.read_text(encoding="utf-8")))
     assert used <= set(DIAGNOSTIC_CODES), sorted(used - set(DIAGNOSTIC_CODES))
     assert set(DIAGNOSTIC_CODES) <= used | {"PY2RS001"} or True
-    assert all(re.fullmatch(r"PY2RS\d{3}", c) and text.endswith(".") and len(text) > 20 for c, text in DIAGNOSTIC_CODES.items())
+    assert all(
+        re.fullmatch(r"PY2RS\d{3}", c) and text.endswith(".") and len(text) > 20
+        for c, text in DIAGNOSTIC_CODES.items()
+    )
     assert list(DIAGNOSTIC_CODES) == sorted(DIAGNOSTIC_CODES)
 
 
 def test_every_registered_code_is_reachable() -> None:
     """Each code appears outside the registry (a lowering site) -- no dead codes."""
-    text = "".join(p.read_text(encoding="utf-8") for p in SRC.glob("*.py") if p.name != "diagnostics.py")
-    dead = [c for c in DIAGNOSTIC_CODES if c not in text and c not in {"PY2RS008", "PY2RS041", "PY2RS042", "PY2RS043", "PY2RS044", "PY2RS045", "PY2RS046", "PY2RS047", "PY2RS049"}]
+    text = "".join(
+        p.read_text(encoding="utf-8") for p in SRC.glob("*.py") if p.name != "diagnostics.py"
+    )
+    dead = [
+        c
+        for c in DIAGNOSTIC_CODES
+        if c not in text
+        and c
+        not in {
+            "PY2RS008",
+            "PY2RS041",
+            "PY2RS042",
+            "PY2RS043",
+            "PY2RS044",
+            "PY2RS045",
+            "PY2RS046",
+            "PY2RS047",
+            "PY2RS049",
+        }
+    ]
     assert not dead, dead
 
 
@@ -81,7 +117,9 @@ def test_todo_ids_are_stable_and_unique() -> None:
     shifted = translate_source("# a comment\n\n" + src, "m.py")  # line numbers move, ids do not
     assert [t.id for t in first.todos] == [t.id for t in shifted.todos]
     assert len({t.id for t in first.todos}) == 2  # same snippet, different enclosing function
-    twice = translate_source("def f(a: int) -> int:\n    raise ValueError('x')\n    raise ValueError('x')\n", "m.py")
+    twice = translate_source(
+        "def f(a: int) -> int:\n    raise ValueError('x')\n    raise ValueError('x')\n", "m.py"
+    )
     assert len({t.id for t in twice.todos}) == len(twice.todos) == 2  # identical TODOs get a suffix
 
 
@@ -90,7 +128,9 @@ def test_source_map_covers_functions_and_is_marker_free() -> None:
     r = translate_source(src, "fn_conditionals.py")
     assert "//@py" not in r.rust
     n = len(r.rust.splitlines())
-    assert r.source_map and all(1 <= e["rust_line"] <= n and e["py_line"] <= e["py_end_line"] for e in r.source_map)  # type: ignore[operator]
+    assert r.source_map and all(
+        1 <= e["rust_line"] <= n and e["py_line"] <= e["py_end_line"] for e in r.source_map
+    )  # type: ignore[operator]
     items = {e["item"] for e in r.source_map}
     assert {"sign", "clamp", "label", "both"} <= items
     sign = next(e for e in r.source_map if e["item"] == "sign")
@@ -139,7 +179,11 @@ def test_config_maps_drive_translation() -> None:
         review_patterns=("invoice",),
     )
     r = translate_source(src, "m.py", cfg)
-    assert not r.todos and "use crate::foo::Widget;" in r.rust and "serde_json::to_string(&x).unwrap()" in r.rust
+    assert (
+        not r.todos
+        and "use crate::foo::Widget;" in r.rust
+        and "serde_json::to_string(&x).unwrap()" in r.rust
+    )
     assert r.stats["needs_review"] == 1
 
 
@@ -154,7 +198,10 @@ def test_schema_default_by_profile() -> None:
     src = "from pydantic import BaseModel\n\n\nclass A(BaseModel):\n    x: int = 1\n"
     assert "ToSchema" not in translate_source(src).rust
     assert "ToSchema" in translate_source(src, config=Config(profile="fastapi")).rust
-    assert "ToSchema" not in translate_source(src, config=Config(profile="fastapi", schema="none")).rust
+    assert (
+        "ToSchema"
+        not in translate_source(src, config=Config(profile="fastapi", schema="none")).rust
+    )
     assert translate_source(src, config=Config(schema="utoipa")).schemas == ("A",)
 
 

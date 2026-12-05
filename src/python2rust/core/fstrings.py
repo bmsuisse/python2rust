@@ -31,22 +31,29 @@ def _rust_spec(lw: Lowerer, spec: str, e: ir.RExpr, node: ast.AST | None) -> tup
     if not m or m[1] in ("{", "}"):
         raise Unsupported("PY2RS022", f"format spec {spec!r}", node)
     fill, align, sign, zero, width, prec, kind = m.groups()
-    if kind in ("x", "X", "b", "o") and not (isinstance(e, ir.Lit) and e.value >= 0):  # type: ignore[operator]
-        raise Unsupported("PY2RS022", "hex/octal/binary of an int that may be negative (Rust prints two's complement)", node)
+    lit = ir.lit_int(e)
+    if kind in ("x", "X", "b", "o") and (lit is None or lit < 0):
+        raise Unsupported(
+            "PY2RS022",
+            "hex/octal/binary of an int that may be negative (Rust prints two's complement)",
+            node,
+        )
     if kind in ("f", "F"):
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS022", f"format spec {spec!r} on {ty.rust()}", node)
         prec = prec or "6"
         if ty == INT:
             e = ir.Cast(operand=e, ty=FLOAT)
-    elif ty == FLOAT and kind is None and prec is None:
-        e = display(lw, e, node)
-    elif ty == BOOL:
+    elif (ty == FLOAT and kind is None and prec is None) or ty == BOOL:
         e = display(lw, e, node)
     if width and not align and (ty in (INT, FLOAT)):
         align = ">"
     out = (f"{fill or ''}{align}" if align else "") + (sign or "") + ("0" if zero else "")
-    out += (width or "") + (f".{prec}" if prec else "") + (kind if kind in ("x", "X", "b", "o") else "")
+    out += (
+        (width or "")
+        + (f".{prec}" if prec else "")
+        + (kind if kind in ("x", "X", "b", "o") else "")
+    )
     return out, e
 
 
@@ -64,10 +71,11 @@ def piece(lw: Lowerer, node: ast.FormattedValue) -> tuple[str, ir.RExpr]:
         raise Unsupported("PY2RS022", "!a conversion", node)
     spec = ""
     if node.format_spec is not None:
-        parts = node.format_spec.values  # type: ignore[attr-defined]
-        if not all(isinstance(p, ast.Constant) for p in parts):
+        assert isinstance(node.format_spec, ast.JoinedStr)
+        parts = [p.value for p in node.format_spec.values if isinstance(p, ast.Constant)]
+        if len(parts) != len(node.format_spec.values):
             raise Unsupported("PY2RS022", "nested format spec", node)
-        spec = "".join(str(p.value) for p in parts)  # type: ignore[attr-defined]
+        spec = "".join(str(p) for p in parts)
     if spec:
         rspec, e = _rust_spec(lw, spec, e, node)
         return "{:" + rspec + "}", e

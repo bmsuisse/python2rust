@@ -42,7 +42,9 @@ def _prec(e: ir.RExpr) -> int:
             return _prec(e.operand)
         case ir.Un() | ir.Ref() | ir.Deref():
             return UNARY
-        case ir.Lit() if e.kind in ("int", "float") and isinstance(e.value, (int, float)) and e.value < 0:
+        case ir.Lit() if (
+            isinstance(e.value, int | float) and not isinstance(e.value, bool) and e.value < 0
+        ):
             return UNARY
         case ir.Path() if e.path.startswith("&"):
             return UNARY
@@ -67,11 +69,11 @@ def _lit(e: ir.Lit, suffix: bool = False) -> str:
     match e.kind:
         case "int":
             return f"{v}_i64" if suffix else str(v)
-        case "float":
+        case "float" if isinstance(v, float | int):
             if v != v:
                 return "f64::NAN"
             if v in (float("inf"), float("-inf")):
-                return "f64::INFINITY" if v > 0 else "f64::NEG_INFINITY"  # type: ignore[operator]
+                return "f64::INFINITY" if v > 0 else "f64::NEG_INFINITY"
             text = repr(v)
             text = text if any(c in text for c in ".e") else text + ".0"
             return f"{text}_f64" if suffix else text
@@ -80,7 +82,7 @@ def _lit(e: ir.Lit, suffix: bool = False) -> str:
         case "str":
             return f'"{rust_escape(str(v))}"'
         case "bytes":
-            return 'b"' + "".join(f"\\x{b:02x}" for b in v) + '"'  # type: ignore[union-attr]
+            return 'b"' + "".join(f"\\x{b:02x}" for b in (v if isinstance(v, bytes) else b"")) + '"'
         case "none":
             return "None"
         case _:
@@ -151,7 +153,11 @@ def _expr(e: ir.RExpr) -> str:
         case ir.CloneX():
             return f"{_recv(e.operand)}.clone()"
         case ir.Template():
-            return re.sub(r"\{(\d+)\}", lambda m: expr(e.args[int(m[1])], POSTFIX) if int(m[1]) < len(e.args) else "", e.template)
+            return re.sub(
+                r"\{(\d+)\}",
+                lambda m: expr(e.args[int(m[1])], POSTFIX) if int(m[1]) < len(e.args) else "",
+                e.template,
+            )
         case ir.TodoX():
             return f'todo!("{rust_escape(e.marker)}")'
     raise TypeError(f"cannot emit {type(e).__name__}")
@@ -171,7 +177,8 @@ def _macro(e: ir.Macro) -> str:
             msg = f', "{{}}", {args[1]}' if len(args) > 1 else ""
             return f"assert!({args[0]}{msg})"
         case "matches":
-            return f"matches!({args[0]}, {pat(e.pat)})"  # type: ignore[arg-type]
+            assert e.pat is not None
+            return f"matches!({args[0]}, {pat(e.pat)})"
         case "json":
             return f"serde_json::json!({args[0]})"
     raise ValueError(e.name)
@@ -276,7 +283,7 @@ def _if(s: ir.IfS, item: str) -> list[str]:
         lines[-1] += " else " + rest[0]
         return lines + rest[1:]
     lines[-1] = "} else {"
-    return lines + [*_body(s.other, item), "}"]
+    return [*lines, *_body(s.other, item), "}"]
 
 
 # -- items ------------------------------------------------------------------------------
@@ -285,22 +292,30 @@ def _docs(doc: list[str], pad: str = "") -> list[str]:
 
 
 def _struct(s: ir.Struct) -> list[str]:
-    out = _docs(s.doc) + [f"#[derive({', '.join(s.derives)})]"] + s.attrs
+    out = [*_docs(s.doc), f"#[derive({', '.join(s.derives)})]", *s.attrs]
     if s.tuple_inner is not None:
-        return out + [f"{s.vis}struct {s.name}(pub {s.tuple_inner.rust()});"]
+        return [*out, f"{s.vis}struct {s.name}(pub {s.tuple_inner.rust()});"]
     out.append(f"{s.vis}struct {s.name} {{")
     for f in s.fields:
-        out += indent(_marker(f, s.name) + _docs(f.doc) + f.attrs) + [f"    pub {f.name}: {f.ty.rust()},"]
-    return out + ["}"]
+        out += [
+            *indent(_marker(f, s.name) + _docs(f.doc) + f.attrs),
+            f"    pub {f.name}: {f.ty.rust()},",
+        ]
+    return [*out, "}"]
 
 
 def _enum(e: ir.EnumDef) -> list[str]:
-    out = _docs(e.doc) + [f"#[derive({', '.join(e.derives)})]"] + e.attrs + [f"{e.vis}enum {e.name} {{"]
+    out = [
+        *_docs(e.doc),
+        f"#[derive({', '.join(e.derives)})]",
+        *e.attrs,
+        f"{e.vis}enum {e.name} {{",
+    ]
     for v in e.variants:
         out += indent(_docs(v.doc) + v.attrs)
         text = v.name + (f"({v.payload.rust()})" if v.payload else "")
         out.append(f"    {text}{f' = {v.discriminant}' if v.discriminant else ''},")
-    return out + ["}"]
+    return [*out, "}"]
 
 
 def _function(f: ir.Function) -> list[str]:
@@ -314,8 +329,11 @@ def _function(f: ir.Function) -> list[str]:
 def _const(c: ir.Const) -> list[str]:
     out = _docs(c.doc)
     if c.kind == "static":
-        return out + [f"{c.vis}static {c.name}: LazyLock<{c.ty.rust()}> = LazyLock::new(|| {expr(c.value)});"]
-    return out + [f"{c.vis}const {c.name}: {c.ty.rust()} = {expr(c.value)};"]
+        return [
+            *out,
+            f"{c.vis}static {c.name}: LazyLock<{c.ty.rust()}> = LazyLock::new(|| {expr(c.value)});",
+        ]
+    return [*out, f"{c.vis}const {c.name}: {c.ty.rust()} = {expr(c.value)};"]
 
 
 def item_lines(item: ir.Item) -> list[str]:
@@ -381,11 +399,14 @@ def extract_markers(text: str) -> tuple[str, list[dict[str, object]]]:
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith(MARK):
-            a, b, item = stripped[len(MARK):].split(" ", 2)
+            a, b, item = stripped[len(MARK) :].split(" ", 2)
             pending.append((int(a), int(b), item))
             continue
         out.append(line)
         if pending and stripped:
-            smap += [{"rust_line": len(out), "py_line": a, "py_end_line": b, "item": item} for a, b, item in pending]
+            smap += [
+                {"rust_line": len(out), "py_line": a, "py_end_line": b, "item": item}
+                for a, b, item in pending
+            ]
             pending = []
     return "\n".join(out) + "\n", smap

@@ -22,10 +22,17 @@ class Span:
 
 
 def span_of(node: ast.AST | None, file: str) -> Span | None:
-    if node is None or not hasattr(node, "lineno"):
+    line = getattr(node, "lineno", None)
+    if node is None or not isinstance(line, int):
         return None
-    line = node.lineno  # type: ignore[attr-defined]
-    return Span(file, line, node.col_offset, getattr(node, "end_lineno", line) or line, getattr(node, "end_col_offset", 0) or 0)  # type: ignore[attr-defined]
+    col = getattr(node, "col_offset", 0)
+    return Span(
+        file,
+        line,
+        col,
+        getattr(node, "end_lineno", line) or line,
+        getattr(node, "end_col_offset", 0) or 0,
+    )
 
 
 @dataclass(kw_only=True)
@@ -77,148 +84,155 @@ class Expr(Node):
     ty: RType = UNKNOWN
 
 
-@dataclass
+LitValue = int | float | bool | str | bytes | None
+
+
+@dataclass(kw_only=True)
 class Lit(Expr):
-    kind: str = "unit"  # int float bool str none unit bytes
-    value: object = None
-    suffixed: bool = False  # print `1_i64` (arguments to closures whose parameter types are inferred)
+    kind: str  # int float bool str none unit bytes
+    value: LitValue = None
+    suffixed: bool = (
+        False  # print `1_i64` (arguments to closures whose parameter types are inferred)
+    )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Var(Expr):
-    name: str = ""
+    name: str
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Path(Expr):
-    path: str = ""
+    path: str
     borrowed: bool = False  # a const/static item: moving it out needs a conversion
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Attr(Expr):
-    base: RExpr = None  # type: ignore[assignment]
-    name: str = ""
+    base: RExpr
+    name: str
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Index(Expr):
-    base: RExpr = None  # type: ignore[assignment]
-    index: RExpr = None  # type: ignore[assignment]
+    base: RExpr
+    index: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Call(Expr):
-    func: RExpr = None  # type: ignore[assignment]
+    func: RExpr
     args: list[RExpr] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Method(Expr):
-    recv: RExpr = None  # type: ignore[assignment]
-    name: str = ""
+    recv: RExpr
+    name: str
     args: list[RExpr] = field(default_factory=list)
     turbofish: RType | None = None
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Macro(Expr):
     """format/println/vec/vec_repeat/assert/matches/json."""
 
-    name: str = ""
+    name: str
     args: list[RExpr] = field(default_factory=list)
     template: str | None = None
     pat: Pat | None = None
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Un(Expr):
-    op: str = "-"
-    operand: RExpr = None  # type: ignore[assignment]
+    op: str
+    operand: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Bin(Expr):
-    op: str = "+"
-    left: RExpr = None  # type: ignore[assignment]
-    right: RExpr = None  # type: ignore[assignment]
+    op: str
+    left: RExpr
+    right: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Cast(Expr):
-    operand: RExpr = None  # type: ignore[assignment]
+    operand: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Ref(Expr):
-    operand: RExpr = None  # type: ignore[assignment]
+    operand: RExpr
     mut: bool = False
-    elide: bool = False  # the operand is already a `&T` in Rust (literals, const items): print it as-is
+    elide: bool = (
+        False  # the operand is already a `&T` in Rust (literals, const items): print it as-is
+    )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Deref(Expr):
-    operand: RExpr = None  # type: ignore[assignment]
+    operand: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Closure(Expr):
     params: list[Pat] = field(default_factory=list)
-    body: RExpr = None  # type: ignore[assignment]
+    body: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class IfX(Expr):
-    cond: RExpr = None  # type: ignore[assignment]
-    then: RExpr = None  # type: ignore[assignment]
-    other: RExpr = None  # type: ignore[assignment]
+    cond: RExpr
+    then: RExpr
+    other: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class BlockX(Expr):
     stmts: list[RStmt] = field(default_factory=list)
     tail: RExpr | None = None
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TupleX(Expr):
     elems: list[RExpr] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ArrayX(Expr):
     elems: list[RExpr] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class StructLit(Expr):
-    name: str = ""
+    name: str
     fields: list[tuple[str, RExpr]] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RangeX(Expr):
-    lo: RExpr = None  # type: ignore[assignment]
-    hi: RExpr = None  # type: ignore[assignment]
+    lo: RExpr
+    hi: RExpr
     inclusive: bool = False
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Template(Expr):
     """User-supplied Rust (library_map entries); `{0}`, `{1}` are replaced by the lowered args."""
 
-    template: str = ""
+    template: str
     args: list[RExpr] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CloneX(Expr):
-    operand: RExpr = None  # type: ignore[assignment]
+    operand: RExpr
 
 
-@dataclass
+@dataclass(kw_only=True)
 class TodoX(Expr):
-    marker: str = ""
+    marker: str
 
 
 RExpr = (
@@ -311,7 +325,21 @@ class CommentS(Node):
     text: str
 
 
-RStmt = Let | Assign | ExprS | Return | Break | Continue | IfS | WhileS | LoopS | ForS | MatchS | TodoS | CommentS
+RStmt = (
+    Let
+    | Assign
+    | ExprS
+    | Return
+    | Break
+    | Continue
+    | IfS
+    | WhileS
+    | LoopS
+    | ForS
+    | MatchS
+    | TodoS
+    | CommentS
+)
 
 
 # -- items ------------------------------------------------------------------------------
@@ -443,11 +471,13 @@ class Module:
 
 
 # -- small builders ---------------------------------------------------------------------
-def lit(kind: str, value: object, ty: RType, span: Span | None = None) -> Lit:
+def lit(kind: str, value: LitValue, ty: RType, span: Span | None = None) -> Lit:
     return Lit(kind=kind, value=value, ty=ty, span=span)
 
 
-def method(recv: RExpr, name: str, *args: RExpr, ty: RType = UNKNOWN, turbofish: RType | None = None) -> Method:
+def method(
+    recv: RExpr, name: str, *args: RExpr, ty: RType = UNKNOWN, turbofish: RType | None = None
+) -> Method:
     return Method(recv=recv, name=name, args=list(args), turbofish=turbofish, ty=ty, span=recv.span)
 
 
@@ -463,3 +493,10 @@ def is_place(e: RExpr) -> bool:
 def dup(e: RExpr) -> RExpr:
     """An independent copy: passes mutate nodes in place, so a node must never appear twice."""
     return copy.deepcopy(e)
+
+
+def lit_int(e: object) -> int | None:
+    """The value of an integer literal, else None."""
+    if isinstance(e, Lit) and e.kind == "int" and isinstance(e.value, int):
+        return e.value
+    return None

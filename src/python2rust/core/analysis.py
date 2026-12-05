@@ -7,7 +7,21 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 MUTATING_METHODS = frozenset(
-    "append extend insert pop remove clear sort reverse update setdefault add discard popitem".split()
+    [
+        "append",
+        "extend",
+        "insert",
+        "pop",
+        "remove",
+        "clear",
+        "sort",
+        "reverse",
+        "update",
+        "setdefault",
+        "add",
+        "discard",
+        "popitem",
+    ]
 )
 Path = tuple[int, ...]
 
@@ -58,7 +72,9 @@ class _Walker:
         else:
             root = _root(node)
             if root:
-                (self.out.method_mut if isinstance(node, ast.Subscript) else self.out.attr_mut).add(root)
+                (self.out.method_mut if isinstance(node, ast.Subscript) else self.out.attr_mut).add(
+                    root
+                )
                 self.uses[root].append(path)
             self.expr(node, path)
 
@@ -68,9 +84,13 @@ class _Walker:
                 self.uses[n.id].append(path)
             elif isinstance(n, ast.NamedExpr):
                 self.store(n.target.id, path)
-            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
-                if n.func.attr in MUTATING_METHODS and (root := _root(n.func.value)):
-                    self.out.method_mut.add(root)
+            elif (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr in MUTATING_METHODS
+                and (root := _root(n.func.value))
+            ):
+                self.out.method_mut.add(root)
 
     def block(self, stmts: list[ast.stmt], path: Path) -> None:
         for s in stmts:
