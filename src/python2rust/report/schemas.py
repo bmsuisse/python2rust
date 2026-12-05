@@ -866,6 +866,12 @@ _A["properties"]["equiv"] = {
         "status": {"enum": ["not-run", "opted-out", *_EQUIV["enum"]]},
         "decision": {"enum": ["accepted", "failed", "unverified"]},
         "reason": _STR_OR_NULL,
+        "needs_review": {"type": "boolean"},
+        "judged_accepted_by": {
+            "enum": ["default", "accept-judged", "ack-review", None],
+            "description": "who vouched for an accepted passed-judged result: default (plain "
+            "function), accept-judged (flag given), ack-review (needs_review TODO acknowledged)",
+        },
         "inputs": _INT,
         "counterexample": {"type": ["object", "null"]},
         "drift": {"type": "array"},
@@ -873,14 +879,14 @@ _A["properties"]["equiv"] = {
     },
     "required": ["status"],
 }
+_A["properties"]["verified_level"] = {
+    "type": ["string", "null"],
+    "description": "what an accepted fix was verified by, e.g. 'check+tests+equivalence' or "
+    "'check+tests, not equivalence' (--no-equiv); null when not accepted",
+}
 _A["required"].append("equiv")
 
 # --- the agent-first workflow: init, plan, next, done, status -------------------------------------
 from python2rust.workflow import schemas as workflow_schemas  # noqa: E402
 
 SCHEMAS.update(workflow_schemas.build(_head, _obj))
-_A["properties"]["verified_level"] = {
-    "type": ["string", "null"],
-    "description": "what an accepted fix was verified by, e.g. 'check+tests+equivalence' or "
-    "'check+tests, not equivalence' (--no-equiv); null when not accepted",
-}

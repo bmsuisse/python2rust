@@ -1157,6 +1157,26 @@ def apply_decision(
     return "unverified", f"equivalence unproven ({eq.get('reason')})"
 
 
+def judged_accepted_by(
+    eq: dict[str, Any], *, needs_review: bool, acked: bool, accept_judged: bool
+) -> str | None:
+    """Who vouched for an accepted judged pass, for the `apply` document (None: nobody had to).
+
+    `default`: a plain function, judged pass accepted by the rule; `accept-judged`: the same, with
+    `--accept-judged` given explicitly (it never lifts the needs_review rule); `ack-review`: a
+    needs_review TODO accepted because its id was acknowledged. A rules-level pass, a failure or
+    an unaccepted judged pass has no voucher.
+    """
+    if (
+        eq["status"] != "passed-judged"
+        or apply_decision(eq, needs_review=needs_review, acked=acked)[0] != "accepted"
+    ):
+        return None
+    if needs_review:
+        return "ack-review"
+    return "accept-judged" if accept_judged else "default"
+
+
 def equiv_for_function(
     modules: list[CheckModule],
     index: int,

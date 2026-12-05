@@ -19,6 +19,7 @@ from python2rust.agent.patches import (
     sha,
     splice,
 )
+from python2rust.agent.review import apply_floor
 from python2rust.cli import inputs, ops
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK, UsageError
 from python2rust.verify import ladder, testrun
@@ -133,6 +134,15 @@ def _module_of(src: Any, entry: dict[str, Any]) -> CheckModule:
     return ops.modules_for([src], [entry])[0]
 
 
+def _function_needs_review(python: str | None, function: str) -> bool:
+    """The review floor applied to the whole Python function, not only the TODO's snippet."""
+    fn = next((f for f in ladder.py_functions(python) if f["name"] == function), None)
+    if fn is None or python is None:
+        return False
+    text = "\n".join(python.splitlines()[fn["start"] - 1 : fn["end"]])
+    return bool(apply_floor({"python_snippet": text}).get("needs_review"))
+
+
 def _stored(store: PatchStore, todo_id: str, patch: str, meta: dict[str, Any], status: str) -> str:
     return store.save(todo_id, patch, {**meta, "status": status}).as_posix()
 
@@ -186,7 +196,10 @@ def _equivalence(
         return {"status": "not-run", "reason": why, "decision": "unverified"}, why
     eq = eqv.equiv_for_function(modules, index, files, function, equiv)
     decision, why = eqv.apply_decision(eq, needs_review=needs_review, acked=acked, comparable=True)
-    doc = {**eq, "decision": decision}
+    vouched = eqv.judged_accepted_by(
+        eq, needs_review=needs_review, acked=acked, accept_judged=equiv.accept_judged
+    )
+    doc = {**eq, "decision": decision, "needs_review": needs_review, "judged_accepted_by": vouched}
     return doc, why if decision != "accepted" else None
 
 
@@ -364,7 +377,7 @@ def apply_patch(
         )  # fmt: skip
     eq_doc, why = _equivalence(
         modules, mi, verdict["files"], function, equiv=equiv, no_equiv=no_equiv,
-        needs_review=bool(todo["needs_review"]),
+        needs_review=bool(todo["needs_review"]) or _function_needs_review(src.text, function),
         acked=ack_review == todo_id,
     )  # fmt: skip
     common["equiv"] = eq_doc

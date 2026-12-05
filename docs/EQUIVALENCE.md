@@ -149,8 +149,23 @@ or the Rust struct lacks `Serialize`/`Deserialize`, the model is `not-applicable
 
 ## `apply`
 
-`apply ... --run-python` runs the same check on the patched function after `cargo check` passes: a
-rules-level pass is accepted, a judged pass is accepted unless the TODO is flagged `needs_review` (then
-it needs a rules pass or `--ack-review TODO_ID`), `failed` is rejected (exit 4) and nothing is stored,
-`needs-judgement` is stored as `unverified` (exit 1), `not-applicable` does not block. Without
-`--run-python` `apply` behaves as before and reports `equiv: not-run`.
+`apply` compares the patched function with the Python whenever that is applicable: a pure
+module-level function with a JSON-able signature (the same rule as `verify --level equiv`). Running
+the Python needs consent, so the outcome depends on `--run-python`:
+
+| situation | result |
+|---|---|
+| not applicable (I/O, async, method, non-JSON parameters, module-level code) | accepted at check+tests; `equiv.status: not-applicable` with the reason |
+| applicable, no `--run-python` | `unverified` (exit 1): stored, not accepted. Pass `--run-python`, or `--no-equiv` |
+| applicable, `--no-equiv` | accepted at check+tests; `equiv.status: opted-out`; `verified_level` is `check+tests, not equivalence`; the patch metadata records it |
+| `--run-python`, `passed` | accepted |
+| `--run-python`, `passed-judged`, plain function | accepted, reported as `passed-judged` (never `passed`), `equiv.judged_accepted_by` is `default` (`accept-judged` when the flag was given) and `verified_level` says `(judged)` |
+| `--run-python`, `passed-judged`, TODO flagged `needs_review` | `unverified` unless `--ack-review TODO_ID` (`judged_accepted_by: ack-review`). `--accept-judged` does not lift this |
+| `failed` (two judge calls that disagree are `failed`) | rejected, exit 4, nothing stored |
+| `needs-judgement`, or the comparison could not run (the Python would not load, the harness did not build) | `unverified` |
+
+`--require-equiv` is the old name of the default and changes nothing; it cannot be combined with
+`--no-equiv`, nor can `--run-python`. The document's `equiv.decision` is `accepted`, `failed` or
+`unverified` in every row. `apply` also runs every translated test that lives in the module or uses its
+functions (in project mode, across the whole import component); a test that reaches another open
+TODO is listed as `skipped-todo` in `verification.tests`, counted as neither passed nor failed.
