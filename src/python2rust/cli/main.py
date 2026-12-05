@@ -332,6 +332,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--config", metavar="TOML", help="config file; [patch_gate] allow = [...] relaxes the gate"
     )
     p.add_argument(
+        "--allow-constant-body",
+        action="store_true",
+        help="accept a function-body fix that ignores every parameter the Python uses and is only a "
+        "constant (same as `constant-body` in [patch_gate] allow); otherwise it is rejected",
+    )
+    p.add_argument(
         "--author",
         default="agent",
         metavar="TAG",
@@ -787,7 +793,8 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
     doc, code = apply.apply_patch(
         args.todo_id, patch, paths=args.source, config_path=args.config, project=args.project,
         author=args.author, equiv=equiv_opts, ack_review=args.ack_review,
-        require_equiv=args.require_equiv, **_cargo_kwargs(args),
+        require_equiv=args.require_equiv, allow_constant_body=args.allow_constant_body,
+        **_cargo_kwargs(args),
     )  # fmt: skip
     text = (
         f"{doc['status']}: {args.todo_id}" + (f" ({doc['reason']})" if doc["reason"] else "") + "\n"

@@ -252,3 +252,59 @@ def test_constant_body_override_is_the_allow_list_token():
     assert patches.constant_body_violations("0.0", SIG, PY, allow=["constant-body"]) == []
     assert "constant-body" in patches.GATE_RULES  # so [patch_gate] allow accepts the name
     assert patches.gate("0.0", allow=["constant-body"]) == []
+
+
+# --- apply: a constant body is refused unless a human opts in -----------------------------------
+
+
+def _function_body_todo():
+    return {
+        "id": "fn-abc",
+        "kind": "function-body",
+        "code": "PY2RS000",
+        "rust_context": "pub fn scale(x: f64, k: f64) -> f64 {",
+        "python_snippet": "def scale(x: float, k: float) -> float:\n    return x * k",
+        "rust_line": 1,
+        "needs_review": False,
+    }
+
+
+def _apply_with(monkeypatch, tmp_path, patch, **kw):
+    from python2rust.agent import apply
+
+    py = tmp_path / "m.py"
+    py.write_text("def scale(x: float, k: float) -> float:\n    return x * k\n", encoding="utf-8")
+    entry = {"rust": "pub fn scale() {}\n", "source_map": None, "todos": [_function_body_todo()]}
+    monkeypatch.setattr(apply.ops, "run_translate", lambda *a, **k: [entry])
+    return apply.apply_patch(
+        "fn-abc", patch, paths=[str(py)], config_path=kw.pop("config_path", None),
+        project=str(tmp_path), author="t", **kw,
+    )  # fmt: skip
+
+
+def test_apply_rejects_a_constant_body_with_the_constant_body_token(monkeypatch, tmp_path):
+    doc, code = _apply_with(monkeypatch, tmp_path, "0.0")
+    assert code == 1 and doc["status"] == "rejected"
+    assert "constant-body" in {v["token"] for v in doc["gate"]["violations"]}
+    assert not (tmp_path / ".python2rust").exists()  # nothing stored
+
+
+@pytest.mark.parametrize("how", ["flag", "config"])
+def test_the_override_lets_the_gate_pass_and_apply_moves_on(monkeypatch, tmp_path, how):
+    from python2rust.errors import UsageError
+
+    kw: dict = {"allow_constant_body": True} if how == "flag" else {}
+    if how == "config":
+        cfg = tmp_path / "p.toml"
+        cfg.write_text('[patch_gate]\nallow = ["constant-body"]\n', encoding="utf-8")
+        kw["config_path"] = str(cfg)
+    # past the gate, the (fake) generated Rust has no todo!() to splice into: a usage error
+    with pytest.raises(UsageError, match="cannot find a todo"):
+        _apply_with(monkeypatch, tmp_path, "0.0", **kw)
+
+
+def test_the_cli_has_the_flag():
+    from python2rust.cli.main import build_parser
+
+    args = build_parser().parse_args(["apply", "t", "--patch", "-", "--allow-constant-body"])
+    assert args.allow_constant_body is True

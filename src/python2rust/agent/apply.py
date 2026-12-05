@@ -9,6 +9,7 @@ from python2rust.agent.patches import (
     PatchStore,
     SpliceError,
     check_id,
+    constant_body_violations,
     constant_body_warnings,
     gate,
     gate_allowlist,
@@ -83,6 +84,7 @@ def apply_patch(
     equiv: Any = None,
     ack_review: str | None = None,
     require_equiv: bool = False,
+    allow_constant_body: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Gate, splice, verify (parse, fmt, check) and store one fix. Exit: 0 accepted, 1 rejected by
     the gate or unverified, 2 unknown TODO, 4 the Rust does not compile.
@@ -123,11 +125,15 @@ def apply_patch(
 
     allow = gate_allowlist(config_path)
     violations = gate(patch, allow)
-    warnings = (
-        constant_body_warnings(patch, todo["rust_context"], todo["python_snippet"])
-        if todo["kind"] == "function-body"
-        else []
-    )
+    warnings: list[dict[str, Any]] = []
+    if todo["kind"] == "function-body":
+        violations += constant_body_violations(
+            patch,
+            todo["rust_context"],
+            todo["python_snippet"],
+            [*allow, *(["constant-body"] if allow_constant_body else [])],
+        )
+        warnings = constant_body_warnings(patch, todo["rust_context"], todo["python_snippet"])
     if allow:  # never silent: a relaxed gate is part of the record
         warnings.append(
             {
