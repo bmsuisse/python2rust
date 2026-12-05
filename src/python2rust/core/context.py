@@ -89,6 +89,9 @@ class Ctx:
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
     tests: list = field(default_factory=list)  # tests.TestEntry rows
     exceptions: dict[str, str | None] = field(default_factory=dict)  # exception class -> parent
+    imports_unmapped: dict[str, int] = field(
+        default_factory=dict
+    )  # root module -> unmapped imports
     templates: int = 0  # ir.Template uses: the one place user-supplied Rust text enters the IR
     schemas: list[str] = field(default_factory=list)  # Rust names deriving ToSchema (for api_docs)
     alias_meta: dict[str, list[ast.expr]] = field(
