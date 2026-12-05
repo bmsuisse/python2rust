@@ -21,35 +21,29 @@ pub fn bump(mut counts: rt::Shared<IndexMap<String, i64>>, key: String) {
 }
 
 pub fn tally(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<String, i64>> {
-    let mut out: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::new());
+    let mut out: IndexMap<String, i64> = IndexMap::new();
     let mut tmp1 = 0;
     while tmp1 < words.borrow().len() {
         let w = words.borrow()[tmp1].clone();
         tmp1 += 1;
-        {
-            let arg_0 = w.clone();
-            let arg_1 = rt::add(out.borrow().get(&w).cloned().unwrap_or(0), 1);
-            out.borrow_mut().insert(arg_0, arg_1)
-        };
+        out.insert(w.clone(), rt::add(out.get(&w).cloned().unwrap_or(0), 1));
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn group(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<i64, rt::Shared<Vec<String>>>> {
-    let mut out: rt::Shared<IndexMap<i64, rt::Shared<Vec<String>>>> =
-        rt::Shared::new(IndexMap::new());
+    let mut out: IndexMap<i64, rt::Shared<Vec<String>>> = IndexMap::new();
     let mut tmp1 = 0;
     while tmp1 < words.borrow().len() {
         let w = words.borrow()[tmp1].clone();
         tmp1 += 1;
-        out.borrow_mut()
-            .entry(w.chars().count() as i64)
+        out.entry(w.chars().count() as i64)
             .or_insert(rt::Shared::new(Vec::new()))
             .clone()
             .borrow_mut()
             .push(w.clone());
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn drop(mut d: rt::Shared<IndexMap<String, i64>>, key: String) -> i64 {

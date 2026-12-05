@@ -20,8 +20,7 @@ pub fn build(
     name: String,
     extra: IndexMap<String, String>,
 ) -> rt::Shared<IndexMap<String, String>> {
-    let mut out: rt::Shared<IndexMap<String, String>> =
-        rt::Shared::new(IndexMap::from([("name".to_string(), name.clone())]));
+    let mut out: IndexMap<String, String> = IndexMap::from([("name".to_string(), name.clone())]);
     for (k, v) in rt::Shared::new(extra.clone())
         .borrow()
         .iter()
@@ -29,9 +28,9 @@ pub fn build(
         .collect::<Vec<_>>()
         .into_iter()
     {
-        out.borrow_mut().insert(k.clone(), v.clone());
+        out.insert(k.clone(), v.clone());
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn r#use() -> i64 {

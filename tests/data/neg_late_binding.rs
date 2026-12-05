@@ -4,21 +4,13 @@
 use python2rust_rt as rt;
 
 pub fn closures() -> rt::Shared<Vec<i64>> {
-    let mut fs = rt::Shared::new(Vec::new());
+    let mut fs: Vec<impl Fn() -> i64> = Vec::new();
     for i in 0..3 {
         todo!(
             "python2rust taca02375 PY2RS026: closure reads i, which changes after the closure is made at neg_late_binding.py:7"
         );
     }
-    rt::Shared::new(
-        fs.borrow()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|f| f())
-            .collect::<Vec<_>>(),
-    )
+    rt::Shared::new(fs.iter().cloned().map(|f| f()).collect::<Vec<_>>())
 }
 
 pub fn adder(n: i64) -> impl Fn(i64) -> i64 {

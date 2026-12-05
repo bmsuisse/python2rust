@@ -83,37 +83,29 @@ pub fn by_length_desc(words: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>>
 }
 
 pub fn order(keys: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<String, i64>> {
-    let mut d: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::new());
+    let mut d: IndexMap<String, i64> = IndexMap::new();
     let mut tmp1 = 0;
     while tmp1 < keys.borrow().len() {
         let k = keys.borrow()[tmp1].clone();
         tmp1 += 1;
-        d.borrow_mut().insert(k.clone(), k.chars().count() as i64);
+        d.insert(k.clone(), k.chars().count() as i64);
     }
-    d.borrow_mut().insert("first".to_string(), 0);
-    d
+    d.insert("first".to_string(), 0);
+    rt::Shared::new(d)
 }
 
 pub fn pop_order(keys: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
-    let mut d: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(
-        keys.borrow()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|k| (k.clone(), 1))
-            .collect::<IndexMap<String, i64>>(),
-    );
-    d.borrow_mut().shift_remove("b").unwrap_or(0);
-    d.borrow_mut().insert("b".to_string(), 2);
-    rt::Shared::new(
-        d.borrow()
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect::<Vec<String>>(),
-    )
+    let mut d: IndexMap<String, i64> = keys
+        .borrow()
+        .iter()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|k| (k.clone(), 1))
+        .collect::<IndexMap<String, i64>>();
+    d.shift_remove("b").unwrap_or(0);
+    d.insert("b".to_string(), 2);
+    rt::Shared::new(d.keys().cloned().collect::<Vec<String>>())
 }
 
 pub fn truth(
@@ -123,26 +115,26 @@ pub fn truth(
     d: rt::Shared<IndexMap<String, i64>>,
     o: Option<i64>,
 ) -> rt::Shared<Vec<String>> {
-    let mut out: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<_> = Vec::new();
     if !s.is_empty() {
-        out.borrow_mut().push("s".to_string());
+        out.push("s".to_string());
     }
     if n != 0 {
-        out.borrow_mut().push("n".to_string());
+        out.push("n".to_string());
     }
     if !xs.borrow().is_empty() {
-        out.borrow_mut().push("xs".to_string());
+        out.push("xs".to_string());
     }
     if !d.borrow().is_empty() {
-        out.borrow_mut().push("d".to_string());
+        out.push("d".to_string());
     }
     if o.is_some_and(|v| v != 0) {
-        out.borrow_mut().push("o".to_string());
+        out.push("o".to_string());
     }
     if !!s.is_empty() && !(n != 0) {
-        out.borrow_mut().push("neither".to_string());
+        out.push("neither".to_string());
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn is_none(o: Option<i64>) -> rt::Shared<Vec<bool>> {
@@ -231,7 +223,7 @@ pub fn range_forms(n: i64) -> rt::Shared<Vec<i64>> {
 }
 
 pub fn pairing(xs: rt::Shared<Vec<String>>, ys: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<String>> {
-    let mut out: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<_> = Vec::new();
     for (i, (x, y)) in xs
         .borrow()
         .iter()
@@ -242,9 +234,9 @@ pub fn pairing(xs: rt::Shared<Vec<String>>, ys: rt::Shared<Vec<i64>>) -> rt::Sha
         .enumerate()
         .map(|(i, x)| (i as i64, x.clone()))
     {
-        out.borrow_mut().push(format!("{}{}{}", i, x, y));
+        out.push(format!("{}{}{}", i, x, y));
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn enumerate_from(xs: rt::Shared<Vec<String>>) -> rt::Shared<Vec<i64>> {
@@ -262,18 +254,14 @@ pub fn enumerate_from(xs: rt::Shared<Vec<String>>) -> rt::Shared<Vec<i64>> {
 }
 
 pub fn tally(words: rt::Shared<Vec<String>>) -> rt::Shared<IndexMap<String, i64>> {
-    let mut out: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(IndexMap::new());
+    let mut out: IndexMap<String, i64> = IndexMap::new();
     let mut tmp1 = 0;
     while tmp1 < words.borrow().len() {
         let w = words.borrow()[tmp1].clone();
         tmp1 += 1;
-        {
-            let arg_0 = w.clone();
-            let arg_1 = rt::add(out.borrow().get(&w).cloned().unwrap_or(0), 1);
-            out.borrow_mut().insert(arg_0, arg_1)
-        };
+        out.insert(w.clone(), rt::add(out.get(&w).cloned().unwrap_or(0), 1));
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn text_ops(s: String) -> rt::Shared<Vec<String>> {
@@ -346,16 +334,16 @@ pub fn collatz(mut n: i64) -> i64 {
 }
 
 pub fn accumulate(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
-    let mut out: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<_> = Vec::new();
     let mut total: i64 = 0;
     let mut tmp1 = 0;
     while tmp1 < xs.borrow().len() {
         let x = xs.borrow()[tmp1];
         tmp1 += 1;
         total = rt::add(total, x);
-        out.borrow_mut().push(total);
+        out.push(total);
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn comprehension(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
@@ -449,8 +437,8 @@ pub fn match_cmd(cmd: String) -> i64 {
 }
 
 pub fn first_word_len(s: String) -> i64 {
-    let parts: rt::Shared<Vec<String>> = rt::Shared::new(rt::split_whitespace(s.as_str()));
-    parts.borrow()[0].chars().count() as i64
+    let parts: Vec<String> = rt::split_whitespace(s.as_str());
+    parts[0].chars().count() as i64
 }
 
 pub fn power(a: i64, b: i64) -> i64 {
@@ -609,7 +597,7 @@ pub fn del_key(
     d: rt::Shared<IndexMap<String, i64>>,
     k: String,
 ) -> rt::Shared<IndexMap<String, i64>> {
-    let mut e: rt::Shared<IndexMap<String, i64>> = rt::Shared::new(d.borrow().clone());
-    e.borrow_mut().shift_remove(&k).expect("KeyError");
-    e
+    let mut e: IndexMap<String, i64> = d.borrow().clone();
+    e.shift_remove(&k).expect("KeyError");
+    rt::Shared::new(e)
 }

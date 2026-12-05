@@ -36,6 +36,14 @@ from .context import Ctx
 SIMPLE_LOCAL = re.compile(r"[a-z_][a-z0-9_]*")
 
 
+class NotFresh(Exception):
+    """A local chosen to be a plain value is assigned something that may be shared: keep its handle."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+
 class Unsupported(Exception):
     """Raised by lowering code; the nearest statement (or item) becomes a todo!()."""
 
@@ -100,6 +108,7 @@ class Lowerer:
         self.closure_depth = (
             0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
         )
+        self.plain_py: set[str] = set()  # Python names that may become plain values (devirt)
         self.plain: set[str] = set()  # Rust names of locals lowered to plain owned values
         self.comp_vars: list[set[str]] = []  # variables of the comprehensions being lowered
         self.loop_inplace: set[str] = set()  # loop variables that the body changes in place
@@ -182,8 +191,8 @@ class Lowerer:
             return self.elem_ty(ty)
         return self.elem_ty(ty)
 
-    def declare(self, name: str, ty: RType) -> Var:
-        ty = self.store_ty(ty)
+    def declare(self, name: str, ty: RType, plain: bool = False) -> Var:
+        ty = ty if plain else self.store_ty(ty)
         var = Var(local_name(name), ty)
         self.frames[-1][name] = var
         return var
@@ -200,6 +209,9 @@ class Lowerer:
 
         `promote=True` is arithmetic promotion (the result is a float in Python too); otherwise an
         int that becomes a float is a stored value that Python would keep as an int (PY2RS057)."""
+        if target.name == "Shared" and isinstance(e, ir.Var) and e.name in self.plain:
+            # a devirtualised local leaves the function (or is stored): wrap it into a handle
+            return ir.Call(func=ir.Path(path="rt::Shared::new"), args=[e], ty=target, span=e.span)
         if target.name == "Shared":  # the dispatcher makes the handles; coerce the value
             target = target.args[0]
         if (

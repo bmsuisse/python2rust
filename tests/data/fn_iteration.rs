@@ -5,7 +5,7 @@ use indexmap::IndexMap;
 use python2rust_rt as rt;
 
 pub fn indexed(names: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
-    let mut out: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<_> = Vec::new();
     for (i, name) in names
         .borrow()
         .iter()
@@ -15,9 +15,9 @@ pub fn indexed(names: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
         .enumerate()
         .map(|(i, x)| (i as i64, x.clone()))
     {
-        out.borrow_mut().push(format!("{}:{}", i, name));
+        out.push(format!("{}:{}", i, name));
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn indexed_from_one(names: rt::Shared<Vec<String>>) -> i64 {
@@ -37,7 +37,7 @@ pub fn indexed_from_one(names: rt::Shared<Vec<String>>) -> i64 {
 }
 
 pub fn pairs(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<String>>) -> rt::Shared<Vec<String>> {
-    let mut out: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<_> = Vec::new();
     for (x, y) in a
         .borrow()
         .iter()
@@ -46,9 +46,9 @@ pub fn pairs(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<String>>) -> rt::Shared<
         .into_iter()
         .zip(b.borrow().iter().cloned().collect::<Vec<_>>().into_iter())
     {
-        out.borrow_mut().push(y.repeat(x.max(0) as usize));
+        out.push(y.repeat(x.max(0) as usize));
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn dump(d: rt::Shared<IndexMap<String, i64>>) -> i64 {

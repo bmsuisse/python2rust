@@ -12,27 +12,21 @@ pub fn conv(s: String, n: i64, x: f64) -> f64 {
 }
 
 pub fn lists(s: String) -> i64 {
-    let xs: rt::Shared<Vec<String>> =
-        rt::Shared::new(s.chars().map(|c| c.to_string()).collect::<Vec<String>>());
-    let ys: rt::Shared<Vec<i64>> = rt::Shared::new((0..3).collect::<Vec<i64>>());
-    let zs: rt::Shared<IndexSet<String>> = rt::Shared::new(
-        s.chars()
-            .map(|c| c.to_string())
-            .collect::<IndexSet<String>>(),
-    );
-    let d: rt::Shared<IndexMap<String, String>> = rt::Shared::new(
-        s.chars()
-            .map(|c| c.to_string())
-            .zip(s.chars().map(|c| c.to_string()))
-            .collect::<IndexMap<String, String>>(),
-    );
+    let xs: Vec<String> = s.chars().map(|c| c.to_string()).collect::<Vec<String>>();
+    let ys: Vec<i64> = (0..3).collect::<Vec<i64>>();
+    let zs: IndexSet<String> = s
+        .chars()
+        .map(|c| c.to_string())
+        .collect::<IndexSet<String>>();
+    let d: IndexMap<String, String> = s
+        .chars()
+        .map(|c| c.to_string())
+        .zip(s.chars().map(|c| c.to_string()))
+        .collect::<IndexMap<String, String>>();
     rt::add(
         rt::add(
-            rt::add(
-                rt::add(xs.borrow().len() as i64, ys.borrow().len() as i64),
-                zs.borrow().len() as i64,
-            ),
-            d.borrow().len() as i64,
+            rt::add(rt::add(xs.len() as i64, ys.len() as i64), zs.len() as i64),
+            d.len() as i64,
         ),
         "a".chars()
             .next()

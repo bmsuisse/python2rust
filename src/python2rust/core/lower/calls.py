@@ -424,7 +424,7 @@ class CallLowerer(ExprLowerer):
         if isinstance(target, ast.Name):
             var = self.lookup(target.id)
             if var and not var.ty.known and var.ty.name != "&mut":
-                var.ty = self.store_ty(ty)
+                var.ty = self.inner_ty(ty) if var.rust in self.plain else self.store_ty(ty)
 
     def _receiver(self, node: ast.Call) -> ast.expr:
         assert isinstance(node.func, ast.Attribute)

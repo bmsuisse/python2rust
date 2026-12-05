@@ -213,6 +213,13 @@ def _statement(s: ir.RStmt, out: list[ir.RStmt]) -> None:
             s.expr = expr(s.expr, False)
         case ir.Break():
             s.value = _opt(s.value, True)
+        case ir.Return() if (
+            isinstance(s.value, ir.Call)
+            and isinstance(s.value.func, ir.Path)
+            and s.value.func.path == "rt::Shared::new"
+            and isinstance(s.value.args[0], ir.Var)
+        ):
+            pass  # `return plain_local`: the local is moved into its handle, nothing to clone
         case ir.Return():
             keep = isinstance(s.value, ir.Var) and not is_ref(
                 s.value.ty

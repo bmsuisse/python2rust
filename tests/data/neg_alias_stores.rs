@@ -12,38 +12,36 @@ pub struct M {
 }
 
 pub fn append_then_mutate() -> i64 {
-    let mut rows: rt::Shared<Vec<rt::Shared<Vec<i64>>>> = rt::Shared::new(Vec::new());
+    let mut rows: Vec<rt::Shared<Vec<i64>>> = Vec::new();
     let mut row: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
-    rows.borrow_mut().push(row.clone());
+    rows.push(row.clone());
     row.borrow_mut().push(1);
-    rows.borrow()[0].borrow().len() as i64
+    rows[0].borrow().len() as i64
 }
 
 pub fn model_then_mutate() -> i64 {
-    let mut ms: rt::Shared<Vec<rt::Shared<M>>> = rt::Shared::new(Vec::new());
+    let mut ms: Vec<rt::Shared<M>> = Vec::new();
     let mut m: rt::Shared<M> = rt::Shared::new(M {
         n: Default::default(),
     });
-    ms.borrow_mut().push(m.clone());
+    ms.push(m.clone());
     m.borrow_mut().n = 7;
-    ms.borrow()[0].borrow().n
+    ms[0].borrow().n
 }
 
 pub fn dict_value_then_mutate() -> i64 {
-    let mut d: rt::Shared<IndexMap<String, rt::Shared<Vec<i64>>>> =
-        rt::Shared::new(IndexMap::new());
+    let mut d: IndexMap<String, rt::Shared<Vec<i64>>> = IndexMap::new();
     let mut v: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
-    d.borrow_mut().insert("a".to_string(), v.clone());
+    d.insert("a".to_string(), v.clone());
     v.borrow_mut().push(3);
-    d.borrow()["a"].borrow().len() as i64
+    d["a"].borrow().len() as i64
 }
 
 pub fn mutate_through_container() -> i64 {
-    let mut d: rt::Shared<IndexMap<String, rt::Shared<Vec<i64>>>> =
-        rt::Shared::new(IndexMap::new());
+    let mut d: IndexMap<String, rt::Shared<Vec<i64>>> = IndexMap::new();
     let v: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
-    d.borrow_mut().insert("a".to_string(), v.clone());
-    d.borrow()["a"].borrow_mut().push(3);
+    d.insert("a".to_string(), v.clone());
+    d["a"].borrow_mut().push(3);
     v.borrow().len() as i64
 }
 
@@ -56,10 +54,9 @@ pub fn second_name() -> i64 {
 
 pub fn literal_twice() -> i64 {
     let mut row: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
-    let pair: rt::Shared<Vec<rt::Shared<Vec<i64>>>> =
-        rt::Shared::new(vec![row.clone(), row.clone()]);
+    let pair: Vec<rt::Shared<Vec<i64>>> = vec![row.clone(), row.clone()];
     row.borrow_mut().push(1);
-    pair.borrow()[0].borrow().len() as i64
+    pair[0].borrow().len() as i64
 }
 
 pub fn closure_capture() -> i64 {
@@ -83,9 +80,9 @@ pub fn loop_var_over_param(mut items: rt::Shared<Vec<rt::Shared<Vec<i64>>>>) -> 
 }
 
 pub fn untouched_after_store() -> i64 {
-    let mut rows: rt::Shared<Vec<rt::Shared<Vec<i64>>>> = rt::Shared::new(Vec::new());
+    let mut rows: Vec<rt::Shared<Vec<i64>>> = Vec::new();
     let mut row: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
     row.borrow_mut().push(1);
-    rows.borrow_mut().push(row.clone());
-    rows.borrow()[0].borrow().len() as i64
+    rows.push(row.clone());
+    rows[0].borrow().len() as i64
 }

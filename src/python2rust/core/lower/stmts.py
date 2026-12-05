@@ -27,7 +27,7 @@ from ..ir.rtypes import (
 from . import fstrings
 from .calls import expect
 from .exceptions import ExceptionLowerer
-from .lowerer import Unsupported, Var, local_name
+from .lowerer import NotFresh, Unsupported, Var, local_name
 
 ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 # Statements that map to a dedicated TODO code instead of the generic "unsupported statement".
@@ -73,6 +73,8 @@ class StmtLowerer(ExceptionLowerer):
             except Unsupported as exc:
                 del self.frames[depth:]
                 made = self._failed(s, exc.code, exc.construct, exc.node, exc.hint)
+            except NotFresh:
+                raise  # the whole body is lowered again with this local as a handle
             except Exception as exc:
                 del self.frames[depth:]
                 made = self._failed(s, "PY2RS002", f"{type(exc).__name__}: {exc}"[:120], s, None)
@@ -234,13 +236,18 @@ class StmtLowerer(ExceptionLowerer):
             var = None  # Python rebinding to another type: shadow with a new let
         if var is not None and declared is None:
             if not var.ty.known:
-                var.ty = self.store_ty(unify(peel(var.ty), et))
+                merged = unify(peel(var.ty), et)
+                var.ty = self.inner_ty(merged) if var.rust in self.plain else self.store_ty(merged)
             return [ir.Assign(self.var(var), self.coerce(e, var.ty))]
         if name in self.hoist and name not in self.hoisted and declared is None:
             hv = self.hoisted[name] = Var(local_name(name), self.store_ty(et))
             self.frames[0][name] = hv
             return [ir.Assign(self.var(hv), e)]
         ty = declared or et
+        if name in self.plain_py and self.shared:
+            plain = self._plain_let(name, e, declared)
+            if plain is not None:
+                return plain
         new = self.declare(name, ty)
         ty = self.store_ty(ty)
         note = (
@@ -249,6 +256,25 @@ class StmtLowerer(ExceptionLowerer):
             else None
         )
         return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
+
+    def _plain_let(self, name: str, e: ir.RExpr, declared: RType | None) -> list[ir.RStmt] | None:
+        """`x = <fresh list/dict/instance>` for a local nobody else can hold: a plain value."""
+        if not self.mutable_ty(peel(e.ty)):
+            return None  # an int or str: nothing to devirtualise
+        fresh = (
+            isinstance(e, ir.Borrow)
+            and isinstance(e.operand, ir.Call)
+            and isinstance(e.operand.func, ir.Path)
+            and e.operand.func.path == "rt::Shared::new"
+        )
+        if not fresh or name in self.hoist:
+            raise NotFresh(name)  # an alias or a call result: keep the handle
+        assert isinstance(e, ir.Borrow) and isinstance(e.operand, ir.Call)
+        value = e.operand.args[0]
+        ty = self.inner_ty(peel(declared) if declared is not None else peel(e.ty))
+        var = self.declare(name, ty, plain=True)
+        self.plain.add(var.rust)
+        return [ir.Let(ir.PVar(var.rust, name in self.mutated), ty, self.coerce(value, ty))]
 
     def assign_to(self, target: ast.expr, e: ir.RExpr) -> list[ir.RStmt]:
         if isinstance(target, ast.Name):

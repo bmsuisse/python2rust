@@ -175,6 +175,18 @@ class Collector:
         finally:
             self._scope.pop()
 
+    def snapshot(self) -> tuple:
+        return (
+            len(self.todos), len(self.diagnostics), set(self._seen_drift), dict(self._duplicates),
+            self.unenforced, self.int_range,
+        )  # fmt: skip
+
+    def restore(self, snap: tuple) -> None:
+        """Forget what lowering recorded since `snapshot()` (it is about to be done again)."""
+        todos, diags, seen, dups, self.unenforced, self.int_range = snap
+        del self.todos[todos:], self.diagnostics[diags:]
+        self._seen_drift, self._duplicates = seen, dups
+
     def mark(self) -> tuple[int, int, int]:
         return len(self.todos), self.unenforced, self.int_range
 

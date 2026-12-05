@@ -4,21 +4,20 @@
 use python2rust_rt as rt;
 
 pub fn fill(n: i64) -> rt::Shared<Vec<i64>> {
-    let mut xs: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut xs: Vec<_> = Vec::new();
     for i in 0..n {
-        xs.borrow_mut().push(rt::mul(i, i));
+        xs.push(rt::mul(i, i));
     }
-    {
-        let arg_0 = rt::Shared::new(vec![1, 2])
+    xs.extend(
+        rt::Shared::new(vec![1, 2])
             .borrow()
             .iter()
             .cloned()
             .collect::<Vec<_>>()
-            .into_iter();
-        xs.borrow_mut().extend(arg_0)
-    };
-    xs.borrow_mut().reverse();
-    xs
+            .into_iter(),
+    );
+    xs.reverse();
+    rt::Shared::new(xs)
 }
 
 pub fn last(xs: rt::Shared<Vec<i64>>) -> i64 {
@@ -88,6 +87,6 @@ pub fn concat(a: rt::Shared<Vec<i64>>, b: rt::Shared<Vec<i64>>) -> rt::Shared<Ve
 }
 
 pub fn clone(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
-    let ys: rt::Shared<Vec<i64>> = rt::Shared::new(xs.borrow().clone());
-    ys
+    let ys: Vec<i64> = xs.borrow().clone();
+    rt::Shared::new(ys)
 }

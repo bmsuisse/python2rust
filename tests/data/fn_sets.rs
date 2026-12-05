@@ -16,18 +16,18 @@ pub fn uniq(xs: rt::Shared<Vec<i64>>) -> rt::Shared<IndexSet<i64>> {
 }
 
 pub fn collect(xs: rt::Shared<Vec<i64>>) -> i64 {
-    let mut seen: rt::Shared<IndexSet<i64>> = rt::Shared::new(IndexSet::new());
+    let mut seen: IndexSet<i64> = IndexSet::new();
     let mut tmp1 = 0;
     while tmp1 < xs.borrow().len() {
         let x = xs.borrow()[tmp1];
         tmp1 += 1;
-        if seen.borrow().contains(&x) {
+        if seen.contains(&x) {
             continue;
         }
-        seen.borrow_mut().insert(x);
+        seen.insert(x);
     }
-    seen.borrow_mut().shift_remove(&3);
-    seen.borrow().len() as i64
+    seen.shift_remove(&3);
+    seen.len() as i64
 }
 
 pub fn literal() -> rt::Shared<IndexSet<String>> {

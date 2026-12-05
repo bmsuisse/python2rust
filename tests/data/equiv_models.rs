@@ -143,12 +143,12 @@ pub fn moved(x: i64) -> String {
         label: None,
         tags: default_point_tags(),
     });
-    let q: rt::Shared<Point> = rt::Shared::new(Point {
+    let q: Point = Point {
         y: 5,
         ..p.borrow().clone()
-    });
-    let r: rt::Shared<Point> = rt::Shared::new(p.borrow().clone());
-    format!("{},{},{}", p.borrow().y, q.borrow().y, r.borrow().x)
+    };
+    let r: Point = p.borrow().clone();
+    format!("{},{},{}", p.borrow().y, q.y, r.x)
 }
 
 pub fn strings(s: String) -> rt::Shared<Vec<String>> {

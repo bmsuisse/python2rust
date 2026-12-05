@@ -12,19 +12,19 @@ pub fn total(n: i64) -> i64 {
 }
 
 pub fn evens(n: i64) -> rt::Shared<Vec<i64>> {
-    let mut out: rt::Shared<Vec<_>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<_> = Vec::new();
     for i in (0..n).step_by(2) {
-        out.borrow_mut().push(i);
+        out.push(i);
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn countdown(n: i64) -> rt::Shared<Vec<i64>> {
-    let mut out: rt::Shared<Vec<i64>> = rt::Shared::new(Vec::new());
+    let mut out: Vec<i64> = Vec::new();
     for i in (0 + 1..=n).rev().step_by(1) {
-        out.borrow_mut().push(i);
+        out.push(i);
     }
-    out
+    rt::Shared::new(out)
 }
 
 pub fn first_big(xs: rt::Shared<Vec<i64>>) -> i64 {
