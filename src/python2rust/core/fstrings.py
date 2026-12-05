@@ -42,12 +42,18 @@ def _rust_spec(lw: Lowerer, spec: str, e: ir.RExpr, node: ast.AST | None) -> tup
             "hex/octal/binary of an int that may be negative (Rust prints two's complement)",
             node,
         )
+    if ty == FLOAT and prec is not None and kind not in ("f", "F"):
+        raise Unsupported(
+            "PY2RS022", f"float precision without 'f' ({spec!r}) means significant digits", node
+        )
     if kind in ("f", "F"):
         if ty not in (INT, FLOAT):
             raise Unsupported("PY2RS022", f"format spec {spec!r} on {ty.rust()}", node)
         prec = prec or "6"
         if ty == INT:
             e = ir.Cast(operand=e, ty=FLOAT)
+        else:  # nan and inf are spelled differently
+            e = ir.Call(func=ir.Path(path="rt::Fixed"), args=[e], ty=FLOAT)
     elif (ty == FLOAT and kind is None and prec is None) or ty == BOOL:
         e = display(lw, e, node)
     if width and not align and (ty in (INT, FLOAT)):

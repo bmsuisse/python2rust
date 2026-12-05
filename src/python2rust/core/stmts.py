@@ -212,7 +212,7 @@ class StmtLowerer(ExceptionLowerer):
             return [ir.Assign(self.var(hv), e)]
         ty = declared or et
         new = self.declare(name, ty)
-        note = ty if ty.name not in ("?", "Fn") else None
+        note = ty if ty.name not in ("?", "Fn", "Iter") else None
         return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
 
     def assign_to(self, target: ast.expr, e: ir.RExpr) -> list[ir.RStmt]:

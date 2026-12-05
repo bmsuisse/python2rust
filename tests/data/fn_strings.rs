@@ -22,14 +22,11 @@ pub fn split_csv(line: String) -> Vec<String> {
 }
 
 pub fn first_word(line: String) -> String {
-    line.split_whitespace()
-        .map(|p| p.to_string())
-        .collect::<Vec<String>>()[0]
-        .clone()
+    rt::split_whitespace(line.as_str())[0].clone()
 }
 
 pub fn clean(text: String) -> String {
-    text.trim().to_string().to_lowercase().replace("  ", " ")
+    rt::strip(text.as_str()).to_lowercase().replace("  ", " ")
 }
 
 pub fn tidy(text: String) -> String {

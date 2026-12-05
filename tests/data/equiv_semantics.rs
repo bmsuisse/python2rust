@@ -49,9 +49,7 @@ pub fn edges(s: String) -> Vec<String> {
 }
 
 pub fn split_ws(s: String) -> Vec<String> {
-    s.split_whitespace()
-        .map(|p| p.to_string())
-        .collect::<Vec<String>>()
+    rt::split_whitespace(s.as_str())
 }
 
 pub fn split_sep(s: String) -> Vec<String> {
@@ -129,7 +127,7 @@ pub fn chain(a: i64, b: i64, c: i64) -> Vec<bool> {
 }
 
 pub fn divide(a: i64, b: i64) -> f64 {
-    (a as f64) / (b as f64)
+    rt::div(a as f64, b as f64)
 }
 
 pub fn mixed(a: i64, b: f64) -> f64 {
@@ -215,7 +213,7 @@ pub fn tally(words: Vec<String>) -> IndexMap<String, i64> {
 
 pub fn text_ops(s: String) -> Vec<String> {
     vec![
-        s.trim().to_string(),
+        rt::strip(s.as_str()),
         s.to_lowercase(),
         s.to_uppercase(),
         s.replace("a", "bb"),
@@ -234,13 +232,13 @@ pub fn starts_ends(s: String, p: String) -> Vec<bool> {
 pub fn fmt(x: f64, n: i64) -> String {
     format!(
         "{:.2}|{:>5}|{:<5}|{:>05}|{}|{}|{:>8.1}",
-        x,
+        rt::Fixed(x),
         n,
         n,
         n,
         rt::fmt_float(x),
         n,
-        x
+        rt::Fixed(x)
     )
 }
 
@@ -362,10 +360,7 @@ pub fn match_cmd(cmd: String) -> i64 {
 }
 
 pub fn first_word_len(s: String) -> i64 {
-    let parts: Vec<String> = s
-        .split_whitespace()
-        .map(|p| p.to_string())
-        .collect::<Vec<String>>();
+    let parts: Vec<String> = rt::split_whitespace(s.as_str());
     parts[0].chars().count() as i64
 }
 
@@ -394,9 +389,7 @@ pub fn negate(a: i64) -> i64 {
 
 pub fn int_from(s: String, x: f64) -> Vec<i64> {
     vec![
-        s.trim()
-            .parse::<i64>()
-            .expect("ValueError: invalid literal for int()"),
+        rt::or_panic(rt::try_int(s.as_str())),
         rt::float_to_int(x),
         rt::abs(rt::float_to_int(x)),
     ]
@@ -439,7 +432,7 @@ pub fn loop_else_free(xs: Vec<i64>) -> i64 {
 }
 
 pub fn true_div(a: i64, b: i64) -> (f64, i64) {
-    ((a as f64) / (b as f64), rt::floordiv(a, b))
+    (rt::div(a as f64, b as f64), rt::floordiv(a, b))
 }
 
 pub fn operands(

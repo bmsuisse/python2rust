@@ -2,6 +2,9 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 //! Regressions found by porting trials: outputs that compiled but were wrong.
 
+use indexmap::IndexMap;
+use python2rust_rt as rt;
+
 pub fn cell(value: serde_json::Value) -> String {
     if value.is_null() {
         return "NULL".to_string();
@@ -60,4 +63,70 @@ pub fn branch_prebound(flag: bool) -> i64 {
         }
     }
     i
+}
+
+pub fn quo(a: f64, b: f64) -> f64 {
+    rt::floordiv_f(a, b)
+}
+
+pub fn rem(a: f64, b: f64) -> f64 {
+    rt::floormod_f(a, b)
+}
+
+pub fn ratio(a: f64, b: f64) -> f64 {
+    rt::div(a, b)
+}
+
+pub fn strip_all(s: String) -> String {
+    format!(
+        "{}{}",
+        format!(
+            "{}{}",
+            format!(
+                "{}{}",
+                format!("{}{}", rt::strip(s.as_str()), "|"),
+                rt::lstrip(s.as_str())
+            ),
+            "|"
+        ),
+        rt::rstrip(s.as_str())
+    )
+}
+
+pub fn words(s: String) -> Vec<String> {
+    rt::split_whitespace(s.as_str())
+}
+
+pub fn spaces(s: String) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_whitespace())
+}
+
+pub fn money(x: f64) -> String {
+    format!(
+        "{:.2}|{:>8.1}|{:>08.3}",
+        rt::Fixed(x),
+        rt::Fixed(x),
+        rt::Fixed(x)
+    )
+}
+
+pub fn show(a: f64, b: f64) -> String {
+    rt::fmt_float(a + b)
+}
+
+pub fn parse_int(s: String) -> i64 {
+    rt::or_panic(rt::try_int(s.as_str()))
+}
+
+pub fn parse_float(s: String) -> f64 {
+    rt::or_panic(rt::try_float(s.as_str()))
+}
+
+pub fn lazy(xs: Vec<i64>) -> i64 {
+    let r#gen = xs.iter().cloned().map(|x| rt::mul(x, 2));
+    rt::sum(r#gen)
+}
+
+pub fn pick(d: IndexMap<String, Option<i64>>, k: String) -> Option<i64> {
+    d.get(&k).cloned().flatten()
 }

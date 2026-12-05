@@ -47,3 +47,52 @@ def branch_prebound(flag: bool) -> int:
         for i in range(3):
             pass
     return i
+
+
+def quo(a: float, b: float) -> float:
+    return a // b
+
+
+def rem(a: float, b: float) -> float:
+    return a % b
+
+
+def ratio(a: float, b: float) -> float:
+    return a / b
+
+
+def strip_all(s: str) -> str:
+    return s.strip() + "|" + s.lstrip() + "|" + s.rstrip()
+
+
+def words(s: str) -> list[str]:
+    return s.split()
+
+
+def spaces(s: str) -> bool:
+    return s.isspace()
+
+
+def money(x: float) -> str:
+    return f"{x:.2f}|{x:>8.1f}|{x:08.3f}"
+
+
+def show(a: float, b: float) -> str:
+    return str(a + b)
+
+
+def parse_int(s: str) -> int:
+    return int(s)
+
+
+def parse_float(s: str) -> float:
+    return float(s)
+
+
+def lazy(xs: list[int]) -> int:
+    gen = (x * 2 for x in xs)
+    return sum(gen)
+
+
+def pick(d: dict[str, int | None], k: str) -> int | None:
+    return d.get(k)

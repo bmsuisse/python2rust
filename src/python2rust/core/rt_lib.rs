@@ -74,13 +74,44 @@ pub fn floormod(a: i64, b: i64) -> i64 {
     if r != 0 && ((r < 0) != (b < 0)) { r + b } else { r }
 }
 
+/// CPython's float_divmod (fmod-based, sign follows the divisor, signed zeros preserved).
+fn float_divmod(a: f64, b: f64) -> (f64, f64) {
+    if b == 0.0 {
+        panic!("ZeroDivisionError: float division or modulo by zero");
+    }
+    let mut m = a % b;
+    let mut div = (a - m) / b;
+    if m != 0.0 {
+        if (b < 0.0) != (m < 0.0) {
+            m += b;
+            div -= 1.0;
+        }
+    } else {
+        m = 0.0_f64.copysign(b);
+    }
+    let floor = if div != 0.0 {
+        let f = div.floor();
+        if div - f > 0.5 { f + 1.0 } else { f }
+    } else {
+        0.0_f64.copysign(a / b)
+    };
+    (floor, m)
+}
+
 pub fn floordiv_f(a: f64, b: f64) -> f64 {
-    (a / b).floor()
+    float_divmod(a, b).0
 }
 
 pub fn floormod_f(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && ((r < 0.0) != (b < 0.0)) { r + b } else { r }
+    float_divmod(a, b).1
+}
+
+/// `a / b` on floats: Python raises for a zero divisor instead of returning inf or nan.
+pub fn div(a: f64, b: f64) -> f64 {
+    if b == 0.0 {
+        panic!("ZeroDivisionError: float division by zero");
+    }
+    a / b
 }
 
 /// `int(x)` for a float: truncates toward zero; NaN, infinities and values outside i64 panic
@@ -181,6 +212,28 @@ pub fn repr_str(s: &str) -> String {
     out
 }
 
+/// A float in a `{:.N}` field: non-finite values print as Python does (`nan`, `inf`, `-inf`).
+pub struct Fixed(pub f64);
+
+impl std::fmt::Display for Fixed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let x = self.0;
+        if x.is_finite() {
+            return std::fmt::Display::fmt(&x, f);
+        }
+        let sign = if x < 0.0 { "-" } else if f.sign_plus() { "+" } else { "" };
+        let text = format!("{sign}{}", if x.is_nan() { "nan" } else { "inf" });
+        let pad = f.width().unwrap_or(0).saturating_sub(text.len());
+        let fill = f.fill().to_string();
+        let (left, right) = match f.align() {
+            Some(std::fmt::Alignment::Left) => (0, pad),
+            Some(std::fmt::Alignment::Center) => (pad / 2, pad - pad / 2),
+            _ => (pad, 0),
+        };
+        write!(f, "{}{text}{}", fill.repeat(left), fill.repeat(right))
+    }
+}
+
 /// Python str(float): "1.0", "1e+16", "1.5e-05", "inf", "nan".
 pub fn fmt_float(x: f64) -> String {
     if x.is_nan() {
@@ -189,15 +242,37 @@ pub fn fmt_float(x: f64) -> String {
     if x.is_infinite() {
         return if x > 0.0 { "inf" } else { "-inf" }.into();
     }
-    let a = x.abs();
-    if a != 0.0 && !(1e-4..1e16).contains(&a) {
-        let s = format!("{:e}", x);
-        let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
-        let exp: i32 = exp.parse().unwrap_or(0);
-        return format!("{}e{}{:02}", mant, if exp < 0 { '-' } else { '+' }, exp.abs());
+    // Shortest round-trip digits; on a tie CPython takes the correctly rounded (half-even) ones,
+    // which is what exact formatting to the same number of digits gives.
+    let shortest = format!("{x:e}");
+    let count = shortest.split('e').next().unwrap_or("").chars().filter(char::is_ascii_digit).count();
+    let exact = format!("{x:.*e}", count.saturating_sub(1));
+    let best = if exact.parse::<f64>() == Ok(x) { exact } else { shortest };
+    let (mantissa, exp) = best.split_once('e').unwrap_or((&best, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let negative = mantissa.starts_with('-');
+    let mut digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
     }
-    let s = format!("{}", x);
-    if s.contains('.') { s } else { format!("{}.0", s) }
+    let sign = if negative { "-" } else { "" };
+    if x != 0.0 && !(-4..16).contains(&exp) {
+        let tail = &digits[1..];
+        let dot = if tail.is_empty() { "" } else { "." };
+        let esign = if exp < 0 { '-' } else { '+' };
+        return format!("{sign}{}{dot}{tail}e{esign}{:02}", &digits[..1], exp.abs());
+    }
+    let body = if exp < 0 {
+        format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
+    } else {
+        let int_len = exp as usize + 1;
+        if digits.len() <= int_len {
+            format!("{digits}{}.0", "0".repeat(int_len - digits.len()))
+        } else {
+            format!("{}.{}", &digits[..int_len], &digits[int_len..])
+        }
+    };
+    format!("{sign}{body}")
 }
 
 pub fn fmt_bool(b: bool) -> String {
@@ -351,18 +426,67 @@ impl std::fmt::Display for PyError {
 
 impl std::error::Error for PyError {}
 
-/// `int(s)` that reports ValueError as an error value (used inside `try` blocks).
+/// Zero code points of the Unicode decimal digit ranges (category Nd).
+const DIGIT_ZEROS: &[u32] = &[
+    0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66,
+    0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
+    0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
+    0xFF10, 0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0,
+    0x11650, 0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x16A60, 0x16AC0,
+    0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E950, 0x1FBF0,
+];
+
+/// A Python numeric literal body as ASCII: stripped, Unicode digits mapped, single underscores
+/// between digits removed. None when Python would reject the underscores.
+fn ascii_number(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut previous_digit = false;
+    let mut chars = s.trim_matches(is_space).chars().peekable();
+    while let Some(c) = chars.next() {
+        let code = c as u32;
+        let digit = DIGIT_ZEROS.iter().find(|z| code >= **z && code < **z + 10).map(|z| code - z);
+        if let Some(d) = digit {
+            out.push(char::from(b'0' + d as u8));
+            previous_digit = true;
+            continue;
+        }
+        if c == '_' {
+            let next_digit = chars.peek().is_some_and(|n| n.is_numeric());
+            if !(previous_digit && next_digit) {
+                return None;
+            }
+        } else {
+            out.push(c);
+        }
+        previous_digit = false;
+    }
+    Some(out)
+}
+
+/// `int(s)` that reports ValueError as an error value (OverflowError beyond i64).
 pub fn try_int(s: &str) -> Result<i64, PyError> {
-    s.trim().parse::<i64>().map_err(|_| {
-        PyError::new(&kinds::VALUE_ERROR, format!("invalid literal for int() with base 10: {}", repr_str(s)))
+    let invalid = || {
+        PyError::new(
+            &kinds::VALUE_ERROR,
+            format!("invalid literal for int() with base 10: {}", repr_str(s)),
+        )
+    };
+    let text = ascii_number(s).ok_or_else(invalid)?;
+    let body = text.strip_prefix(['+', '-']).unwrap_or(&text);
+    if body.is_empty() || !body.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    text.parse::<i64>().map_err(|_| {
+        PyError::new(&kinds::OVERFLOW_ERROR, "integer does not fit in i64")
     })
 }
 
 /// `float(s)` that reports ValueError as an error value.
 pub fn try_float(s: &str) -> Result<f64, PyError> {
-    s.trim().parse::<f64>().map_err(|_| {
+    let invalid = || {
         PyError::new(&kinds::VALUE_ERROR, format!("could not convert string to float: {}", repr_str(s)))
-    })
+    };
+    ascii_number(s).ok_or_else(invalid)?.parse::<f64>().map_err(|_| invalid())
 }
 
 /// `xs[i]` with IndexError as an error value.
@@ -386,6 +510,16 @@ pub fn try_floormod(a: i64, b: i64) -> Result<i64, PyError> {
         return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "integer modulo by zero"));
     }
     Ok(floormod(a, b))
+}
+
+pub fn try_floordiv_f(a: f64, b: f64) -> Result<f64, PyError> {
+    try_div(a, b)?;
+    Ok(floordiv_f(a, b))
+}
+
+pub fn try_floormod_f(a: f64, b: f64) -> Result<f64, PyError> {
+    try_div(a, b)?;
+    Ok(floormod_f(a, b))
 }
 
 pub fn try_div(a: f64, b: f64) -> Result<f64, PyError> {
@@ -1379,6 +1513,33 @@ mod tests {
         assert_eq!(url_quote_plus("a b+c", ""), "a+b%2Bc");
         assert_eq!(url_unquote("a%20b%C3%A9%zz%+1"), "a bé%zz%+1");
         assert_eq!(urlencode([("q", "a b"), ("n", "1&2")]), "q=a+b&n=1%262");
+    }
+
+    #[test]
+    fn float_divmod_follows_cpython() {
+        assert_eq!((floordiv_f(123456.789, 0.0001), floormod_f(7.5, -2.0)), (1234567889.0, -0.5));
+        assert!(floormod_f(-0.0, 0.3) == 0.0 && floormod_f(-0.0, 0.3).is_sign_positive());
+        assert!(std::panic::catch_unwind(|| floordiv_f(1.0, 0.0)).is_err());
+        assert!(std::panic::catch_unwind(|| floormod_f(1.0, 0.0)).is_err());
+        assert!(std::panic::catch_unwind(|| div(1.0, 0.0)).is_err());
+        assert!(try_floordiv_f(1.0, 0.0).is_err() && try_floormod_f(5.0, 2.0).unwrap() == 1.0);
+    }
+
+    #[test]
+    fn parsing_and_printing_follow_python() {
+        assert_eq!(try_int(" 1_000 ").unwrap(), 1000);
+        assert_eq!(try_int("-\u{664}\u{662}").unwrap(), -42);
+        for bad in ["_1", "1_", "1__0", "", "+", "1.0", "0x10"] {
+            assert!(try_int(bad).is_err(), "{bad}");
+        }
+        assert!(try_int("99999999999999999999").unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+        assert_eq!(try_float("1_0.5").unwrap(), 10.5);
+        assert_eq!(fmt_float(0.30000000000000004 + 1e15), "1000000000000000.2");
+        assert_eq!((fmt_float(-0.0), fmt_float(1e-5), fmt_float(123.456)), ("-0.0".into(), "1e-05".into(), "123.456".into()));
+        assert_eq!(format!("{:.2}|{:>6.1}|{:<5.0}|", Fixed(f64::NAN), Fixed(f64::INFINITY), Fixed(-f64::INFINITY)), "nan|   inf|-inf |");
+        assert_eq!(format!("{:08.2}|{:+.1}", Fixed(-3.5), Fixed(2.0)), "-0003.50|+2.0");
+        assert_eq!(strip("\u{1c}x\u{1f}"), "x");
+        assert_eq!(split_whitespace("a\u{1c}b  c"), vec!["a", "b", "c"]);
     }
 
     #[test]

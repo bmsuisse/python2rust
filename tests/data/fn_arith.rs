@@ -12,7 +12,7 @@ pub fn mixed(a: i64, b: f64) -> f64 {
 }
 
 pub fn divide(a: i64, b: i64) -> f64 {
-    (a as f64) / (b as f64)
+    rt::div(a as f64, b as f64)
 }
 
 pub fn power(a: i64) -> i64 {
