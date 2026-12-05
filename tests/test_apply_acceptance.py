@@ -373,6 +373,7 @@ def project_core() -> Any:
 
     mod: Any = types.ModuleType("scripted_project_core")
     mod.DIAGNOSTIC_CODES = {"PY2RS001": "x"}
+    mod.Config = Config
     mod.load_config = lambda path: Config()
     mod.translate_source = lambda source, path="<string>", config=None: result(Path(path).name)
 

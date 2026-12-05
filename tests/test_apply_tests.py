@@ -49,6 +49,7 @@ def make_core(
     """A core that returns `rust` with one TODO per id in `ids` (todo!() carrying the id)."""
     mod: Any = types.ModuleType("scripted_core")
     mod.DIAGNOSTIC_CODES = {"PY2RS001": "x"}
+    mod.Config = Config
     mod.load_config = lambda path: Config()
 
     def translate_source(source, path="<string>", config=None):
