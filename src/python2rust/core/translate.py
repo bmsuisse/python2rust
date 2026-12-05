@@ -194,6 +194,11 @@ def _translate(source: str, path: str, cfg: Config) -> TranslateResult:
     for d in col.diagnostics:
         if d.severity == "info" and d.code in DRIFT_CODES:
             stats[f"drift.{d.code}"] = stats.get(f"drift.{d.code}", 0) + 1
+    for (
+        root,
+        count,
+    ) in ctx.imports_unmapped.items():  # the histogram that drives the import/library map
+        stats[f"import.{root}"] = count
     stats["escape_hatch.template"] = ctx.templates  # user-supplied Rust text in the IR
     for status in ("translated", "partial", "dropped"):
         count = sum(1 for t in ctx.tests if t["status"] == status)

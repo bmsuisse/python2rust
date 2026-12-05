@@ -97,6 +97,8 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
         elif library:
             ctx.imports[local] = full if name else module
         else:
+            root = module.lstrip(".").split(".")[0] or "."
+            ctx.imports_unmapped[root] = ctx.imports_unmapped.get(root, 0) + 1
             items.append(todo_item(ctx, "PY2RS010", node, f"import {full}", "import"))
     return items
 
