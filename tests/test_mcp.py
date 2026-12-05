@@ -284,15 +284,16 @@ def test_path_dependencies_with_build_scripts_or_proc_macros_need_an_opt_in(tmp_
 @pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo not installed")
 def test_plain_path_dependency_inside_the_root_still_works(tmp_path):
     _write_crate(tmp_path / "dep")
-    _manifest(tmp_path / "Cargo.toml", "dep")
+    (tmp_path / "proj").mkdir()  # the manifest must not sit above the dependency (workspace discovery)
+    _manifest(tmp_path / "proj" / "Cargo.toml", "../dep")
     srv = build_server(str(tmp_path), allow_compile=True)
     doc = call(
         srv,
         "check_rust",
         {
             "rust_source": "pub fn f() -> i64 { dep::one() }",
-            "deps_from": "Cargo.toml",
+            "deps_from": "proj/Cargo.toml",
             "offline": True,
         },
     )
-    assert doc["cargo"]["status"] == "ok", doc
+    assert doc["cargo"]["status"] == "ok", doc["cargo"]["reason"]
