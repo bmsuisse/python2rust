@@ -1,0 +1,110 @@
+"""Module-level translation context: symbol tables, imports and source comments."""
+
+from __future__ import annotations
+
+import ast
+import io
+import tokenize
+from dataclasses import dataclass, field
+
+from .config import Config
+from .diagnostics import Collector
+from .rtypes import RType
+
+# Imports the type system consumes itself: they never produce output or diagnostics.
+CONSUMED_MODULES = frozenset(
+    {
+        "__future__", "typing", "typing_extensions", "dataclasses", "enum", "pydantic",
+        "collections.abc", "abc", "types",
+    }
+)  # fmt: skip
+
+
+@dataclass
+class ParamSig:
+    name: str
+    rust: str
+    ty: RType
+    conv: str = ""  # "" by value, "&" shared borrow, "&mut" mutable borrow
+    default: ast.expr | None = None
+    kind: str = "pos"  # "pos" | "kwonly" | "vararg" | "kwarg"
+    mutable: bool = False
+
+
+@dataclass
+class FuncSig:
+    name: str
+    rust: str
+    params: list[ParamSig]
+    ret: RType
+
+
+@dataclass
+class FieldInfo:
+    py_name: str
+    rust: str
+    ty: RType
+    default: str | None  # Rust expression used when the field is omitted, None if required
+
+
+@dataclass
+class ModelInfo:
+    rust: str
+    fields: dict[str, FieldInfo] = field(default_factory=dict)
+
+
+@dataclass
+class EnumInfo:
+    rust: str
+    members: dict[str, str] = field(default_factory=dict)  # python member -> Rust variant
+
+
+@dataclass
+class ConstInfo:
+    rust: str
+    ty: RType
+    ref: str = ""
+
+
+@dataclass
+class Ctx:
+    cfg: Config
+    col: Collector
+    sigs: dict[str, FuncSig] = field(default_factory=dict)
+    models: dict[str, ModelInfo] = field(default_factory=dict)
+    enums: dict[str, EnumInfo] = field(default_factory=dict)
+    lit_enums: dict[str, dict[object, str]] = field(default_factory=dict)  # rust enum -> value -> variant
+    unions: dict[str, list[tuple[str, RType]]] = field(default_factory=dict)  # untagged enums
+    aliases: dict[str, RType] = field(default_factory=dict)
+    consts: dict[str, ConstInfo] = field(default_factory=dict)
+    imports: dict[str, str] = field(default_factory=dict)  # local name -> dotted original
+    opaque: set[str] = field(default_factory=set)  # names imported through import_map
+    _comments: list[tuple[int, str]] = field(default_factory=list)
+
+    def load_comments(self) -> None:
+        """Collect whole-line comments so they can be re-attached before the next statement."""
+        try:
+            tokens = list(tokenize.generate_tokens(io.StringIO(self.col.source).readline))
+        except (tokenize.TokenError, SyntaxError):
+            return
+        lines = self.col.source.splitlines()
+        for tok in tokens:
+            if tok.type == tokenize.COMMENT and lines[tok.start[0] - 1].lstrip().startswith("#"):
+                text = tok.string.lstrip("#").strip()
+                if not text.startswith(("!", "type:", "noqa", "fmt:")):
+                    self._comments.append((tok.start[0], text))
+
+    def take_comments(self, after: int, before: int) -> list[str]:
+        """Pop (in order) the pending comments on lines strictly between `after` and `before`."""
+        taken = [f"// {text}".rstrip() for line, text in self._comments if after < line < before]
+        self._comments = [c for c in self._comments if not after < c[0] < before]
+        return taken
+
+    def model_by_rust(self, rust: str) -> ModelInfo | None:
+        return next((m for m in self.models.values() if m.rust == rust), None)
+
+    def resolve(self, dotted: str) -> str:
+        """Resolve the first component of a dotted name through the import table."""
+        head, _, rest = dotted.partition(".")
+        base = self.imports.get(head, head)
+        return f"{base}.{rest}" if rest else base
