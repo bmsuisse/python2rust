@@ -1,0 +1,109 @@
+"""In-process tests against a scripted core: exact contract behaviour, no real translator needed."""
+
+from __future__ import annotations
+
+import pytest
+
+from python2rust import _core, inputs, ops
+from tests.fake_core import make_core
+
+
+@pytest.fixture(autouse=True)
+def fake_core():
+    _core.set_core(make_core())
+    yield
+    _core.set_core(None)
+
+
+def src(text: str, name: str = "m.py") -> inputs.Source:
+    return inputs.Source(name, name, text)
+
+
+def test_diagnostics_and_todos_are_sorted_and_enriched():
+    [entry] = ops.run_translate([src("TODO")], None)
+    assert [d["line"] for d in entry["diagnostics"]] == [2, 9]
+    assert [t["id"] for t in entry["todos"]] == ["T1", "T2"]
+    t1, t2 = entry["todos"]
+    assert t1["hint"] == "hint-early" and t2["hint"] == "hint-late"
+    assert t1["rust_file"] is None
+    assert "T1" in t1["instruction"] and "line 5 of the generated Rust" in t1["instruction"]
+    assert "needs_review" not in t1["instruction"]
+    assert "needs_review" in t2["instruction"] and "uses crypto" in t2["instruction"]
+    assert entry["status"] == "todo"
+
+
+def test_exit_codes():
+    clean, todo = ops.run_translate([src("a"), src("TODO", "t.py")], None)
+    assert ops.exit_code([clean]) == 0
+    assert ops.exit_code([clean, todo]) == 1
+    crashed = ops.run_translate([src("CRASH")], None)
+    assert crashed[0]["status"] == "internal_error" and "boom" in crashed[0]["error"]
+    assert ops.exit_code([clean, *crashed]) == 3
+
+
+def test_one_crash_does_not_lose_the_other_files():
+    entries = ops.run_translate([src("CRASH", "a.py"), src("fine", "b.py")], None)
+    assert [e["status"] for e in entries] == ["internal_error", "clean"]
+
+
+def test_unreadable_file_is_an_error_entry():
+    [entry] = ops.run_translate([inputs.Source("x.py", "x.py", None, "cannot read x.py")], None)
+    assert entry["status"] == "error" and entry["error"] == "cannot read x.py"
+
+
+def test_summary_counts():
+    entries = ops.run_translate([src("a", "a.py"), src("TODO", "b.py")], None)
+    s = ops.summarize(entries)
+    assert (s["files"], s["files_clean"], s["files_with_todos"]) == (2, 1, 1)
+    assert (s["todo_count"], s["needs_review_count"], s["warning_count"]) == (2, 1, 2)
+    assert s["functions_total"] == 4 and s["functions_clean"] == 2
+
+
+def test_todos_only_review_filter():
+    entries = ops.run_translate([src("TODO")], None)
+    doc, code = ops.todos_doc(entries, only_review=True)
+    assert [t["id"] for t in doc["todos"]] == ["T2"] and code == 1
+
+
+def test_coverage_percentages_and_constructs():
+    doc, _ = ops.coverage_doc(ops.run_translate([src("TODO")], None))
+    assert doc["totals"]["functions_clean_pct"] == 33.3
+    assert doc["todos_by_construct"] == {"kind-a": 1, "kind-b": 1}
+    assert doc["totals"]["models_clean_pct"] == 100.0
+
+
+def test_write_outputs_mirrors_names(tmp_path):
+    [entry] = ops.run_translate([src("TODO", "pkg/__init__.py")], None)
+    ops.write_outputs(entry, "pkg/__init__.py", tmp_path)
+    assert (tmp_path / "pkg" / "mod.rs").read_text() == "fn a() {}\n"
+    assert all(t["rust_file"].endswith("mod.rs") for t in entry["todos"])
+    assert f"{entry['rust_path']}:5" in entry["todos"][0]["instruction"]
+
+
+def test_collect_rejects_colliding_outputs(tmp_path):
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "m.py").write_text("x", encoding="utf-8")
+    sources = inputs.collect([str(tmp_path / "a" / "m.py"), str(tmp_path / "b" / "m.py")])
+    with pytest.raises(Exception, match="would both be written"):
+        inputs.check_rel_collisions(sources)
+
+
+def test_no_fmt_note_when_core_has_no_switch():
+    [entry] = ops.run_translate([src("a")], None, fmt=False)
+    assert entry["notes"] and "no-fmt" in entry["notes"][0]
+
+
+def test_no_fmt_is_forwarded_when_core_supports_it():
+    calls = []
+    core = make_core()
+    original = core.translate_source
+
+    def with_fmt(source, path="<string>", config=None, fmt=True):
+        calls.append(fmt)
+        return original(source, path, config)
+
+    core.translate_source = with_fmt
+    _core.set_core(core)
+    [entry] = ops.run_translate([src("a")], None, fmt=False)
+    assert calls == [False] and entry["notes"] == []

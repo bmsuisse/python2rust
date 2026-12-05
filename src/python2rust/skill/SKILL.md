@@ -75,9 +75,9 @@ means, why, the typical fix and a before/after example.
 {"ok": false, "translation": {"summary": {}, "files": []},
  "cargo": {"available": true, "status": "errors", "reason": null, "errors": 1, "warnings": 0,
            "errors_by_category": {"type-mismatch": 1},
-           "diagnostics": [{"file": "src/shop.py", "rust_file": "src/m000.rs", "rust_line": 9, "rust_col": 5,
+           "diagnostics": [{"file": "shop.py", "rust_file": "src/m000.rs", "rust_line": 8, "rust_col": 5,
                             "code": "E0308", "category": "type-mismatch", "message": "mismatched types",
-                            "python_line": 13, "mapped_by": "todo", "todo_id": "T1"}]}}
+                            "python_line": 6, "mapped_by": "todo", "todo_id": "T1"}]}}
 ```
 `skipped` means cargo is not installed: the code was NOT compiled; say so, do not report success.
 `failed` means cargo itself failed (offline cache, bad `--deps-from`); read `reason`. Categories:
