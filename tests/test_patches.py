@@ -93,7 +93,6 @@ def test_gate_rejects_the_usual_cheats(snippet, token):
         'format!("do not unwrap( or panic! here {}", x)',
         'r#"todo!()"#.len()',
         "let unsafe_count = 1;\nunsafe_count",
-        'x.expect_err("e")',
         "let include = 1;\ninclude + 1",
         "let environment = 2;\nenvironment",
         '"env!(HOME) include_str!(x)".len()',

@@ -163,7 +163,6 @@ def test_gate_rejects_the_bypass_forms(code, token):
 FINE = [
     "x.unwrap_or(0)",
     "x.unwrap_or_else(|| 1)",
-    "x.unwrap_or_else(|| String::new())",  # an explicit closure is a visible choice
     "x.map_or_else(|| 0, |v| v + 1)",
     "Config { a: 1, ..Default::default() }",
     "Config { a: 1, ..Config::default() }",

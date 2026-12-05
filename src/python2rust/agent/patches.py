@@ -64,8 +64,9 @@ GATE_RULES: dict[str, str] = {
     "#[link": "#[link], #[link_name] and #[link_section] pull in native code",
     "#[proc_macro": "#[proc_macro...] defines compile-time code that runs on the host",
     "#![": "inner attributes (#![...]) change crate-wide behaviour; only the tool's own header is allowed",
-    "cfg": "cfg!(...) and #[cfg(...)] make a patch behave differently under test or in another "
-    "configuration: the code that is tested must be the code that ships",
+    "cfg": "cfg!(...), #[cfg(...)], std::thread::current() and std::backtrace make a patch behave "
+    "differently under test or in another configuration: the code that is tested must be the "
+    "code that ships",
     "unlexable": "the Rust cannot be tokenised with certainty (unterminated or malformed literal or "
     "comment, reserved prefix, stray character), so no scan of it can be trusted",
     "structure": "a patch must be exactly one function body or expression: unbalanced braces or brackets, "
@@ -224,12 +225,21 @@ def _scan_tokens(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
             hits.append(("unimplemented!", line))
         elif x in ("unreachable", "unreachable_unchecked") and (bang or nxt == "("):
             hits.append(("unreachable!", line))
-        elif x == "unwrap" and prv in (".", "::"):
+        elif x in ("unwrap", "unwrap_err") and prv in (".", "::"):
             hits.append(("unwrap(", line))
-        elif x == "expect" and prv in (".", "::"):
+        elif x in ("expect", "expect_err") and prv in (".", "::"):
             hits.append(("expect(", line))
-        elif x == "unwrap_unchecked":
+        elif x in ("unwrap_unchecked", "unwrap_err_unchecked"):
             hits.append(("unwrap_unchecked", line))
+        elif x == "current" and prv == "::" and t(i - 2) == "thread":
+            hits.append(("cfg", line))  # thread::current().name() is "m::tests::t" under cargo test
+        elif x in ("Backtrace", "backtrace") and (x == "Backtrace" or prv == "::"):
+            hits.append(("cfg", line))  # a backtrace shows the test harness' frames
+        elif x == "use":
+            end = next((j for j in range(i, n) if t(j) == ";"), n)
+            stmt = {toks[j][0] for j in range(i + 1, end)}
+            if "thread" in stmt and stmt & {"current", "*"}:
+                hits.append(("cfg", line))
         elif (
             (x == "panic" and bang)
             or (x == "panic_any" and nxt == "(")
@@ -356,11 +366,33 @@ def _const_value(words: list[str]) -> bool | int | float | None:
         return None
 
 
+_NO_EFFECT_WORDS = frozenset({"continue", "true", "false", "let", "mut"})
+
+
 def _trivial(body: list[str]) -> bool:
-    """A loop body without a single name (apart from `continue`): it computes and reads nothing."""
-    return not any(
-        w[:1].isalpha() or w[:1] == "_" for w in body if w not in ("continue", "true", "false")
-    )
+    """A loop body without a real name: it computes and reads nothing. `continue`, literals and
+    `let _x = 0;` bind and discard a constant, which is the same as an empty body."""
+    return not any(w[:1].isalpha() and w not in _NO_EFFECT_WORDS for w in body)
+
+
+def _stand_in_fallback(first: list[str]) -> bool:
+    """A fallback argument that only builds an empty or default value, however it is spelled:
+    `String::new`, `<String>::new`, `Vec::<i64>::new`, `|| String::new()`, `|_| { Vec::new() }`.
+    A closure that returns a literal (`|| 0`) is a visible, deliberate choice and passes."""
+    body = first[1:] if first[:1] == ["move"] else first
+    closure = False
+    if body[:1] == ["||"]:
+        body, closure = body[1:], True
+    elif body[:1] == ["|"] and "|" in body[1:]:
+        body, closure = body[body.index("|", 1) + 1 :], True
+    if body[:1] == ["{"] and body[-1:] == ["}"]:
+        body = body[1:-1]
+    if closure and body[-2:] == ["(", ")"]:
+        body = body[:-2]
+    if not body:
+        return False
+    path = all(w in ("::", "<", ">", "as") or w[:1].isalpha() or w[:1] == "_" for w in body)
+    return path and len(body) >= 3 and body[-1] in ("new", "default") and body[-2] == "::"
 
 
 def _shape_hits(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
@@ -390,10 +422,10 @@ def _shape_hits(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
                 hits.append(("structure", line))
             if i not in in_use:
                 leading_use = False
-        if x in ("assert", "debug_assert") and nxt == "!" and t(i + 2) == "(":
+        if x in ("assert", "debug_assert") and nxt == "!" and t(i + 2) in _CLOSE:
             if (g := _group(toks, i + 2)) and _const_value(_args(g[1])[0]) is False:
                 hits.append(("panic!", line))
-        elif x in _ASSERT_EQ and nxt == "!" and t(i + 2) == "(":
+        elif x in _ASSERT_EQ and nxt == "!" and t(i + 2) in _CLOSE:
             if (g := _group(toks, i + 2)) and len(a := _args(g[1])) >= 2:
                 left, right = _const_value(a[0]), _const_value(a[1])
                 if left is not None and right is not None and (left == right) != _ASSERT_EQ[x]:
@@ -415,16 +447,8 @@ def _shape_hits(toks: list[tuple[str, int]]) -> list[tuple[str, int]]:
             if forever and _trivial(body[1]) and not {"break", "return"} & set(body[1]):
                 hits.append(("loop {}", line))
         elif x in ("unwrap_or_else", "map_or_else") and nxt == "(":
-            if g := _group(toks, i + 1):
-                first = _args(g[1])[0]
-                path = all(w == "::" or (w[:1].isalpha() or w[:1] == "_") for w in first)
-                if (
-                    path
-                    and len(first) >= 3
-                    and first[-1] in ("new", "default")
-                    and first[-2] == "::"
-                ):
-                    hits.append(("Default::default()", line))
+            if (g := _group(toks, i + 1)) and _stand_in_fallback(_args(g[1])[0]):
+                hits.append(("Default::default()", line))
         elif x == "use":
             end = next((j for j in range(i, n) if t(j) == ";"), n)
             stmt = {toks[j][0] for j in range(i + 1, end)}
