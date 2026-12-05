@@ -1,0 +1,101 @@
+# Architecture
+
+python2rust has two halves with a narrow seam between them:
+
+- **the translator core** (`python2rust.core`): Python source in, Rust text plus diagnostics out;
+- **the agent surfaces** (this package's CLI, MCP server, schemas, skill): everything that makes the
+  output usable by a program or an AI agent.
+
+## Pipeline
+
+```
+source ──ast.parse (3.14 grammar)──▶ symbol table (whole corpus) ──▶ typed IR ──▶ Rust emitter ──▶ rustfmt
+                                          │                              │             │
+                                          └────────── diagnostics (codes PY2RS<NNN>) ◀─┴── todo!() + Todo records
+```
+
+1. **Frontend**: the standard library `ast`, so PEP 695, PEP 758, `match` and walrus parse natively.
+   No third-party parser, nothing to keep in sync with the language.
+2. **Symbol table**: a first pass over all modules collects classes, fields, signatures, constants
+   and imports, so the second pass can resolve names and types across files.
+3. **Typed IR**: each module is lowered to a small typed intermediate representation. Types, ownership
+   decisions and "which exceptions can this raise" are facts on the IR, not string tricks on the AST.
+4. **Emitter**: the IR renders to Rust text (which knows precedence and parenthesises), then rustfmt
+   owns layout. If rustfmt fails the unformatted text is still written, with a diagnostic.
+5. **Library map**: a TOML file (`import_map`, `library_map`, `type_map`, `review_patterns`) maps
+   Python modules and calls to Rust paths and flags review areas. Project knowledge lives there, not
+   in the translator.
+6. **Failure policy**: an unsupported node becomes `todo!("python2rust: ...")` wrapped in a stable
+   marker, plus a `Diagnostic` and a `Todo` record. Output is always written, and a failure never
+   produces a silently different program.
+
+## The core contract
+
+The surfaces depend only on this (all imported lazily, so the CLI starts fast and a missing core is a
+clear error, not an import crash):
+
+```python
+# python2rust.core
+Diagnostic(code, severity, message, file, line, col, construct, hint)         # frozen dataclass
+Todo(id, code, file, line, python_snippet, rust_context, rust_line, kind, needs_review, review_reason)
+TranslateResult(rust, diagnostics, todos, stats)   # stats: functions_total/_clean, models_total/_clean, todo_count
+translate_source(source, path="<string>", config=None) -> TranslateResult
+load_config(path) -> Config
+DIAGNOSTIC_CODES: dict[str, str]                   # PY2RS<NNN> -> one-line explanation
+```
+
+Optional extras the surfaces use when present: a `fmt`/`format` keyword on `translate_source` (so
+`--no-fmt` can be forwarded) and a `CONSTRUCTS` list (so `constructs` reports what is really
+implemented). Until `python2rust.core` exists, `python2rust._stub` implements the contract for a tiny
+subset so everything else can be built and tested.
+
+## The agent surfaces
+
+| module | job |
+|---|---|
+| `cli.py` | argparse CLI; one handler per command; the exit-code and `--json` contract |
+| `ops.py` | the operations (translate, todos, coverage, check document) as pure functions returning dicts; shared by CLI and MCP so both return the same JSON |
+| `inputs.py` | files, directories, `-`; sorted, de-duplicated, hidden dirs skipped |
+| `check.py` | the validation loop: scratch crate, `cargo check --message-format=json`, errors bucketed by rustc code, mapped back to Python lines |
+| `schemas.py` | JSON Schema for every `--json` document; contract tests validate against `python2rust schema` |
+| `explain.py`, `constructs.py`, `doctor.py` | self-description for agents |
+| `mcp_server.py` | the same operations as MCP tools (optional `mcp` extra) |
+| `skill/SKILL.md` | the agent skill, shipped in the wheel, printed by `python2rust skill` |
+
+Design rules: stdout carries data, stderr carries commentary; nothing prompts; ordering is stable
+(sorted files, sorted diagnostics); `schema_version` is in every document and bumps on a breaking
+change; codes are append-only.
+
+### `check`
+
+Each translated file becomes one module (`m000`, `m001`, ...) of a throwaway crate with its own
+`[workspace]`, so it never touches the user's project. `--deps-from Cargo.toml` copies the
+`[dependencies]` table (or `[workspace.dependencies]`, resolving `workspace = true` and absolutising
+`path`). rustc continues past a broken module, so one run covers a corpus. A rustc error maps to
+Python in two ways: inside a `todo!()` span it carries that todo's Python line (`mapped_by: "todo"`);
+otherwise it takes the line of the Python def whose Rust item encloses it (`mapped_by: "item"`).
+Missing cargo is reported as `status: "skipped"`, never as success.
+
+## What we take from py2many, and what we do differently
+
+[py2many](https://github.com/py2many/py2many) (MIT) was studied for structure; no code is copied.
+
+**Taken, in our own words**
+- Many *small, composable transform passes* beat one big translator: py2many runs a sequence of
+  rewriters and analysers over the AST (loop-else, destructuring, f-string joins, mutability, ...),
+  each doing one thing. Our lowering is organised the same way: one concern per pass.
+- A *per-language backend* behind a shared front end: language-independent analysis (scopes, type
+  inference) feeds a backend that only knows how to print its language. We keep that split, with Rust as
+  the only backend, which lets the Rust emitter be strict about idiom and ownership.
+- Run the language's own formatter on the output, and treat formatter failure as a signal.
+
+**Different**
+- A *typed IR* instead of annotating and rewriting the Python AST. Types, mutability and raised errors
+  are explicit and checkable, and the emitter never has to re-derive them.
+- *Never silent.* A construct without a rule is a `todo!()` plus a diagnostic with a stable code. Nothing
+  is dropped, approximated or left to a crash.
+- *Machine-readable by design.* Diagnostics JSON, per-file `.todo.json` hand-off tasks, JSON Schemas and
+  an MCP server, because the consumer is usually an agent.
+- *A validation loop.* Output is compiled (`check`) and errors are mapped back to Python lines, so
+  progress is a number that can go down, not a feeling.
+- *Narrower scope.* Typed Python 3.14 to Rust only, which is what makes the points above affordable.

@@ -1,0 +1,27 @@
+# python2rust
+
+> A typed-Python to Rust transpiler built to be driven by AI agents. It translates the typed subset of
+> Python mechanically and never silently: anything it cannot translate becomes a loud `todo!()` plus a
+> machine-readable diagnostic and a self-contained hand-off task for an agent. Alpha software.
+
+Key facts: Python >= 3.14, stdlib `ast` frontend, typed IR, Rust text emitter + rustfmt. Every CLI
+command takes `--json` (stdout is exactly one JSON document). Exit codes: 0 ok, 1 TODOs/errors remain,
+2 usage, 3 internal. Install and run: `uvx python2rust translate src/ -o rust/ --json`.
+
+## Docs
+
+- [README](README.md): what it is, status and limits, quickstart, comparison with py2many
+- [AGENTS.md](AGENTS.md): how to use python2rust in an agent loop, and the rules for agents
+- [Agent skill](src/python2rust/skill/SKILL.md): exact JSON contracts and a worked example (`python2rust skill`)
+- [Agent workflow](docs/AGENT_WORKFLOW.md): translate, todos, fix, check, iterate
+- [Architecture](docs/ARCHITECTURE.md): pipeline, typed IR, diagnostics, validation loop, core contract
+
+## Commands
+
+translate, check, todos, explain, coverage, constructs, schema, skill, mcp, doctor. `python2rust schema [NAME]`
+prints the JSON Schema of each `--json` output; `python2rust explain PY2RS001` explains a diagnostic.
+
+## Optional
+
+- [MCP server](AGENTS.md): `python2rust mcp` (needs `pip install 'python2rust[mcp]'`)
+- [Source](https://github.com/bmsuisse/python2rust)
