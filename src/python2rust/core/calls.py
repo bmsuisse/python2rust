@@ -179,16 +179,29 @@ class CallLowerer(ExprLowerer):
             out = bin_("||", out, t, BOOL)
         return out
 
+    def _arguments(self, node: ast.Call, entry: dict[str, str]) -> list[ast.expr]:
+        """Positional argument nodes; `params = "s, safe='/'"` binds keywords and fills defaults."""
+        params = entry.get("params")
+        if params is None:
+            if node.keywords:
+                raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
+            return list(node.args)
+        header = ast.parse(f"def _({params}): pass").body[0]  # parsed, never executed
+        assert isinstance(header, ast.FunctionDef)
+        names = [a.arg for a in header.args.args]
+        defaults = dict(zip(reversed(names), reversed(header.args.defaults), strict=False))
+        given = dict(zip(names, node.args, strict=False))
+        for k in node.keywords:
+            if k.arg not in names or k.arg in given:
+                raise Unsupported("PY2RS019", f"unsupported keyword argument {k.arg}=", node)
+            given[k.arg] = k.value
+        if len(node.args) > len(names) or any(n not in given and n not in defaults for n in names):
+            raise Unsupported("PY2RS019", "unexpected argument count", node)
+        out = [given.get(n, defaults.get(n)) for n in names]
+        return [ast.copy_location(a, node) if not hasattr(a, "lineno") else a for a in out if a]
+
     def _library(self, node: ast.Call, entry: dict[str, str]) -> ir.RExpr:
-        if node.keywords:
-            raise Unsupported("PY2RS019", "keyword arguments to a library_map function", node)
-        args = [self.expr(a) for a in node.args]
-        for default in (
-            entry.get("default_args", "").split(",")[len(args) - 1 :]
-            if entry.get("default_args")
-            else []
-        ):
-            args.append(ir.lit("int", int(default), INT))  # trailing optional arguments
+        args = [self.expr(a) for a in self._arguments(node, entry)]
         if entry.get("coerce") == "value":  # e.g. json.dumps(x): any serialisable value
             args = [self.coerce(a, VALUE) for a in args]
         elif entry.get("coerce") == "bytes":  # str arguments are accepted and encoded
@@ -314,6 +327,8 @@ class CallLowerer(ExprLowerer):
         return self.coerce(e, p.ty)
 
     def _construct(self, node: ast.Call, model: ModelInfo) -> ir.RExpr:
+        if model.unchecked:
+            self.drift("PY2RS049", node, f"{model.rust}(..) does not validate constraints")
         fields = list(model.fields.values())
         if len(node.args) > len(fields):
             raise Unsupported("PY2RS019", f"too many arguments to {model.rust}()", node)

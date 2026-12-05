@@ -22,7 +22,7 @@ pub struct Order {
     pub ident: i64,
     #[serde(default = "default_order_status")]
     pub status: OrderStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub note: Option<String>,
 }
 

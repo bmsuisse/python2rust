@@ -67,6 +67,8 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             e.elems = [expr(x, True) for x in e.elems]
         case ir.StructLit():
             e.fields = [(n, expr(v, True)) for n, v in e.fields]
+            if e.base is not None:
+                e.base = expr(e.base, False)
     return _moved(e) if move else e
 
 

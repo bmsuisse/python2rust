@@ -155,7 +155,10 @@ def _expr(e: ir.RExpr) -> str:
         case ir.ArrayX():
             return f"[{', '.join(expr(x) for x in e.elems)}]"
         case ir.StructLit():
-            return f"{e.name} {{ {', '.join(f'{n}: {expr(v)}' for n, v in e.fields)} }}"
+            parts = [f"{n}: {expr(v)}" for n, v in e.fields]
+            if e.base is not None:
+                parts.append(f"..{expr(e.base)}")
+            return f"{e.name} {{ {', '.join(parts)} }}"
         case ir.RangeX():
             return f"{expr(e.lo, 11)}..{'=' if e.inclusive else ''}{expr(e.hi, 11)}"
         case ir.CloneX():

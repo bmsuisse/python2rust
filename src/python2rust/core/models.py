@@ -303,6 +303,22 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
                 todo_item(ctx, "PY2RS013", stmt, f"class attribute in {node.name}", "class")
             )
     info.ir_fields = list(fields)
+    info.source = kind
+    info.unchecked = info.unchecked or any(
+        isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef)
+        and any(_tail(d) in VALIDATORS - {"property"} for d in s.decorator_list)
+        for s in node.body
+    )
+    info.binary = any("Vec<u8>" in f.ty.rust() for f in fields)
+    info.aliased = any(
+        a.name == "serde" and any(k in ("rename", "alias") for k, _ in a.args)
+        for f in fields
+        for a in f.attrs
+    )
+    for base in _bases(node):
+        parent = ctx.models.get(base)
+        if parent and parent is not info:
+            info.unchecked = info.unchecked or parent.unchecked
     if kind == "model":
         ctx.col.drift("PY2RS043", node, "strict deserialisation of models")
     attrs = [ir.Attribute("serde", [("deny_unknown_fields", None)])] if flags.forbid else []
@@ -416,7 +432,9 @@ def _field(
                 severity="info",
             )
         ty = option(ty)
-        attrs += [("default", None), ("skip_serializing_if", "Option::is_none")]
+        attrs.append(("default", None))
+        if optional_by_absence or ctx.cfg.omit_none:  # Pydantic dumps None fields as null
+            attrs.append(("skip_serializing_if", "Option::is_none"))
         default_expr = ir.Lit(kind="none", ty=ty)
     elif default is not None or factory is not None:
         serde_default, default_expr, extra = _default(ctx, mapper, struct, py, default, factory, ty)
@@ -426,6 +444,7 @@ def _field(
     if isinstance(kw.get("description"), ast.Constant):
         docs.append(str(_const(kw["description"])))
     constraints = [f"{k}={ast.unparse(kw[k])}" for k in CONSTRAINTS if k in kw] + notes
+    info.unchecked = info.unchecked or bool(constraints)
     if ctx.cfg.schema_enabled:
         items, _ = field_items(ty, kw, default)
         if items:

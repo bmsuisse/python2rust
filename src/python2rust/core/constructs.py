@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from .calls import CallLowerer
 from .config import DEFAULT_LIBRARY_MAP
 from .stmts import STMT_CODES, StmtLowerer
 
@@ -89,7 +88,7 @@ def build_constructs() -> list[Construct]:
     def add(cid: str, name: str, status: str, phase: str, codes: list[str]) -> None:
         rows.append({"id": cid, "name": name, "status": status, "phase": phase, "codes": codes})
 
-    for attr in sorted(vars(CallLowerer).keys() | _inherited(CallLowerer)):
+    for attr in sorted(_inherited(StmtLowerer)):
         kind, _, rest = attr.partition("_")
         if kind == "expr" and rest and rest not in TODO_EXPRS:
             cid = f"expr.{rest}"

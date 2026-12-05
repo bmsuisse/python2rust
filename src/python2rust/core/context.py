@@ -79,6 +79,10 @@ class ModelInfo:
     fields: dict[str, FieldInfo] = field(default_factory=dict)
     ir_fields: list = field(default_factory=list)  # ir.FieldDef copies, for subclasses
     newtype: RType | None = None
+    source: str = "model"  # model | dataclass | typeddict | namedtuple
+    unchecked: bool = False  # constraints or validators that deserialisation does not enforce
+    aliased: bool = False  # some field's wire name differs from its Python name
+    binary: bool = False  # has bytes fields
 
 
 @dataclass

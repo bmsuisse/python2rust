@@ -16,7 +16,7 @@ edition = "2024"
 
 [dependencies]
 serde = {{ version = "1", features = ["derive"] }}
-serde_json = "1"
+serde_json = {{ version = "1", features = ["preserve_order"] }}
 indexmap = {{ version = "2", features = ["serde"] }}
 utoipa = {{ version = "5", features = ["uuid", "chrono", "indexmap"] }}
 chrono = {{ version = "0.4", features = ["serde"] }}

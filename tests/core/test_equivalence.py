@@ -240,6 +240,16 @@ VALUE_CASES: list[tuple[str, list[Any], Any]] = [
     ("joined", [], "xykva,the"), ("prefixed", ["ref-1"], True), ("prefixed", ["x"], False),
     ("copied", [], ["k", "v"]),
 ]  # fmt: skip
+MODEL_CASES: list[tuple[str, list[Any], Any]] = [
+    ("dumps", [3], '{"x":3,"y":0,"label":null,"tags":["a"]}'), ("dumps_clean", [3], '{"x":3,"y":0,"tags":[]}'),
+    ("dump_key", [1], 4), ("dump_text", [2], '{"x": 2, "y": 0, "label": null, "tags": []}'),
+    ("parse", ['{"x": 1}'], "1,0,0"), ("parse", ['{"x": 1, "y": 2, "tags": ["q"], "extra": 1}'], "1,2,1"),
+    ("parse", ['{"y": 2}'], "invalid"), ("parse", ["nope"], "invalid"),
+    ("moved", [7], "1,5,7"), ("strings", ["a=b=c"], None), ("strings", ["Straße"], None), ("strings", ["-42"], None),
+    ("position", ["ab=c"], 2), ("position", ["abc"], PANIC), ("safe_position", ["abc"], -1),
+    ("escape", ["<a href=\"x\">'&'</a>"], None), ("encode", ["a b/c?é&=+%"], None),
+    ("finite", [1.5], [True, False, False]),
+]  # fmt: skip
 MODULES = {
     "equiv_semantics": CASES,
     "exc_flow": EXC_CASES,
@@ -254,6 +264,8 @@ def test_rust_agrees_with_python(
     stem: str, release: bool, tmp_path: Path, target_dir: Path
 ) -> None:
     """Checked integers must behave identically in debug and release (no silent wrapping)."""
+    if stem == "equiv_models":
+        pytest.importorskip("pydantic")  # the reference module needs it
     cases = MODULES[stem]
     ref = _load_reference(stem)
     source = (DATA / f"{stem}.py").read_text(encoding="utf-8")
@@ -288,6 +300,8 @@ def test_rust_agrees_with_python(
 
 @pytest.mark.parametrize("stem", list(MODULES))
 def test_every_reference_function_has_cases(stem: str) -> None:
+    if stem == "equiv_models":
+        pytest.importorskip("pydantic")
     ref = _load_reference(stem)
     funcs = {
         n

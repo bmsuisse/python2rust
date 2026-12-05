@@ -7,13 +7,13 @@ use utoipa::{IntoParams, ToSchema};
 #[derive(Debug, Clone, Serialize, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[param(min_length = 1, max_length = 200)]
     pub search: Option<String>,
     #[serde(default = "default_list_query_top")]
     #[param(minimum = 1, maximum = 200, default = 25)]
     pub top: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub cursor: Option<String>,
 }
 

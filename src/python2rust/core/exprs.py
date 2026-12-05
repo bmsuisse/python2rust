@@ -16,6 +16,7 @@ from .rtypes import (
     STR,
     UNIT,
     UNKNOWN,
+    VALUE,
     RType,
     T,
     arg,
@@ -438,6 +439,15 @@ class ExprLowerer(Lowerer):
             found = ir.method(ir.method(base, "get", self.ref_of(index)), "cloned")
             absent = ir.Closure(params=[], body=ir.rt("key_error", ir.Ref(operand=ir.dup(index))))
             return self.question(ir.method(found, "ok_or_else", absent), arg(tb, 1), node)
+        if tb.name == "serde_json::Value" and ti in (STR, INT):
+            fn, key = ("value_item", self.as_str(index)) if ti == STR else ("value_at", index)
+            call = ir.rt(fn, self.ref_of(base), key, ty=VALUE)
+            if self.catches("KeyError" if ti == STR else "IndexError"):
+                return self.question(call, VALUE, node)
+            self.drift(
+                "PY2RS045", node, "indexing JSON data panics instead of raising KeyError/IndexError"
+            )
+            return ir.rt("or_panic", call, ty=VALUE)
         if tb.name == MAP:
             return ir.Index(base=base, index=self.ref_of(index), ty=arg(tb, 1))
         if ti != INT and not ti.unknown:

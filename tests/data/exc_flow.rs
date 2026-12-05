@@ -122,25 +122,27 @@ pub fn number(s: String) -> f64 {
 }
 
 pub fn with_else(s: String) -> String {
-    let mut n: i64 = Default::default();
-    let res1: Result<(), rt::PyError> = 'try1: {
-        n = match rt::try_int(s.as_str()) {
+    let res1 = 'try1: {
+        let n: i64 = match rt::try_int(s.as_str()) {
             Ok(v) => v,
             Err(e) => break 'try1 Err(e),
         };
-        Ok(())
+        Ok((n,))
     };
-    match res1 {
-        Ok(()) => {
-            return format!("int {}", n);
+    let (n,) = {
+        match res1 {
+            Ok((n,)) => {
+                return format!("int {}", n);
+                (n,)
+            }
+            Err(err1_0) if err1_0.is_a(&rt::kinds::VALUE_ERROR) => {
+                return "bad".to_string();
+            }
+            Err(e1) => {
+                panic!("unhandled exception: {}", e1);
+            }
         }
-        Err(err1_0) if err1_0.is_a(&rt::kinds::VALUE_ERROR) => {
-            return "bad".to_string();
-        }
-        Err(e1) => {
-            panic!("unhandled exception: {}", e1);
-        }
-    }
+    };
     unreachable!("with_else: the body ended without a return");
 }
 

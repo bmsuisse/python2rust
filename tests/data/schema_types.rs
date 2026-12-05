@@ -9,12 +9,12 @@ use utoipa::ToSchema;
 pub struct Record {
     pub ident: uuid::Uuid,
     pub created: chrono::DateTime<chrono::Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub day: Option<chrono::NaiveDate>,
     pub price: String,
     #[schema(value_type = String, format = Binary)]
     pub blob: Vec<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     #[schema(value_type = Option<String>, format = Binary)]
     pub maybe_blob: Option<Vec<u8>>,
     #[schema(value_type = Object)]
