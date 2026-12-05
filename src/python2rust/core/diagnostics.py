@@ -86,14 +86,17 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS058": "Drift: statements and values computed at import time run in py2rs_module_init() (once), not when the module is loaded.",
     "PY2RS059": "Drift: a generator whose elements can raise is evaluated eagerly; a short-circuiting consumer (any/all/next) may raise where Python stops early.",
     "PY2RS060": 'Python objects are Rc-based handles, so futures are not Send; set shared = "arc" for a multi-threaded async runtime.',
+    "PY2RS061": "Drift: a recursive call may reach Python's recursion limit; generated Rust uses its native stack.",
+    "PY2RS062": "A Python string literal contains a surrogate code point, which Rust strings cannot represent.",
+    "PY2RS063": "Drift: this loop uses a snapshot; Python can raise RuntimeError if its dict or set changes during iteration.",
 }
 DRIFT_CODES = frozenset(
     {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)}
-    | {"PY2RS053", "PY2RS056", "PY2RS057", "PY2RS058", "PY2RS059"}
+    | {"PY2RS053", "PY2RS056", "PY2RS057", "PY2RS058", "PY2RS059", "PY2RS061", "PY2RS063"}
 )
 # Behaviour that is dropped or not enforced: an item with one of these is never counted as clean.
 UNENFORCED = frozenset(
-    {"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056", "PY2RS057", "PY2RS059"}
+    {"PY2RS017", "PY2RS018", "PY2RS043", "PY2RS049", "PY2RS056", "PY2RS057", "PY2RS059", "PY2RS063"}
 )
 
 

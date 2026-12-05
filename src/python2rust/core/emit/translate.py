@@ -12,7 +12,7 @@ from importlib import resources
 from typing import TypedDict
 
 from ..config import Config
-from ..diagnostics import DRIFT_CODES, Collector, Diagnostic, Todo
+from ..diagnostics import DIAGNOSTIC_CODES, DRIFT_CODES, Collector, Diagnostic, Todo
 from ..frontend.module import _rust_name, build_module
 from ..frontend.symbols import ProjectContext, export_symbols
 from ..ir.types import TypeMapper
@@ -208,6 +208,15 @@ def _translate(
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         return _syntax_error(exc, path)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and any("\ud800" <= ch <= "\udfff" for ch in node.value)
+        ):
+            return _failure(
+                path, "PY2RS062", DIAGNOSTIC_CODES["PY2RS062"], node.lineno, node.col_offset
+            )
     col = Collector(path, source)
     ctx = Ctx(cfg, col)
     if cfg.int_overflow not in ("checked", "wrapping", "native"):

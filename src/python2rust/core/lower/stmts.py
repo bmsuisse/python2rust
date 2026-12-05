@@ -547,6 +547,13 @@ class StmtLowerer(ExceptionLowerer):
             and it.recv.name == "collect"
             and any(isinstance(part, ir.Borrow) for part in ir.walk(it.recv))
         ):
+            if any(
+                isinstance(node, ast.Call | ast.Delete)
+                or (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store))
+                for statement in s.body
+                for node in ast.walk(statement)
+            ):
+                self.drift("PY2RS063", s, "loop body may mutate the iterated container")
             it = self._owned_iterator(it)
         self.push()
         try:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter
+from contextlib import suppress
 from dataclasses import dataclass, field
+from graphlib import CycleError, TopologicalSorter
 
 from ..ir import nodes as ir
 from ..ir.rtypes import BOOL, FLOAT, INT, STR, T, peel
@@ -369,6 +371,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             severity="info",
             construct="shared",
         )
+    _mark_recursion_drift(ctx, tree, functions)
     dirty = _count_clean(ctx, tree, stats, functions)
     stats["functions_clean_if_init_run"] = stats["functions_clean"]
     stats["models_clean_if_init_run"] = stats["models_clean"]
@@ -430,6 +433,36 @@ def _dependency_inits(ctx: Ctx) -> list[str]:
         for dep in ctx.init_deps
         if dep != ctx.project.module and dep in index.modules and index.modules[dep].has_init
     ]
+
+
+def _mark_recursion_drift(ctx: Ctx, tree: ast.Module, functions: set[str]) -> None:
+    nodes = {
+        n.name: n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name in functions
+    }
+    graph = TopologicalSorter(
+        {
+            name: {
+                call.func.id
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id in nodes
+            }
+            for name, node in nodes.items()
+        }
+    )
+    with suppress(CycleError):
+        graph.prepare()  # acyclic functions can still be removed
+    remaining = set(nodes)
+    while ready := graph.get_ready():
+        remaining.difference_update(ready)
+        graph.done(*ready)
+    for name in sorted(remaining):
+        with ctx.col.enclosing(name):
+            ctx.col.drift("PY2RS061", nodes[name], "recursive calls")
+        ctx.status[name] = ctx.status_mod[name] = False
 
 
 def _count_clean(ctx: Ctx, tree: ast.Module, stats: Counter[str], functions: set[str]) -> set[str]:

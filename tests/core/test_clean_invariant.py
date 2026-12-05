@@ -287,3 +287,55 @@ def test_async_code_with_rc_handles_says_so_and_arc_builds_arc_handles() -> None
     assert any(d.code == "PY2RS060" for d in rc.diagnostics)
     arc = translate_source(source, "m.py", Config(shared="arc"))
     assert not any(d.code == "PY2RS060" for d in arc.diagnostics)
+
+
+def test_recursion_drift_blocks_clean_for_direct_mutual_and_callers() -> None:
+    source = """\
+def direct(n: int) -> int:
+    return direct(n - 1) if n else 0
+
+def even(n: int) -> bool:
+    return odd(n - 1) if n else True
+
+def odd(n: int) -> bool:
+    return even(n - 1) if n else False
+
+def calls_cycle(n: int) -> bool:
+    return even(n)
+
+def independent(n: int) -> int:
+    return n
+"""
+    result = translate_source(source, "recursion.py")
+    assert not result.todos
+    assert result.stats["functions_clean"] == 1
+    assert set(result.not_clean) == {"direct", "even", "odd", "calls_cycle"}
+    assert sum(d.code == "PY2RS061" for d in result.diagnostics) == 4
+
+
+def test_surrogate_string_is_an_explicit_translation_error() -> None:
+    result = translate_source('x = "\\ud800"\nprint(len(x))\n', "text.py")
+    assert [(d.code, d.severity, d.line) for d in result.diagnostics] == [
+        ("PY2RS062", "error", 1)
+    ]
+    result.rust.encode("utf-8")
+
+
+def test_potential_snapshot_mutation_is_reported() -> None:
+    result = translate_source(
+        """\
+def mutate(values: set[int]) -> None:
+    for value in values:
+        values.add(value + 1)
+
+def read(values: set[int]) -> int:
+    total = 0
+    for value in values:
+        total += value
+    return total
+""",
+        "snapshot.py",
+    )
+    assert not result.todos
+    assert result.not_clean == ("mutate",)
+    assert any(d.code == "PY2RS063" for d in result.diagnostics)
