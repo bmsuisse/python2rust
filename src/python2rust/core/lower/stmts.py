@@ -465,7 +465,8 @@ class StmtLowerer(ExceptionLowerer):
             raise Unsupported("PY2RS003", "for/else", s)
         if any(isinstance(n, ast.Name) and n.id in self.leaky for n in ast.walk(s.target)):
             raise Unsupported("PY2RS039", "loop variable used after the loop", s)
-        it = self.as_iter(self.expr(s.iter), s.iter)
+        inplace = self._inplace_iter(s)
+        it = inplace or self.as_iter(self.expr(s.iter), s.iter)
         self.push()
         try:
             pat, rebinds = self._loop_target(s.target, arg(it.ty))
@@ -473,6 +474,35 @@ class StmtLowerer(ExceptionLowerer):
         finally:
             self.pop()
         return [ir.ForS(pat, it, [*rebinds, *body])]
+
+    def _inplace_iter(self, s: ast.For) -> ir.RExpr | None:
+        """`for a in accs: a.total += 5` changes the elements of `accs`, so the loop borrows them
+        mutably (a clone would be changed instead). Only a local list or dict values qualify."""
+        names = {n.id for n in ast.walk(s.target) if isinstance(n, ast.Name)}
+        if not names & self.loop_inplace:
+            return None
+        src, method = s.iter, "iter_mut"
+        if (
+            isinstance(src, ast.Call)
+            and isinstance(src.func, ast.Attribute)
+            and src.func.attr == "values"
+            and not src.args
+        ):
+            src, method = src.func.value, "values_mut"
+        if isinstance(src, ast.Name) and isinstance(s.target, ast.Name):
+            base = self.expr(src)
+            ty = peel(base.ty)
+            elem = arg(ty, 1) if ty.name == MAP else arg(ty)
+            mutable = elem.name in MUTABLE_TYPES or self.ctx.model_by_rust(elem.name) is not None
+            if mutable and ty.name == ("Vec" if method == "iter_mut" else MAP):
+                return ir.method(base, method, ty=T("Iter", T("&mut", elem)))
+            if not mutable:
+                return None  # an int or str element is rebound, not changed in place
+        raise Unsupported(
+            "PY2RS040",
+            "the loop variable is changed in place; iterate a local list (or its values()) directly",
+            s,
+        )
 
     def _loop_target(self, target: ast.expr, ty: RType) -> tuple[ir.Pat, list[ir.RStmt]]:
         """Names bound before the loop are ASSIGNED by it (Python keeps the last value after the

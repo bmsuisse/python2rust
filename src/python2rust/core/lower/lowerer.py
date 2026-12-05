@@ -98,6 +98,10 @@ class Lowerer:
         self.closure_depth = (
             0  # inside a closure (lambda/comprehension): `?` and labels cannot cross
         )
+        self.loop_inplace: set[str] = set()  # loop variables that the body changes in place
+        self.alias_hazards: dict[
+            int, tuple[str, bool]
+        ] = {}  # id(Name) -> why a stored value may be shared
         self.late_bound: set[str] = set()  # names a lambda would read at call time, not creation
         self._labels = 0
 

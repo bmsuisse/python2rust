@@ -89,11 +89,28 @@ class ExprLowerer(Lowerer):
     def expr_Name(self, node: ast.Name) -> ir.RExpr:
         var = self.lookup(node.id)
         if var:
+            hazard = self.alias_hazards.get(id(node))
+            if hazard and self._shares_mutable(var.ty, hazard[1]):
+                why = hazard[0]
+                raise Unsupported(
+                    "PY2RS040",
+                    f"aliasing: {why}; Python shares the object, Rust would copy it",
+                    node,
+                )
             return self.var(var)
         const = self.ctx.consts.get(node.id)
         if const:
             return ir.Path(path=const.rust, ty=const.ty, borrowed=const.borrowed)
         raise Unsupported("PY2RS004", f"unresolved name {node.id}", node)
+
+    def _shares_mutable(self, ty: RType, elements: bool) -> bool:
+        """Can a copy of a value of type `ty` (or of its elements) be observed to differ?"""
+        ty = peel(ty)
+        mutable = ty.name in ("Vec", MAP, SET) or self.ctx.model_by_rust(ty.name) is not None
+        if not elements:
+            return mutable
+        inner = arg(ty, 1) if ty.name == MAP else arg(ty) if ty.args else ty
+        return self._shares_mutable(inner, False) if mutable else False
 
     def expr_Attribute(self, node: ast.Attribute) -> ir.RExpr:
         if isinstance(node.value, ast.Name):
@@ -242,6 +259,12 @@ class ExprLowerer(Lowerer):
                 a, b, ta, tb = b, a, tb, ta
             if tb == INT and ta == STR:
                 return ir.method(a, "repeat", usize(b), ty=STR)
+            if tb == INT and ta.name == "Vec" and self._shares_mutable(ta, True):
+                raise Unsupported(
+                    "PY2RS040",
+                    "list repetition shares one mutable element between all copies",
+                    node,
+                )
             if tb == INT and isinstance(node.left, ast.List) and len(node.left.elts) == 1:
                 first = self.expr(node.left.elts[0])
                 return ir.Macro(name="vec_repeat", args=[first, usize(b)], ty=T("Vec", first.ty))
@@ -567,7 +590,8 @@ class ExprLowerer(Lowerer):
             if target.id == "_":
                 return ir.PWild()
             return ir.PVar(
-                self.declare(target.id, ty).rust, allow_mut and target.id in self.mutated
+                self.declare(target.id, ty).rust,
+                allow_mut and target.id in self.mutated and ty.name != "&mut",
             )
         if isinstance(target, ast.Tuple) and not any(
             isinstance(e, ast.Starred) for e in target.elts
