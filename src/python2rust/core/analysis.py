@@ -55,6 +55,7 @@ class _Walker:
         self.for_targets: set[str] = set()
         self._next = 0
         self.try_ids: set[int] = set()
+        self.prebound: set[str] = set()  # for targets that were bound before their loop
 
     def sub(self, path: Path) -> Path:
         self._next += 1
@@ -114,6 +115,10 @@ class _Walker:
             case ast.For() | ast.AsyncFor():
                 self.expr(s.iter, path)
                 inner = self.sub(path)
+                bound = {n.id for n in ast.walk(s.target) if isinstance(n, ast.Name)}
+                for name in bound & (set(self.stores) | self.params):  # the loop re-assigns it
+                    self.out.reassigned.add(name)
+                    self.prebound.add(name)
                 self.target(s.target, inner)
                 self.for_targets |= {n.id for n in ast.walk(s.target) if isinstance(n, ast.Name)}
                 self.block(s.body, inner)
@@ -176,7 +181,8 @@ def analyze(fn: ast.FunctionDef | ast.AsyncFunctionDef, params: set[str]) -> Ana
         outside = any(u[: len(first)] != first for u in w.uses[name])
         if name in params or not outside:
             continue
-        (out.leaky_for if name in w.for_targets else out.hoist).add(name)
+        leaks = name in w.for_targets and name not in w.prebound
+        (out.leaky_for if leaks else out.hoist).add(name)
         if name not in w.for_targets and any(p in w.try_ids for p in first):
             out.hoist_default.add(name)  # rustc cannot see that a break skips the assignment
     out.mutated = out.reassigned | out.method_mut

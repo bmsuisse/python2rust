@@ -141,6 +141,8 @@ def rust_value(value: Any, ann: Any) -> str:
     if origin in (types.UnionType, typing.Union):
         inner = next(a for a in args if a is not type(None))
         return "None" if value is None else f"Some({rust_value(value, inner)})"
+    if origin is tuple:
+        return "(" + ", ".join(rust_value(v, a) for v, a in zip(value, args, strict=True)) + ",)"
     if origin is list:
         return f"vec![{', '.join(rust_value(v, args[0]) for v in value)}]"
     if origin is dict:
@@ -261,6 +263,10 @@ MODEL_CASES: list[tuple[str, list[Any], Any]] = [
 TRIAL_CASES: list[tuple[str, list[Any], Any]] = [
     ("cell", [None], "NULL"), ("cell", [0], "other"), ("cell", [""], "other"),
     ("present", [None], False), ("present", [[1]], True), ("eq_none", [None], True), ("eq_none", [False], False),
+    ("last_seen", [[1, 2, 3]], 3), ("last_seen", [[]], 0),
+    ("last_pair", [[(1, "a"), (7, "b"), (2, "c")]], "7b"), ("last_pair", [[]], "-1none"),
+    ("param_loop", [9, [1, 2]], 2), ("param_loop", [9, []], 9),
+    ("branch_prebound", [True], 2), ("branch_prebound", [False], 100),
     ("optional_object", [None], [True, False]), ("optional_object", [{"a": None}], [False, True]),
 ]  # fmt: skip
 MODULES = {

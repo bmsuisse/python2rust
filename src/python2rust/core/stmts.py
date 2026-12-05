@@ -401,11 +401,34 @@ class StmtLowerer(ExceptionLowerer):
         it = self.as_iter(self.expr(s.iter), s.iter)
         self.push()
         try:
-            pat = self.bind_target(s.target, arg(it.ty), allow_mut=True)
+            pat, rebinds = self._loop_target(s.target, arg(it.ty))
             body = self.block(s.body, after=s.lineno)
         finally:
             self.pop()
-        return [ir.ForS(pat, it, body)]
+        return [ir.ForS(pat, it, [*rebinds, *body])]
+
+    def _loop_target(self, target: ast.expr, ty: RType) -> tuple[ir.Pat, list[ir.RStmt]]:
+        """Names bound before the loop are ASSIGNED by it (Python keeps the last value after the
+        loop), so the Rust pattern uses a fresh name and the body starts with the assignment."""
+        if isinstance(target, ast.Name) and target.id != "_":
+            existing = self.lookup(target.id)
+            if existing is None:
+                return self.bind_target(target, ty, allow_mut=True), []
+            if not compatible(existing.ty, ty):
+                raise Unsupported("PY2RS039", f"loop changes the type of {target.id}", target)
+            tmp = f"{existing.rust.removeprefix('r#')}_item"
+            value = ir.Var(name=tmp, ty=ty)
+            return ir.PVar(tmp), [ir.Assign(self.var(existing), self.coerce(value, existing.ty))]
+        if isinstance(target, ast.Tuple) and not any(
+            isinstance(e, ast.Starred) for e in target.elts
+        ):
+            kids = [
+                ty.args[i] if ty.name == "tuple" and i < len(ty.args) else UNKNOWN
+                for i in range(len(target.elts))
+            ]
+            parts = [self._loop_target(e, k) for e, k in zip(target.elts, kids, strict=False)]
+            return ir.PTuple([p for p, _ in parts]), [st for _, sts in parts for st in sts]
+        return self.bind_target(target, ty, allow_mut=True), []
 
     # -- match ----------------------------------------------------------------------------
     def _is_enum(self, ty: RType) -> bool:
