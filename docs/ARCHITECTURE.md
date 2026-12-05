@@ -25,8 +25,8 @@ source ──ast.parse (3.14 grammar)──▶ symbol table (whole corpus) ─�
 5. **Library map**: a TOML file (`import_map`, `library_map`, `type_map`, `review_patterns`) maps
    Python modules and calls to Rust paths and flags review areas. Project knowledge lives there, not
    in the translator.
-6. **Failure policy**: an unsupported node becomes `todo!("python2rust: ...")` wrapped in a stable
-   marker, plus a `Diagnostic` and a `Todo` record. Output is always written, and a failure never
+6. **Failure policy**: an unsupported node becomes `todo!("python2rust <ID> PY2RS0xx: ...")` (a real
+   expression, with a stable id), plus a `Diagnostic` and a `Todo` record. Output is always written, and a failure never
    produces a silently different program.
 
 ## The core contract
@@ -38,16 +38,21 @@ clear error, not an import crash):
 # python2rust.core
 Diagnostic(code, severity, message, file, line, col, construct, hint)         # frozen dataclass
 Todo(id, code, file, line, python_snippet, rust_context, rust_line, kind, needs_review, review_reason)
-TranslateResult(rust, diagnostics, todos, stats)   # stats: functions_total/_clean, models_total/_clean, todo_count
+TranslateResult(rust, diagnostics, todos, stats, source_map, schemas, drift)
 translate_source(source, path="<string>", config=None) -> TranslateResult
-load_config(path) -> Config
+load_config(path) -> Config                        # Config.format is the one rustfmt switch (--no-fmt)
 DIAGNOSTIC_CODES: dict[str, str]                   # PY2RS<NNN> -> one-line explanation
+CONSTRUCTS: list[Construct]                        # {id, name, status, phase, codes}; `constructs` prints it
 ```
 
-Optional extras the surfaces use when present: a `fmt`/`format` keyword on `translate_source` (so
-`--no-fmt` can be forwarded) and a `CONSTRUCTS` list (so `constructs` reports what is really
-implemented). Until `python2rust.core` exists, `python2rust._stub` implements the contract for a tiny
-subset so everything else can be built and tested.
+`stats` always has functions_total/_clean, models_total/_clean and todo_count, plus `todo.<code>`
+and `drift.<code>` counters. `drift` is the drift ledger: info diagnostics PY2RS041..PY2RS049 for
+places where the Rust compiles but may behave differently from the Python; every report shows it
+(`drift` per file, `summary.drift_count` and `summary.drift_by_code`, a table in `coverage`).
+Every TODO is a real `todo!("python2rust <ID> PY2RS0xx: ...")`, `Todo.rust_line` is the line of
+that `todo!(` token, and `apply` locates it by the whole id. The CLI's JSON schemas are checked
+against these dataclasses by `tests/test_core_contract.py`, so a field added to the core cannot
+silently go unreported. There is no stand-in core in the package: a missing core is exit 3.
 
 ## The agent surfaces
 

@@ -60,7 +60,8 @@ An MCP server (`python2rust mcp`, `pip install 'python2rust[mcp]'`) exposes the 
 - Layout: `src/python2rust/cli.py` (argparse CLI), `ops.py` (operations shared by CLI and MCP),
   `check.py` (cargo scratch crate), `schemas.py` (JSON Schemas), `mcp_server.py`, `explain.py`,
   `constructs.py`, `doctor.py`, `skill/SKILL.md`, `core/` (the translator, behind the contract in
-  `docs/ARCHITECTURE.md`), `_stub.py` (stand-in used only while `core/` is absent).
+  `docs/ARCHITECTURE.md`). `tests/_stub_core.py` is a test-only stand-in core (never shipped); the suite
+  runs against the real core.
 - Setup and checks: `uv sync`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`,
   `uv run ty check`, `uv build`.
 - Keep the CLI fast to start: argparse and the standard library only; import the core and the MCP SDK
