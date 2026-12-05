@@ -79,6 +79,8 @@ class CheckModule:
     python: str | None = None
     # core source map: [{"rust_line", "py_file", "py_line", "py_end_line", "item"}]
     source_map: list[dict[str, Any]] | None = None
+    # crates (version + features) the translation reported it needs, python2rust-rt included
+    required_crates: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.source_map is not None:
@@ -416,6 +418,8 @@ DEFAULT_DEPS: dict[str, Any] = {
 }
 
 
+# Same features as the repository's rt/Cargo.toml (rt_lib.rs gates its helpers on them); the check
+# crate enables exactly the ones the translation reports in `required_features`.
 _RT_MANIFEST = """[package]
 name = "python2rust-rt"
 version = "0.1.0"
@@ -423,7 +427,20 @@ edition = "2024"
 publish = false
 
 [dependencies]
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+md-5 = { version = "0.10", optional = true }
+base64 = { version = "0.22", optional = true }
+serde = { version = "1", optional = true }
+
+[features]
+default = []
+regex = ["dep:regex"]
+hash = ["dep:sha2", "dep:md-5"]
+base64 = ["dep:base64"]
+pydantic = ["dep:serde"]
+all = ["regex", "hash", "base64", "pydantic"]
 """
 
 
@@ -470,6 +487,25 @@ def default_dependencies() -> tuple[dict[str, Any], list[str]]:
     return deps, notes
 
 
+def with_required_crates(deps: dict[str, Any], modules: list[CheckModule]) -> dict[str, Any]:
+    """`deps` plus the crates and features the translations report they need (their union).
+
+    python2rust-rt keeps its local path and gets exactly the reported features; any other crate the
+    code uses (tokio, tracing, ...) is added when missing and its features are merged in.
+    """
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in deps.items()}
+    for module in modules:
+        for name, spec in (module.required_crates or {}).items():
+            have = out.get(name)
+            if have is None:
+                out[name] = {"version": spec["version"], "features": sorted(spec["features"])}
+                continue
+            base = {"version": have} if isinstance(have, str) else dict(have)
+            base["features"] = sorted({*base.get("features", []), *spec["features"]})
+            out[name] = base
+    return out
+
+
 def _resolution_failed(run: CargoRun) -> bool:
     """cargo failed without a single rustc error: dependency resolution, manifest, network."""
     errors = any(str(m["message"].get("level", "")).startswith("error") for m in run.messages)
@@ -508,7 +544,7 @@ def run_cargo(
         ]
     elif default_deps and os.environ.get(NO_DEFAULT_DEPS_ENV) != "1":
         deps, notes = default_dependencies()
-        attempts = [("default", deps, notes), ("none", {}, [])]
+        attempts = [("default", with_required_crates(deps, modules), notes), ("none", {}, [])]
     else:
         attempts = [("none", {}, [])]
     run = CargoRun("skipped")

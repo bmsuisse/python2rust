@@ -92,3 +92,46 @@ def test_target_dir_is_per_dependency_table_with_an_env_override(tmp_path, monke
     assert a != b and a == check._cache_dir({"serde": "1"}) and a.is_relative_to(tmp_path)
     monkeypatch.setenv(check.TARGET_DIR_ENV, str(tmp_path / "mine"))
     assert check._cache_dir({"serde": "1"}) == tmp_path / "mine"
+
+
+def test_required_crates_are_merged_and_the_rt_crate_keeps_its_path_and_gets_exact_features():
+    base = {"serde": {"version": "1", "features": ["derive"]}, "python2rust-rt": {"path": "/rt"}}
+    mods = [
+        check.CheckModule(
+            "a.rs",
+            "",
+            required_crates={"python2rust-rt": {"version": "0.1", "features": ["regex"]}},
+        ),
+        check.CheckModule(
+            "b.rs",
+            "",
+            required_crates={
+                "python2rust-rt": {"version": "0.1", "features": ["hash", "regex"]},
+                "tokio": {"version": "1", "features": ["rt", "time"]},
+                "serde": {"version": "1", "features": ["derive", "rc"]},
+            },
+        ),
+        check.CheckModule("c.rs", ""),  # a module that reported nothing changes nothing
+    ]
+    out = check.with_required_crates(base, mods)
+    assert out["python2rust-rt"] == {"path": "/rt", "features": ["hash", "regex"]}
+    assert out["tokio"] == {"version": "1", "features": ["rt", "time"]}
+    assert out["serde"]["features"] == ["derive", "rc"]
+    assert base["python2rust-rt"] == {"path": "/rt"}  # the input table is not mutated
+
+
+def test_the_materialised_rt_manifest_declares_every_feature_rt_lib_gates_on():
+    import re
+    import tomllib
+    from importlib import resources
+
+    lib = resources.files("python2rust.core").joinpath("rt_lib.rs").read_text(encoding="utf-8")
+    gated = set(re.findall(r'feature\s*=\s*"([a-z0-9_-]+)"', lib))
+    declared = set(tomllib.loads(check._RT_MANIFEST)["features"]) - {"default", "all"}
+    assert gated and gated <= declared, (
+        f"rt_lib.rs gates on undeclared features: {gated - declared}"
+    )
+    assert (
+        tomllib.loads(check._RT_MANIFEST)["features"]["all"] == sorted(declared)[::-1]
+        or set(tomllib.loads(check._RT_MANIFEST)["features"]["all"]) == declared
+    )

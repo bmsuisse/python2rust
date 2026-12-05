@@ -386,7 +386,9 @@ _MIN_DEPS: dict[str, Any] = {
 }
 
 
-def harness_dependencies(deps_from: str | None) -> dict[str, Any]:
+def harness_dependencies(
+    deps_from: str | None, modules: list[chk.CheckModule] | None = None
+) -> dict[str, Any]:
     """The dependency table: the project's (or the default crate table) plus what the harness needs."""
     if deps_from:
         deps = chk.read_dependencies(deps_from)
@@ -394,6 +396,7 @@ def harness_dependencies(deps_from: str | None) -> dict[str, Any]:
         deps = {}
     else:
         deps, _ = chk.default_dependencies()
+        deps = chk.with_required_crates(deps, modules or [])
     for name, spec in _MIN_DEPS.items():
         have = deps.get(name)
         if have is None:
@@ -427,7 +430,7 @@ def build_harness(
     if cargo is None:
         return Build(error="cargo was not found on PATH")
     crate = work / "crate"
-    chk.write_scratch_crate(crate, modules, harness_dependencies(deps_from))
+    chk.write_scratch_crate(crate, modules, harness_dependencies(deps_from, modules))
     tdir = Path(target_dir) if target_dir else chk._cache_dir()
     tdir.mkdir(parents=True, exist_ok=True)
     build = Build()

@@ -30,6 +30,7 @@ dev = [
     "twine>=5",
     "mcp>=1.2",
     "hypothesis>=6",
+    "pydantic>=2",
 ]
 
 [project.scripts]

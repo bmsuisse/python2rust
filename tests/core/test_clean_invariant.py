@@ -126,3 +126,10 @@ def test_unmapped_import_is_a_diagnostic_not_a_dummy_function() -> None:
     assert any(d.code == "PY2RS010" for d in result.diagnostics)
     assert "// python2rust PY2RS010: import itertools.islice" in result.rust
     assert "py2rs_todo" not in result.rust
+
+
+def test_decimal_literal_default_is_its_string_form_and_not_counted_clean() -> None:
+    source = "from decimal import Decimal\n" + MODEL + "    amount: Decimal = Decimal(0)\n"
+    result = translate_source(source, "m.py")
+    assert not result.todos and '"0".to_string()' in result.rust
+    assert result.stats["models_clean"] == 0  # accepted input formats differ: drift, not clean

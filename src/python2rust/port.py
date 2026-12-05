@@ -47,6 +47,7 @@ class FileState:
     funcs: dict[str, dict[str, Any]]  # fnid -> {name, start, end, snippet}
     staged: dict[str, str] = field(default_factory=dict)  # fnid -> body, replayed over `rust`
     broken: str | None = None  # why this file could not be translated
+    required_crates: dict[str, Any] | None = None  # from the translation
 
     def current(self) -> tuple[str, list[dict[str, Any]] | None, list[dict[str, Any]]]:
         rust, smap, todos = self.rust, self.smap, self.todos
@@ -129,6 +130,13 @@ class CrateWorkspace:
             deps, dep_notes = check.default_dependencies()
             if os.environ.get(check.NO_DEFAULT_DEPS_ENV) == "1":
                 deps, dep_notes = {}, []
+            deps = check.with_required_crates(
+                deps,
+                [
+                    check.CheckModule(f.display, "", required_crates=f.required_crates)
+                    for f in self.files
+                ],
+            )
             name = "".join(c if c.isalnum() else "_" for c in self.crate.resolve().name) or "ported"
             lines = [
                 "[package]",
@@ -333,6 +341,7 @@ def translate_all(
                 smap,
                 todos,
                 py_function_ids(src.text),
+                required_crates=entry.get("required_crates"),
             )
         )
     return files, stats

@@ -221,7 +221,9 @@ def public(entry: dict[str, Any]) -> dict[str, Any]:
 def modules_for(sources: list[Source], entries: list[dict[str, Any]]) -> list[CheckModule]:
     """The Rust modules to verify: one per translated file, with its source map and todos."""
     return [
-        CheckModule(s.display, e["rust"], e["todos"], s.text, e["source_map"])
+        CheckModule(
+            s.display, e["rust"], e["todos"], s.text, e["source_map"], e.get("required_crates")
+        )
         for s, e in zip(sources, entries, strict=True)
         if e["rust"]
     ]

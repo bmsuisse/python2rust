@@ -16,8 +16,8 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
 # One TODO each (a called lambda, which the core cannot translate): pure, runnable, needs_review ("token").
 BUMP = "def bump(x: int) -> int:\n    return (lambda token: abs(token) + 1)(x)\n"
 # No doctest here: the core would translate it into a Rust #[test], and apply would reject the patch
-# at the test rung before the equivalence rung runs. The generated inputs include padded strings.
-TAG = "def tag(s: str) -> str:\n    return (lambda token: token.strip())(s)\n"
+# at the test rung before the equivalence rung runs. The outputs differ only by trailing whitespace.
+TAG = "def tag(s: str) -> str:\n    return (lambda token: token + ' ')(s)\n"  # Python pads with a space
 JUDGE = (
     "import json, sys\n"
     "json.load(sys.stdin)\n"
@@ -166,7 +166,7 @@ def test_judged_pass_on_a_needs_review_todo_needs_a_rules_pass_or_an_ack(
     judge.write_text(JUDGE, encoding="utf-8")
     base = ("--run-python", "--equiv-inputs", "10", "--agent", "cmd", "--agent-cmd",
         f"{sys.executable} {judge}")  # fmt: skip
-    patch = "s.trim_end().to_string()"  # keeps leading whitespace: differs only in text
+    patch = "s.to_string()"  # no trailing space: differs only in text
     r = _apply(project, py, tid, patch, *base, target_dir=target_dir)
     schema_check("apply", r.json)
     eq = r.json["equiv"]
