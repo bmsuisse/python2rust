@@ -29,15 +29,27 @@ _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 GATE_RULES: dict[str, tuple[str, str]] = {
     "todo!": (r"\btodo!", "todo!() is the problem being fixed, not a fix"),
     "unimplemented!": (r"\bunimplemented!", "unimplemented!() is a stub, not a fix"),
+    "unreachable!": (
+        r"\bunreachable(?:_unchecked)?!?\s*\(",
+        "unreachable!() claims a case cannot happen instead of handling it",
+    ),
     "unwrap(": (
-        r"\.unwrap\s*\(",
-        "unwrap() turns an unhandled case into a panic; propagate or handle it",
+        r"(?:\.\s*unwrap\s*\(|::\s*unwrap\b(?!_))",
+        "unwrap() (also as Option::unwrap / Result::unwrap) turns an unhandled case into a panic; propagate or handle it",
     ),
     "expect(": (
-        r"\.expect\s*\(",
-        "expect() turns an unhandled case into a panic; propagate or handle it",
+        r"(?:\.\s*expect\s*\(|::\s*expect\b(?!_))",
+        "expect() (also as Option::expect / Result::expect) turns an unhandled case into a panic; propagate or handle it",
+    ),
+    "unwrap_unchecked": (
+        r"\bunwrap_unchecked\b",
+        "unwrap_unchecked is undefined behaviour on the unhandled case",
     ),
     "panic!": (r"\bpanic!", "panic!() hides a missing translation behind a crash"),
+    "process::exit": (
+        r"\bprocess\s*::\s*(?:abort|exit)\b",
+        "std::process::abort/exit ends the program instead of handling the case",
+    ),
     "#[allow": (
         r"#\s*!?\s*\[\s*allow\b",
         "#[allow] silences the compiler instead of fixing the code",
@@ -47,7 +59,37 @@ GATE_RULES: dict[str, tuple[str, str]] = {
         "Default::default() as a stand-in value hides missing logic (struct update `..Default::default()` is fine)",
     ),
     "unsafe": (r"\bunsafe\b", "unsafe code is never an acceptable automatic fix"),
+    "transmute": (
+        r"\btransmute(?:_copy)?\b",
+        "mem::transmute reinterprets memory; it is never an acceptable automatic fix",
+    ),
+    "asm!": (r"\b(?:global_|naked_)?asm!", "inline assembly is never an acceptable automatic fix"),
+    # host access: these make the compiler read files or run code from the build machine
+    "include!": (
+        r"\binclude(?:_str|_bytes)?!",
+        "include!/include_str!/include_bytes! make the compiler read a file from the host",
+    ),
+    "env!": (r"\b(?:option_)?env!", "env!/option_env! read the host's environment at compile time"),
+    "#[path": (
+        r"#\s*!?\s*\[\s*path\b",
+        "#[path] makes the compiler read a module from an arbitrary file",
+    ),
+    "build.rs": (
+        r"\bbuild\.rs\b|\bcargo:(?:rustc|rerun|warning|include)",
+        "build scripts run arbitrary code on the host when the crate is compiled",
+    ),
 }
+
+RAW_TOKENS = frozenset({"build.rs"})  # matched against the raw text, strings included
+
+# The subset that must hold even for whole modules written by a model (not only for fixes): code
+# that is merely compiled must not read the host's files or run host code.
+HOST_ACCESS = ("include!", "env!", "#[path", "build.rs", "asm!")
+
+
+def host_access_violations(code: str) -> list[dict[str, Any]]:
+    """Violations of the host-access rules in `code` (comments and string literals are ignored)."""
+    return gate(code, allow=[t for t in GATE_RULES if t not in HOST_ACCESS])
 
 
 def sha(text: str) -> str:
@@ -115,9 +157,10 @@ def gate(patch: str, allow: Sequence[str] = ()) -> list[dict[str, Any]]:
     for token, (pattern, reason) in GATE_RULES.items():
         if token in allow:
             continue
-        for m in re.finditer(pattern, clean):
+        text = patch if token in RAW_TOKENS else clean  # cargo: directives live inside strings
+        for m in re.finditer(pattern, text):
             found.append(
-                {"token": token, "line": clean.count("\n", 0, m.start()) + 1, "message": reason}
+                {"token": token, "line": text.count("\n", 0, m.start()) + 1, "message": reason}
             )
     return sorted(found, key=lambda v: (v["line"], v["token"]))
 
@@ -464,7 +507,9 @@ def apply_overlay(
                         rust, source_map, todos, info["start"], info["end"], patch
                     )
                     todos = [
-                        {**t, "state": "patched"} if info["start"] <= t["line"] <= info["end"] else t
+                        {**t, "state": "patched"}
+                        if info["start"] <= t["line"] <= info["end"]
+                        else t
                         for t in todos
                     ]
                     report.append({"todo_id": pid, "status": "applied", "detail": "function body"})

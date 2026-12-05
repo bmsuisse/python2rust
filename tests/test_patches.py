@@ -33,6 +33,25 @@ needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo no
         ("#![allow(dead_code)]", "#[allow"),
         ("Default::default()", "Default::default()"),
         ("unsafe { *p }", "unsafe"),
+        ("Option::unwrap(x)", "unwrap("),
+        ("Result::<i64, String>::unwrap(r)", "unwrap("),
+        ("xs.into_iter().map(Option::unwrap)", "unwrap("),
+        ('Result::expect(r, "x")', "expect("),
+        ("unsafe { x.unwrap_unchecked() }", "unwrap_unchecked"),
+        ("unreachable!()", "unreachable!"),
+        ('unreachable!("never")', "unreachable!"),
+        ("std::process::abort()", "process::exit"),
+        ("::std::process::exit(1)", "process::exit"),
+        ('include_str!("/etc/hostname")', "include!"),
+        ('include_bytes!("../../secret")', "include!"),
+        ('include!("other.rs")', "include!"),
+        ('env!("HOME")', "env!"),
+        ('option_env!("TOKEN")', "env!"),
+        ("std::mem::transmute::<u32, f32>(x)", "transmute"),
+        ('asm!("nop")', "asm!"),
+        ('#[path = "/etc/x.rs"] mod m;', "#[path"),
+        ('println!("cargo:rustc-link-lib=x");', "build.rs"),
+        ('// edit build.rs\nlet a = 1;\nlet b = include_str!("x");', "include!"),
     ],
 )
 def test_gate_rejects_the_usual_cheats(snippet, token):
@@ -50,6 +69,12 @@ def test_gate_rejects_the_usual_cheats(snippet, token):
         'format!("do not unwrap( or panic! here {}", x)',
         'r#"todo!()"#.len()',
         "let unsafe_count = 1;\nunsafe_count",
+        "x.unwrap_or_default()",
+        'x.expect_err("e")',
+        "let include = 1;\ninclude + 1",
+        "let environment = 2;\nenvironment",
+        '"env!(HOME) include_str!(x)".len()',
+        "Ok::<i64, String>(1)",
     ],
 )
 def test_gate_accepts_legitimate_code(snippet):
@@ -281,3 +306,22 @@ def test_apply_does_not_touch_generated_files(proj, tmp_path):
     assert (out / "m.rs").read_text() == before
     assert not any(p.suffix == ".rs" for p in (project / "src").iterdir())
     assert os.path.isdir(out)
+
+
+def test_host_access_subset_is_what_model_written_modules_are_held_to():
+    assert (
+        patches.host_access_violations(
+            "pub fn f() -> i64 { let x: Option<i64> = None; x.unwrap() }"
+        )
+        == []
+    )
+    found = patches.host_access_violations(
+        'pub fn f() -> String { include_str!("/etc/passwd").to_string() }'
+    )
+    assert [v["token"] for v in found] == ["include!"]
+    assert {
+        v["token"]
+        for v in patches.host_access_violations(
+            '#[path = "x.rs"]\nmod m;\nconst A: &str = env!("HOME");'
+        )
+    } == {"#[path", "env!"}
