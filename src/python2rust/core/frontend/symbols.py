@@ -51,6 +51,9 @@ class ProjectIndex:
     names: set[str]  # dotted names of every module and package
     packages: set[str] = field(default_factory=set)
     modules: dict[str, ModuleSymbols] = field(default_factory=dict)
+    catchable: set[str] = field(
+        default_factory=set
+    )  # exception classes caught anywhere in the project
 
     @property
     def roots(self) -> set[str]:

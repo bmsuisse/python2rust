@@ -27,6 +27,7 @@ from ..config import Config
 from ..diagnostics import Diagnostic
 from ..emit.crates import CrateSpec, required_crates
 from ..emit.translate import TranslateResult, translate_source
+from ..passes.raises import collect_catchable
 from .names import mangle
 from .symbols import ProjectContext, ProjectIndex
 
@@ -235,6 +236,8 @@ def translate_project(
         for comp in cycles
     ]  # fmt: skip
     cyclic = {m for comp in cycles for m in comp}
+    for tree_name in modules:
+        index.catchable |= collect_catchable(ast.parse(sources[tree_name]))
     results: dict[str, TranslateResult] = {}
     for name in order:
         path, rel, package = modules[name]

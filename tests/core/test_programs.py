@@ -33,8 +33,6 @@ KNOWN_FAILING: dict[str, str] = {
     "r3_n10_lazy": "S3",
     "r3_n11_modloop": "S4 module loop",
     "r3_n14_latebind": "S4",
-    "r3_n15_keyerr": "S2",
-    "r3_n15b_keyerr": "S2",
     "r3_n21_stub_unreached": "S5",
     "r3_n22_custom_exc_init": "S4 taint",
     "r3_p01_models": "other",

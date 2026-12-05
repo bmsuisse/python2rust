@@ -301,10 +301,13 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         except Exception as exc:
             slots.append(todo_item(ctx, "PY2RS002", stmt, f"{type(exc).__name__}: {exc}"[:120]))
     propagate_mut(ctx, [s for s in slots if isinstance(s, Deferred)])
-    escapes = analyze_raises(tree, ctx)  # which functions return Result<_, PyError>
+    seeds = ctx.project.index.catchable if ctx.project is not None else None
+    escapes, propagates = analyze_raises(tree, ctx, seeds)  # which functions return Result
     for slot in slots:
         if isinstance(slot, Deferred):
             slot.sig.fallible = bool(escapes.get(slot.node.name))
+            slot.sig.raises = frozenset(escapes.get(slot.node.name, ()))
+            slot.sig.propagates = frozenset(propagates.get(slot.node.name, ()))
     for slot in slots:
         if not isinstance(slot, Deferred):
             module.items.append(slot)

@@ -204,6 +204,8 @@ def _body(
     lw.loop_inplace = ana.loop_inplace
     lw.alias_hazards = find_hazards(node)
     lw.fallible = sig.fallible
+    if sig.propagates:  # a caller catches these: they are Results here even outside a try
+        lw.catch_stack.append(set(sig.propagates))
     for p in sig.params:
         lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)
     stmts = lw.block(body, tail=True, after=body[0].lineno - 1 if body else node.lineno)

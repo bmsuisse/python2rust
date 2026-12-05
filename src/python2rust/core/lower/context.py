@@ -62,6 +62,8 @@ class FuncSig:
     params: list[ParamSig]
     ret: RType
     fallible: bool = False  # an exception can escape: the Rust function returns Result
+    raises: frozenset[str] = frozenset()  # exception classes that can escape (callers use it)
+    propagates: frozenset[str] = frozenset()  # built-in errors reported as Result (lowering)
     is_async: bool = False
 
 
