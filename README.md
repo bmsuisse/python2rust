@@ -52,7 +52,8 @@ uvx python2rust status --json                # any time: phase, blockers, the ex
 Repeat 4 and 5 until `status` says `complete`.
 
 - **`init --questions`** asks about the goal of the port, the scope, how strict output equality must be (byte for
-  byte, functionally the same, or functionally the same with an AI judge for the leftovers), where trusted
+  byte, functionally the same, or functionally the same with an AI judge for the leftovers; floats are compared
+  exactly unless you pick a tolerance), where trusted
   examples come from, whether your code may be **run** (equivalence executes it) or **sent to a model** (nothing
   leaves the machine unless you choose a backend), and a few style choices. Questions marked `ask_human` need
   your decision: the agent must never answer them for you. `init --answers FILE`, repeated `--answer id=value`

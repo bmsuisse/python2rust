@@ -73,6 +73,14 @@ QUESTIONS: list[dict[str, Any]] = [
         ("functional", "functional: same meaning", "canonical JSON, float tolerance and the [equivalence] rules in python2rust.toml"),
         ("functional-judge", "functional, plus an AI judge for the leftovers", "outputs the rules cannot settle go to a model; needs a backend; judged passes are queued for review")],
        "functional", True),
+    _q("float_tolerance", "How close must two floats be to count as equal?",
+       "Floats are compared exactly unless you choose a relative tolerance; a tolerance can hide a real "
+       "rounding difference, so pick one only for a reason.",
+       [("exact", "exact: identical floats only", "no tolerance; the default"),
+        ("1e-9", "relative 1e-9", "tiny rounding differences count as equal"),
+        ("1e-6", "relative 1e-6", "looser; summation order may differ")],
+       "exact", False, kind="text", only_if={"equivalence": ["functional", "functional-judge"]},
+       pattern=r"exact|\d+(\.\d+)?([eE][-+]?\d+)?"),
     _q("oracles", "Where do trusted examples of correct behaviour come from?",
        "Equivalence is only as good as its inputs. Passing ported tests alone proves little.",
        [("existing-tests", "the project's tests", "asserts in test files seed the cases"),
@@ -224,6 +232,8 @@ def check_answer(q: dict[str, Any], value: Any) -> Any:
         raise _fail(qid, value, "expected a non-empty string")
     if q["pattern"] and not re.fullmatch(q["pattern"], value):
         raise _fail(qid, value, f"must match {q['pattern']}")
+    if qid == "float_tolerance" and value.strip() != "exact" and not 0 <= float(value) < 1:
+        raise _fail(qid, value, "a tolerance must be 0 <= x < 1 (or `exact`)")
     return value.strip()
 
 
@@ -309,7 +319,8 @@ def review_patterns(areas: list[str]) -> list[str]:
 
 def render_toml(v: dict[str, Any]) -> str:
     strict = v["equivalence"] == "strict"
-    tol = "{ rel = 0.0, abs = 0.0 }" if strict else "{ rel = 1e-9, abs = 0.0 }"
+    rel = 0.0 if strict or v["float_tolerance"] == "exact" else float(v["float_tolerance"])
+    tol = f"{{ rel = {rel!r}, abs = 0.0 }}"
     lines = [
         "# python2rust project config, written by `python2rust init`; pass it with --config.",
         "# Core options first, then tables owned by the CLI ([patch_gate], [equivalence], [agent]).",

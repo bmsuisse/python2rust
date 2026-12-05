@@ -401,3 +401,50 @@ def test_a_flag_looking_file_name_is_not_read_as_an_option(tmp_path):
         for c in brief.commands(plan["units"][0], state(proj)["answers"], proj)
     }
     assert shlex_split(cmds["todos"])[2] == "./-rf.py"
+
+
+# --- (9b) floats are compared exactly unless the user chose a tolerance -------------------------------
+
+
+def _toml_tolerance(tmp_path: Path, **answers: Any) -> dict[str, Any]:
+    import tomllib
+
+    make(tmp_path, {"m.py": "def f(a: int) -> int:\n    return a\n"}, **answers)
+    cfg = tomllib.loads((tmp_path / "python2rust.toml").read_text(encoding="utf-8"))
+    return cfg["equivalence"]["float_tolerance"]
+
+
+@pytest.mark.parametrize("equivalence", ["functional", "strict"])
+def test_init_defaults_to_exact_floats(tmp_path, equivalence):
+    assert _toml_tolerance(tmp_path, equivalence=equivalence) == {"rel": 0.0, "abs": 0.0}
+    answers = state(tmp_path)["answers"]
+    assert answers.get("float_tolerance", "exact") == "exact"
+
+
+def test_a_chosen_tolerance_is_written_and_read_back(tmp_path):
+    from python2rust.verify.equiv.compare import load_profile
+
+    assert _toml_tolerance(tmp_path, float_tolerance="1e-6") == {"rel": 1e-6, "abs": 0.0}
+    assert load_profile(str(tmp_path / "python2rust.toml")).rel == 1e-6
+    # strict is byte for byte whatever was asked, and the question is skipped for it
+    strict = tmp_path / "strict"
+    assert _toml_tolerance(strict, equivalence="strict") == {"rel": 0.0, "abs": 0.0}
+    assert state(strict)["answer_sources"]["float_tolerance"] == "skipped"
+
+
+@pytest.mark.parametrize("bad", ["loose", "-1", "1e999", "2", "0.1.2"])
+def test_a_bad_tolerance_is_a_usage_error(tmp_path, bad):
+    (tmp_path / "a.json").write_text(
+        json.dumps({**ANSWERS, "float_tolerance": bad}), encoding="utf-8"
+    )
+    r = run_cli("init", "--answers", str(tmp_path / "a.json"), "--project", str(tmp_path), "--json")
+    assert r.code == 2 and "float_tolerance" in r.json["error"]["message"]
+    assert not (tmp_path / "python2rust.toml").exists()
+
+
+def test_the_tolerance_question_is_not_a_human_decision_but_defaults_to_exact():
+    from python2rust.workflow import interview
+
+    q = interview.BY_ID["float_tolerance"]
+    assert q["default"] == "exact" and q["ask_human"] is False
+    assert q["options"][0]["value"] == "exact" and all(o["consequence"] for o in q["options"])
