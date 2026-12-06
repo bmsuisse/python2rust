@@ -84,7 +84,7 @@ def test_an_open_core_todo_blocks_even_without_a_stub_call_and_a_patched_one_doe
     assert [(g["id"], g["line"]) for g in got] == [("t1111111", 4)]
 
 
-CLASS_ONLY = "class Weird:\n    def go(self) -> int:\n        return 1\n"
+CLASS_ONLY = "class Weird(ExternalBase):\n    def go(self) -> int:\n        return 1\n"
 MODULE_LEVEL = "import weird_lib\n\nLIMIT = weird_lib.compute(3)\n\n\ndef ok(a: int) -> int:\n    return a + 1\n"
 IN_FUNCTION = "import weird_lib\n\n\ndef f(a: int) -> int:\n    return weird_lib.go(a)\n"
 
