@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from .fastapi import RouteInfo, RouterInfo
 
 from ..frontend.names import mangle
-from ..ir.rtypes import BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T, option
+from ..ir.rtypes import BOOL, BYTES, FLOAT, INT, MAP, STR, UNIT, UNKNOWN, VALUE, RType, T, option
 
 # Imports the type system consumes itself: they never produce output or diagnostics.
 CONSUMED_MODULES = frozenset(
@@ -29,7 +29,7 @@ CONSUMED_MODULES = frozenset(
 
 
 def parse_type_spec(spec: str) -> RType:
-    """Library-map `returns`: int float str bool value bytes unit, option:X, vec:X, type:<rust>."""
+    """Library-map `returns`: int float str bool value bytes unit, option:X, vec:X, map:K:V, tuple:A:B, type:<rust>."""
     base = {
         "int": INT, "float": FLOAT, "str": STR, "bool": BOOL, "value": VALUE, "bytes": BYTES,
         "unit": UNIT,
@@ -40,6 +40,16 @@ def parse_type_spec(spec: str) -> RType:
         return option(parse_type_spec(spec[7:]))
     if spec.startswith("vec:"):
         return T("Vec", parse_type_spec(spec[4:]))
+    if spec.startswith("tuple:"):
+        rest = spec[6:]
+        head, _, tail = rest.partition(":")
+        if head and tail:
+            return T("tuple", parse_type_spec(head), parse_type_spec(tail))
+    if spec.startswith("map:"):
+        rest = spec[4:]
+        head, _, tail = rest.partition(":")
+        if head and tail:
+            return T(MAP, parse_type_spec(head), parse_type_spec(tail))
     if spec.startswith("type:"):
         return T(spec[5:])
     return UNKNOWN

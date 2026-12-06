@@ -80,6 +80,58 @@ def ast_depth(node: ast.AST) -> int:
     return deepest
 
 
+_PACKAGE_HINTS: dict[str, str] = {
+    "yaml": "Map to `serde_yml` (or `serde_yaml`) for YAML parsing/serialization.",
+    "tomllib": "Map to `toml` crate for TOML parsing.",
+    "tomli": "Map to `toml` crate for TOML parsing.",
+    "csv": "Map to `csv` crate for CSV reading/writing.",
+    "redis": "Map to `redis` crate for Redis/Valkey clients.",
+    "aioredis": "Map to `redis` crate (tokio-comp feature) for async Redis/Valkey.",
+    "psycopg": "Map to `sqlx` (postgres feature) for async/sync PostgreSQL.",
+    "psycopg2": "Map to `sqlx` (postgres feature) for PostgreSQL.",
+    "asyncpg": "Map to `sqlx` (postgres feature) for async PostgreSQL.",
+    "aiosqlite": "Map to `sqlx` (sqlite feature) or `rusqlite` for SQLite.",
+    "aiomysql": "Map to `sqlx` (mysql feature) for async MySQL.",
+    "sqlalchemy": "Map to `sqlx` (or `sea-orm`) for SQL queries.",
+    "jwt": "Map to `jsonwebtoken` crate for JWT encode/decode.",
+    "click": "Map to `clap` (derive feature) for CLI parsing.",
+    "typer": "Map to `clap` (derive feature) for CLI parsing.",
+    "tempfile": "Map to `tempfile` crate for temporary files/directories.",
+    "zlib": "Map to `flate2` crate for zlib/gzip compression.",
+    "gzip": "Map to `flate2` crate for gzip compression.",
+    "lxml": "Map to `quick-xml` crate for XML parsing.",
+    "sqlite3": "Map to `rusqlite` (or `sqlx` sqlite) for SQLite.",
+    "aiohttp": "Map to `reqwest` (async HTTP client) or `axum` (HTTP server).",
+    "aiofiles": "Map to `tokio::fs` for async file I/O.",
+    "aiopath": "Map to `tokio::fs` + `std::path::PathBuf` for async path operations.",
+    "aioboto3": "Map to `aws-sdk-*` crates for async AWS clients.",
+    "aiokafka": "Map to `rdkafka` for async Kafka.",
+    "aioitertools": "Map to `futures::stream` for async iterators.",
+    "flask": "Map to `axum` for HTTP routing.",
+    "uvicorn": "Not needed in Rust: `axum` + `tokio` embeds the async HTTP server directly.",
+    "gunicorn": "Not needed in Rust: `tokio` handles concurrency directly inside the binary.",
+    "dotenv": "Map to `dotenvy` for loading `.env` files.",
+    "pydantic_settings": "Map to native Rust structs with `envy`, `figment`, or `std::env::var`.",
+    "langchain": "Map to `rig-core` (Rig) for Rust LLM agents, tools, and RAG pipelines.",
+    "langchain_core": "Map to `rig-core` (Rig) for Rust LLM chains, prompts, and runnables.",
+    "langchain_openai": "Map to `rig-core` (Rig) OpenAI provider.",
+    "pydantic_ai": "Map to `rig-core` (Rig) + `serde` for typed Rust LLM agents and structured outputs.",
+    "openai": "Map to `rig-core` or `async-openai` for OpenAI API calls.",
+    "rich": "Map to `fast-rich` (or `indicatif` / `console`) for rich terminal output.",
+    "docling": "Map to `docling` (`docling.rs`) for native Rust document conversion.",
+    "jinja2": "Map to `minijinja` for Jinja2-compatible templates.",
+    "tqdm": "Map to `indicatif` for terminal progress bars.",
+    "tenacity": "Map to `backon` for async/sync retry and backoff policies.",
+    "cachetools": "Map to `moka` for concurrent TTL/LRU caches.",
+    "unicodedata": "Map to `unicode-normalization` for Unicode NFC/NFD/NFKC/NFKD.",
+    "cryptography": "Map to `ring` or RustCrypto (`aes-gcm`, `sha2`, `ed25519-dalek`).",
+    "bs4": "Map to `scraper` for HTML parsing and CSS selectors.",
+    "PIL": "Map to `image` crate for image processing.",
+    "paramiko": "Map to `russh` for async SSH/SFTP.",
+    "pyarrow": "Map to `arrow` / `parquet` crates for columnar data.",
+}
+
+
 # -- imports ------------------------------------------------------------------------------
 def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
     items: list[ir.Item] = []
@@ -102,7 +154,8 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
             continue
         if (
             name or module.split(".")[-1]
-        ) in ctx.cfg.type_map:  # datetime, uuid, decimal: mapped types
+        ) in ctx.cfg.type_map:  # datetime, uuid, decimal, pathlib: mapped types
+            ctx.imports[local] = full if name else module
             continue
         mapped = ctx.cfg.import_map.get(module)
         library = any(k == full or k.startswith(full + ".") for k in ctx.cfg.library_map)
@@ -118,8 +171,13 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
             # own TODO; the comment and the diagnostic keep the import visible.
             root = module.lstrip(".").split(".")[0] or "."
             ctx.imports_unmapped[root] = ctx.imports_unmapped.get(root, 0) + 1
+            hint = _PACKAGE_HINTS.get(root)
             ctx.col.diag(
-                "PY2RS010", node, f"import {full} is not mapped", construct=f"import {full}"
+                "PY2RS010",
+                node,
+                f"import {full} is not mapped",
+                construct=f"import {full}",
+                hint=hint,
             )
             items.append(ir.CommentItem([f"// python2rust PY2RS010: import {full} is not mapped"]))
     return items
@@ -140,7 +198,12 @@ def lower_const(
     rust = const_name(name)
     lw = CallLowerer(ctx, mapper)  # constants may call builtins and library functions
     span = ir.span_of(stmt, ctx.col.file)
-    declared = mapper.map(ann, rust) if ann is not None else None
+    is_bare_final = (
+        ann is not None
+        and isinstance(ann, (ast.Name, ast.Attribute))
+        and dotted(ann).split(".")[-1] == "Final"
+    )
+    declared = mapper.map(ann, rust) if ann is not None and not is_bare_final else None
     try:
         if (
             not lw.shared
@@ -856,7 +919,12 @@ def lower_cell(
             )
         lw = CallLowerer(ctx, mapper)
         e = lw.expr(value)  # only for its type: the statement is lowered in py2rs_run
-        declared = mapper.map(ann, rust) if ann is not None else None
+        is_bare_final = (
+            ann is not None
+            and isinstance(ann, (ast.Name, ast.Attribute))
+            and dotted(ann).split(".")[-1] == "Final"
+        )
+        declared = mapper.map(ann, rust) if ann is not None and not is_bare_final else None
         ty = declared if declared is not None and declared.known else peel(e.ty)
         if not ty.known or ty.name in ("Iter", "Fn", "Future"):
             raise Unsupported("PY2RS032", f"module value {name} has no usable type", stmt)

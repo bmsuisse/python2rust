@@ -334,6 +334,6 @@ def test_bigint_mode_is_reported_as_checked() -> None:
 
 
 def test_unmapped_imports_form_a_histogram() -> None:
-    src = "import httpx\nfrom httpx import Client\nimport numpy.linalg\n\n\ndef f() -> int:\n    return 1\n"
+    src = "import vendor_http\nfrom vendor_http import Client\nimport vendor_ml.linalg\n\n\ndef f() -> int:\n    return 1\n"
     r = translate_source(src, "i.py")
-    assert r.stats["import.httpx"] == 2 and r.stats["import.numpy"] == 1
+    assert r.stats["import.vendor_http"] == 2 and r.stats["import.vendor_ml"] == 1

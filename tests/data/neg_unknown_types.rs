@@ -4,18 +4,18 @@
 use python2rust_rt as rt;
 use serde::{Deserialize, Serialize};
 
-// python2rust PY2RS010: import pathlib.Path is not mapped
+// python2rust PY2RS010: import external_sdk.CustomHandle is not mapped
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "rt::pydantic::Object<__EventWire>")]
 pub struct Event {
-    pub r#where: Py2rsUnmapped_Path, /* python2rust t863e62c4 PY2RS005: type Path at neg_unknown_types.py:7 */
+    pub r#where: Py2rsUnmapped_CustomHandle, /* python2rust t0e0d4864 PY2RS005: type CustomHandle at neg_unknown_types.py:7 */
     pub name: String,
 }
 
 #[derive(Deserialize)]
 struct __EventWire {
-    pub r#where: Py2rsUnmapped_Path, /* python2rust t863e62c4 PY2RS005: type Path at neg_unknown_types.py:7 */
+    pub r#where: Py2rsUnmapped_CustomHandle, /* python2rust t0e0d4864 PY2RS005: type CustomHandle at neg_unknown_types.py:7 */
     pub name: String,
 }
 

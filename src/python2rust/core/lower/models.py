@@ -293,6 +293,7 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
                 "param" if node.name in ctx.cfg.query_models else "schema",
             )
             if built:
+                fields = [f for f in fields if f.name != built[0].name]
                 fields.append(built[0])
                 extra += built[1]
         elif isinstance(stmt, ast.ClassDef):

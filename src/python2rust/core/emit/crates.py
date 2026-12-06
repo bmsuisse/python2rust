@@ -21,8 +21,14 @@ NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (r"\buuid::", "uuid", "1", ("serde", "v4")),
     (r"\btokio::", "tokio", "1", ("rt", "time")),
     (r"\btracing::", "tracing", "0.1", ()),
+    (r"\breqwest::blocking::", "reqwest", "0.12", ("blocking", "json", "rustls-tls")),
+    (r"\breqwest::", "reqwest", "0.12", ("json", "rustls-tls")),
+    (r"\bpolars::", "polars", "0.46", ("lazy", "csv", "parquet")),
+    (r"\bndarray::", "ndarray", "0.16", ()),
+    (r"\btoml::", "toml", "0.8", ()),
+    (r"\bserde_yml::", "serde_yml", "0.0.12", ()),
 )
-RT_VERSION = "0.6"
+RT_VERSION = "0.7"
 
 
 def required_crates(text: str, features: set[str]) -> dict[str, CrateSpec]:
@@ -30,7 +36,11 @@ def required_crates(text: str, features: set[str]) -> dict[str, CrateSpec]:
     out: dict[str, CrateSpec] = {}
     for pattern, crate, version, feats in NEEDLES:
         if re.search(pattern, text):
-            out[crate] = {"version": version, "features": list(feats)}
+            if crate in out:
+                merged = sorted(set(out[crate]["features"]) | set(feats))
+                out[crate] = {"version": version, "features": merged}
+            else:
+                out[crate] = {"version": version, "features": list(feats)}
     if re.search(r"\brt::|python2rust_rt", text):
         out["python2rust-rt"] = {"version": RT_VERSION, "features": sorted(features)}
     return dict(sorted(out.items()))

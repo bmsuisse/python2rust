@@ -3,9 +3,7 @@
 
 use python2rust_rt as rt;
 
-// python2rust PY2RS010: import os.path is not mapped
-
-// python2rust PY2RS010: import collections.Counter is not mapped
+// python2rust PY2RS010: import external_analytics.Tally is not mapped
 
 pub fn root(x: f64) -> f64 {
     (x as f64).sqrt() + (x as f64).sqrt() + std::f64::consts::PI
@@ -16,8 +14,6 @@ pub fn dump(x: i64) -> String {
 }
 
 pub fn count(words: rt::Shared<Vec<String>>) -> i64 {
-    todo!(
-        "python2rust tf4686f83 PY2RS019: call to unknown function Counter() at neg_imports.py:18"
-    );
+    todo!("python2rust t95bae66c PY2RS019: call to unknown function Tally() at neg_imports.py:18");
     unreachable!("count: the body ended without a return");
 }

@@ -36,6 +36,11 @@ from .lowerer import Unsupported, bin_, int_lit, is_none, not_
 KIND = {
     "String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value",
     "rt::re::Match": "match", "rt::Digest": "digest", "rt::re::Pattern": "pattern",
+    "std::path::PathBuf": "path", "rt::ParsedUrl": "parsedurl",
+    "chrono::DateTime<chrono::Utc>": "datetime", "chrono::NaiveDate": "date",
+    "chrono::Duration": "timedelta",
+    "reqwest::Response": "httpresp", "reqwest::blocking::Response": "httpresp_sync",
+    "polars::prelude::DataFrame": "df",
 }  # fmt: skip
 LOG_LEVELS = {
     "debug": "debug", "info": "info", "warning": "warn", "warn": "warn",
@@ -139,6 +144,9 @@ class CallLowerer(ExprLowerer):
             result = handler(node, [self.expr(a) for a in node.args], kw)
             kw.finish(node)
             return result
+        special = self._call_special_library(node, name)
+        if special is not None:
+            return special
         entry = self.ctx.library_entry(name)
         if entry:
             return self._library(node, entry)
@@ -378,10 +386,181 @@ class CallLowerer(ExprLowerer):
             parts.append((f.rust, value))
         return ir.StructLit(name=model.rust, fields=parts, ty=T(model.rust))
 
+    def _call_special_library(self, node: ast.Call, name: str) -> ir.RExpr | None:
+        resolved = self.ctx.resolve(name)
+        if resolved == "urllib.parse.parse_qs":
+            kw = KwBag(node)
+            args = [self.expr(a) for a in node.args]
+            kw.finish(node)
+            (qs,) = self._argc(node, args, 1)
+            if self.shared:
+                val_ty = self.store_ty(T("Vec", STR))
+                return ir.Template(
+                    template="rt::parse_qs({0}.as_str()).into_iter().map(|(k, v)| (k, rt::Shared::new(v))).collect::<IndexMap<String, rt::Shared<Vec<String>>>>()",
+                    args=[qs],
+                    ty=T(MAP, STR, val_ty),
+                )
+            return ir.Template(
+                template="rt::parse_qs({0}.as_str()).into_iter().collect::<IndexMap<String, Vec<String>>>()",
+                args=[qs],
+                ty=T(MAP, STR, T("Vec", STR)),
+            )
+        if resolved == "os.getenv":
+            kw = KwBag(node)
+            args = [self.expr(a) for a in node.args]
+            default_kw = kw.get("default")
+            if default_kw is not None:
+                args.append(self.expr(default_kw))
+            kw.finish(node)
+            args = self._argc(node, args, 1, 2)
+            base = ir.method(
+                ir.Call(
+                    func=ir.Path(path="std::env::var"),
+                    args=[self.as_str(args[0])],
+                ),
+                "ok",
+                ty=T("Option", STR),
+            )
+            if len(args) == 1 or is_none(args[1]):
+                return base
+            default = self.coerce(args[1], STR)
+            if isinstance(default, ir.Lit) and default.kind == "str" and default.value == "":
+                return ir.method(base, "unwrap_or_default", ty=STR)
+            return ir.method(base, "unwrap_or", default, ty=STR)
+        if resolved == "itertools.chain":
+            if node.keywords or len(node.args) < 2:
+                return None
+            its = [self.as_iter(self.expr(a), node) for a in node.args]
+            ety = arg(its[0].ty)
+            out = its[0]
+            for nxt in its[1:]:
+                arg_it = (
+                    nxt.recv
+                    if isinstance(nxt, ir.Method) and nxt.name == "into_iter" and not nxt.args
+                    else nxt
+                )
+                out = ir.method(out, "chain", arg_it, ty=T("Iter", ety))
+            return out
+        if resolved == "itertools.islice":
+            if node.keywords or len(node.args) not in (2, 3):
+                return None
+            it = self.as_iter(self.expr(node.args[0]), node)
+            ety = arg(it.ty)
+            if len(node.args) == 2:
+                stop = self.expr(node.args[1])
+                stop_u = ir.Template(
+                    template='usize::try_from({0}).expect("ValueError: islice argument must be >= 0")',
+                    args=[stop],
+                    ty=T("usize"),
+                )
+                return ir.method(it, "take", stop_u, ty=T("Iter", ety))
+            start, stop = self.expr(node.args[1]), self.expr(node.args[2])
+            start_u = ir.Template(
+                template='usize::try_from({0}).expect("ValueError: islice argument must be >= 0")',
+                args=[start],
+                ty=T("usize"),
+            )
+            stop_u = ir.Template(
+                template='usize::try_from({0}).expect("ValueError: islice argument must be >= 0")',
+                args=[stop],
+                ty=T("usize"),
+            )
+            skipped = ir.method(it, "skip", start_u, ty=T("Iter", ety))
+            count = ir.method(stop_u, "saturating_sub", ir.dup(start_u), ty=T("usize"))
+            return ir.method(skipped, "take", count, ty=T("Iter", ety))
+        if resolved == "collections.Counter":
+            if node.keywords or len(node.args) != 1:
+                return None
+            it = self.as_iter(self.expr(node.args[0]), node)
+            ety = arg(it.ty)
+            src_it = (
+                it.recv
+                if isinstance(it, ir.Method) and it.name == "into_iter" and not it.args
+                else it
+            )
+            pairs = ir.rt("counter", src_it, ty=T("Vec", T("tuple", ety, INT)))
+            return ir.method(
+                ir.method(pairs, "into_iter"),
+                "collect",
+                ty=T(MAP, ety, INT),
+                turbofish=T(MAP, ety, INT),
+            )
+        if resolved == "datetime.timedelta":
+            kw = KwBag(node)
+            pos = [self.expr(a) for a in node.args]
+            # Positional order in Python: (days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0)
+            names = ("days", "seconds", "microseconds", "milliseconds", "minutes", "hours", "weeks")
+            vals: dict[str, ir.RExpr] = dict(zip(names, pos, strict=False))
+            for k in names:
+                if (v := kw.get(k)) is not None:
+                    vals[k] = self.expr(v)
+            kw.finish(node)
+            if not vals:
+                return ir.Call(
+                    func=ir.Path(path="chrono::Duration::zero"),
+                    args=[],
+                    ty=T("chrono::Duration"),
+                )
+            parts: list[ir.RExpr] = []
+            scale = {
+                "weeks": 7 * 86400 * 1000,
+                "days": 86400 * 1000,
+                "hours": 3600 * 1000,
+                "minutes": 60 * 1000,
+                "seconds": 1000,
+                "milliseconds": 1,
+            }
+            for k, mult in scale.items():
+                if k in vals:
+                    v = vals[k]
+                    if peel(v.ty) == INT:
+                        parts.append(v if mult == 1 else bin_("*", v, int_lit(mult), INT))
+                    elif peel(v.ty) == FLOAT:
+                        parts.append(
+                            ir.Cast(
+                                operand=bin_("*", v, ir.lit("float", float(mult), FLOAT), FLOAT),
+                                ty=INT,
+                            )
+                        )
+                    else:
+                        return None
+            if "microseconds" in vals:
+                return None
+            total = parts[0]
+            for p_expr in parts[1:]:
+                total = bin_("+", total, p_expr, INT)
+            return ir.Call(
+                func=ir.Path(path="chrono::Duration::milliseconds"),
+                args=[total],
+                ty=T("chrono::Duration"),
+            )
+        if resolved == "functools.reduce":
+            if node.keywords or len(node.args) not in (2, 3):
+                return None
+            fn_node = node.args[0]
+            it = self.as_iter(self.expr(node.args[1]), node)
+            ety = arg(it.ty)
+            if not isinstance(fn_node, ast.Lambda):
+                return None
+            if len(node.args) == 3:
+                init = self.expr(node.args[2])
+                acc_ty = peel(init.ty)
+                fn_expr = self.expr_Lambda(fn_node, [acc_ty, ety])
+                return ir.method(it, "fold", init, fn_expr, ty=acc_ty)
+            fn_expr = self.expr_Lambda(fn_node, [ety, ety])
+            self.drift("PY2RS045", node, "functools.reduce() of an empty sequence panics")
+            return expect(
+                ir.method(it, "reduce", fn_expr, ty=T("Option", ety)), "empty sequence", ety
+            )
+        return None
+
     # -- attribute calls ------------------------------------------------------------------
     def _call_attr(self, node: ast.Call, f: ast.Attribute) -> ir.RExpr:
         name = dotted(f)
         if name and not self.lookup(name.split(".")[0]):
+            special = self._call_special_library(node, name)
+            if special is not None:
+                return special
             entry = self.ctx.library_entry(name)
             if entry:
                 return self._library(node, entry)
@@ -469,6 +648,8 @@ class CallLowerer(ExprLowerer):
             count = ir.method(x, "count", ty=T("usize"))
         elif name == "serde_json::Value":
             return ir.rt("value_len", self.ref_of(x), ty=INT)
+        elif name == "polars::prelude::DataFrame":
+            count = ir.method(x, "height", ty=T("usize"))
         elif name in ("Vec", MAP, SET):
             count = ir.method(x, "len", ty=T("usize"))
         else:
@@ -1196,3 +1377,219 @@ class CallLowerer(ExprLowerer):
 
     def m_set_copy(self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         return self._clone_container(s)
+
+    # -- pathlib.Path methods -------------------------------------------------------------
+    def m_path_exists(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(p, "exists", ty=BOOL)
+
+    def m_path_is_file(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(p, "is_file", ty=BOOL)
+
+    def m_path_is_dir(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(p, "is_dir", ty=BOOL)
+
+    def m_path_read_text(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        kw.get("encoding")
+        call = ir.rt("fs_read_text", self.ref_of(p), ty=STR)
+        if self.catches("OSError"):
+            return self.question(call, STR, node)
+        return ir.rt("or_panic", call, ty=STR)
+
+    def m_path_read_bytes(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.rt("fs_read_bytes", self.ref_of(p), ty=BYTES)
+        if self.catches("OSError"):
+            return self.question(call, BYTES, node)
+        return ir.rt("or_panic", call, ty=BYTES)
+
+    def m_path_write_text(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (text,) = self._argc(node, args, 1)
+        kw.get("encoding")
+        call = ir.rt("fs_write_text", self.ref_of(p), self.as_str(text), ty=INT)
+        if self.catches("OSError"):
+            return self.question(call, INT, node)
+        return ir.rt("or_panic", call, ty=INT)
+
+    def m_path_write_bytes(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (data,) = self._argc(node, args, 1)
+        call = ir.rt("fs_write_bytes", self.ref_of(p), ir.method(data, "as_slice"), ty=INT)
+        if self.catches("OSError"):
+            return self.question(call, INT, node)
+        return ir.rt("or_panic", call, ty=INT)
+
+    def m_path_mkdir(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        parents = self._flag(kw.get("parents"))
+        exist_ok = self._flag(kw.get("exist_ok"))
+        call = ir.rt("fs_makedirs", self.ref_of(p), parents, exist_ok, ty=UNIT)
+        if self.catches("OSError"):
+            return self.question(call, UNIT, node)
+        return ir.rt("or_panic", call, ty=UNIT)
+
+    def m_path_with_suffix(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (suffix,) = self._argc(node, args, 1)
+        trimmed = ir.method(
+            suffix, "trim_start_matches", ir.Ref(operand=lit_str("."), elide=True), ty=STR
+        )
+        return ir.method(p, "with_extension", trimmed, ty=T("std::path::PathBuf"))
+
+    def m_path_with_name(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (name,) = self._argc(node, args, 1)
+        return ir.method(p, "with_file_name", name, ty=T("std::path::PathBuf"))
+
+    def m_path_joinpath(
+        self, node: ast.Call, p: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        out = p
+        for part in args:
+            out = ir.method(out, "join", part, ty=T("std::path::PathBuf"))
+        return out
+
+    # -- urllib.parse.ParseResult methods -------------------------------------------------
+    def m_parsedurl_geturl(
+        self, node: ast.Call, u: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(u, "geturl", ty=STR)
+
+    # -- datetime / date methods ----------------------------------------------------------
+    def m_datetime_isoformat(
+        self, node: ast.Call, dt: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(dt, "to_rfc3339", ty=STR)
+
+    def m_datetime_timestamp(
+        self, node: ast.Call, dt: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Cast(operand=ir.method(dt, "timestamp", ty=INT), ty=FLOAT)
+
+    def m_datetime_date(
+        self, node: ast.Call, dt: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(dt, "date_naive", ty=T("chrono::NaiveDate"))
+
+    def m_date_isoformat(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(d, "to_string", ty=STR)
+
+    def m_timedelta_total_seconds(
+        self, node: ast.Call, d: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return bin_(
+            "/",
+            ir.Cast(operand=ir.method(d, "num_milliseconds", ty=INT), ty=FLOAT),
+            ir.lit("float", 1000.0, FLOAT),
+            FLOAT,
+        )
+
+    # -- httpx / requests Response methods ------------------------------------------------
+    def m_httpresp_raise_for_status(
+        self, node: ast.Call, r: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Template(
+            template="{0}.error_for_status().map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[r],
+            ty=T("reqwest::Response"),
+        )
+
+    def m_httpresp_sync_raise_for_status(
+        self, node: ast.Call, r: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template="{0}.error_for_status().map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[r],
+            ty=T("reqwest::blocking::Response"),
+        )
+        if self.catches("RuntimeError"):
+            return self.question(call, T("reqwest::blocking::Response"), node)
+        return ir.rt("or_panic", call, ty=T("reqwest::blocking::Response"))
+
+    def m_httpresp_sync_text(
+        self, node: ast.Call, r: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template="{0}.text().map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[r],
+            ty=STR,
+        )
+        if self.catches("RuntimeError"):
+            return self.question(call, STR, node)
+        return ir.rt("or_panic", call, ty=STR)
+
+    def m_httpresp_sync_json(
+        self, node: ast.Call, r: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template="{0}.json::<serde_json::Value>().map_err(|e| rt::PyError::new(&rt::kinds::JSON_DECODE_ERROR, e.to_string()))",
+            args=[r],
+            ty=VALUE,
+        )
+        if self.catches("JSONDecodeError"):
+            return self.question(call, VALUE, node)
+        return ir.rt("or_panic", call, ty=VALUE)
+
+    # -- pandas.DataFrame -> polars::prelude::DataFrame methods ---------------------------
+    def m_df_head(self, node: ast.Call, df: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 0, 1)
+        n = args[0] if args else int_lit(5)
+        return ir.Template(
+            template="{0}.head(Some({1} as usize))",
+            args=[df, n],
+            ty=T("polars::prelude::DataFrame"),
+        )
+
+    def m_df_tail(self, node: ast.Call, df: ir.RExpr, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 0, 1)
+        n = args[0] if args else int_lit(5)
+        return ir.Template(
+            template="{0}.tail(Some({1} as usize))",
+            args=[df, n],
+            ty=T("polars::prelude::DataFrame"),
+        )
+
+    def m_df_dropna(
+        self, node: ast.Call, df: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template="{0}.drop_nulls::<String>(None).map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string()))",
+            args=[df],
+            ty=T("polars::prelude::DataFrame"),
+        )
+        if self.catches("ValueError"):
+            return self.question(call, T("polars::prelude::DataFrame"), node)
+        return ir.rt("or_panic", call, ty=T("polars::prelude::DataFrame"))
