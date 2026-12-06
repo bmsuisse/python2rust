@@ -31,7 +31,7 @@ from ..passes.raises import kind_ref
 from . import fstrings
 from .context import FuncSig, ModelInfo, ParamSig
 from .exprs import ExprLowerer
-from .lowerer import Unsupported, bin_, int_lit, not_
+from .lowerer import Unsupported, bin_, int_lit, is_none, not_
 
 KIND = {
     "String": "str", "Vec": "list", MAP: "dict", SET: "set", "serde_json::Value": "value",
@@ -60,11 +60,23 @@ def closure(names: list[str], body: ir.RExpr) -> ir.Closure:
 ISINSTANCE_TYPES = {
     "str": {"String"}, "int": {"i64", "bool"}, "float": {"f64"}, "bool": {"bool"},
     "list": {"Vec"}, "tuple": {"tuple"}, "dict": {MAP}, "set": {SET},
+    "Mapping": {MAP}, "Sequence": {"Vec", "tuple", "String"},
+    "UUID": {"uuid::Uuid"}, "datetime": {"chrono::DateTime<chrono::Utc>"},
+    "date": {"chrono::NaiveDate"},
 }  # fmt: skip
 JSON_TESTS = {
     "str": "is_string", "int": "is_i64", "float": "is_f64", "bool": "is_boolean",
     "list": "is_array", "tuple": "is_array", "dict": "is_object", "set": "is_array",
+    "Mapping": "is_object", "Sequence": "is_array",
 }  # fmt: skip
+
+
+def _isinstance_classes(node: ast.expr) -> list[ast.expr]:
+    if isinstance(node, ast.Tuple):
+        return list(node.elts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return [*_isinstance_classes(node.left), *_isinstance_classes(node.right)]
+    return [node]
 
 
 class KwBag:
@@ -133,15 +145,21 @@ class CallLowerer(ExprLowerer):
         raise Unsupported("PY2RS019", f"call to unknown function {name}()", node)
 
     def _isinstance(self, node: ast.Call) -> ir.RExpr:
-        """`isinstance(e, ValueError)` for a caught exception: an `is_a` test on the kind tree."""
+        """`isinstance(e, ValueError)` for a caught exception, or a static / JSON type check."""
         subject = self.expr(node.args[0])
-        classes = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
+        classes = _isinstance_classes(node.args[1])
         names = [dotted(c).split(".")[-1] for c in classes]
-        if all(n in ISINSTANCE_TYPES for n in names) and peel(subject.ty).known:
-            return self._isinstance_builtin(node, subject, names)
-        if peel(subject.ty).name != "rt::PyError" or any(
-            kind_ref(self.ctx, n) is None for n in names
+        sty = peel(subject.ty)
+        known_targets = all(
+            n in ISINSTANCE_TYPES or n in self.ctx.models or n in self.ctx.enums for n in names
+        )
+        if (
+            known_targets
+            and sty.known
+            and (sty.name != "serde_json::Value" or all(n in JSON_TESTS for n in names))
         ):
+            return self._isinstance_builtin(node, subject, names)
+        if sty.name != "rt::PyError" or any(kind_ref(self.ctx, n) is None for n in names):
             raise Unsupported("PY2RS019", "isinstance() on this value", node)
         tests: list[ir.RExpr] = [
             ir.method(
@@ -170,11 +188,16 @@ class CallLowerer(ExprLowerer):
             )
         tests: list[ir.RExpr] = []
         for n in names:
-            want = ISINSTANCE_TYPES[n]
             if ty.name == "serde_json::Value":
                 tests.append(ir.method(ir.dup(subject), JSON_TESTS[n], ty=BOOL))
+            elif n in ISINSTANCE_TYPES:
+                tests.append(ir.lit("bool", ty.name in ISINSTANCE_TYPES[n], BOOL))
+            elif n in self.ctx.models:
+                tests.append(ir.lit("bool", ty.name == self.ctx.models[n].rust, BOOL))
             else:
-                tests.append(ir.lit("bool", ty.name in want, BOOL))
+                tests.append(ir.lit("bool", ty.name == self.ctx.enums[n].rust, BOOL))
+        if all(isinstance(t, ir.Lit) and t.kind == "bool" for t in tests):
+            return ir.lit("bool", any(bool(t.value) for t in tests if isinstance(t, ir.Lit)), BOOL)
         out = tests[0]
         for t in tests[1:]:
             out = bin_("||", out, t, BOOL)
@@ -507,6 +530,56 @@ class CallLowerer(ExprLowerer):
     def b_reversed(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         it = self.as_iter(self._argc(node, args, 1)[0], node)
         return ir.method(it, "rev", ty=it.ty)
+
+    def b_iter(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        return self.as_iter(self._argc(node, args, 1)[0], node)
+
+    def b_next(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
+        args = self._argc(node, args, 1, 2)
+        is_range = (
+            isinstance(node.args[0], ast.Call)
+            and isinstance(node.args[0].func, ast.Name)
+            and node.args[0].func.id == "range"
+        )
+        if peel(args[0].ty).name != "Iter" or is_range:
+            raise Unsupported(
+                "PY2RS019", "next() requires an iterator (e.g. generator or iter())", node
+            )
+        ety = arg(args[0].ty)
+        if isinstance(args[0], ir.Method) and args[0].name == "filter" and len(args[0].args) == 1:
+            first = ir.method(args[0].recv, "find", args[0].args[0], ty=T("Option", ety))
+        elif (
+            isinstance(args[0], ir.Method)
+            and args[0].name == "filter_map"
+            and len(args[0].args) == 1
+        ):
+            first = ir.method(args[0].recv, "find_map", args[0].args[0], ty=T("Option", ety))
+        else:
+            first = ir.method(args[0], "next", ty=T("Option", ety))
+        if len(args) == 2:
+            if is_none(args[1]):
+                return ir.method(first, "flatten", ty=ety) if ety.name == "Option" else first
+            default = self.coerce(args[1], ety)
+            if isinstance(default, ir.Lit) and (
+                (default.kind == "str" and default.value == "")
+                or (default.kind == "int" and default.value == 0)
+                or (default.kind == "float" and default.value == 0.0)
+                or (default.kind == "bool" and default.value is False)
+            ):
+                return ir.method(first, "unwrap_or_default", ty=ety)
+            if isinstance(default, (ir.Lit, ir.Var, ir.Path)):
+                return ir.method(first, "unwrap_or", default, ty=ety)
+            return ir.method(first, "unwrap_or_else", ir.Closure(params=[], body=default), ty=ety)
+        if self.catches("StopIteration"):
+            err = ir.Call(
+                func=ir.Path(path="rt::PyError::new"),
+                args=[ir.Path(path="&rt::kinds::STOP_ITERATION"), lit_str("")],
+            )
+            return self.question(
+                ir.method(first, "ok_or_else", ir.Closure(params=[], body=err)), ety, node
+            )
+        self.drift("PY2RS045", node, "next() on an empty iterator panics")
+        return expect(first, "StopIteration", ety)
 
     def b_sorted(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
         it = self.as_iter(self._argc(node, args, 1)[0], node)

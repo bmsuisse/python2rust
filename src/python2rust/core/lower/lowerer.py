@@ -117,6 +117,8 @@ class Lowerer:
             int, tuple[str, bool]
         ] = {}  # id(Name) -> why a stored value may be shared
         self.late_bound: set[str] = set()  # names a lambda would read at call time, not creation
+        self.non_null: dict[str, Var] = {}
+        self.non_null_attrs: dict[tuple[str, str], tuple[Var, RType]] = {}
         self._labels = 0
 
     def catches(self, kind: str) -> bool:

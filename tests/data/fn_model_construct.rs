@@ -91,8 +91,9 @@ pub fn order(i: i64) -> rt::Shared<Order> {
 
 pub fn read(o: rt::Shared<Order>, it: rt::Shared<Item>) -> String {
     format!(
-        "{}{}",
-        format!("{}{}", it.borrow().name, o.borrow().ident.to_string()),
+        "{}{}{}",
+        it.borrow().name,
+        o.borrow().ident.to_string(),
         (it.borrow().tags.borrow().len() as i64).to_string()
     )
 }

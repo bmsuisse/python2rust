@@ -19,7 +19,7 @@ pub fn year_of(s: String) -> String {
         s.clone().as_str(),
     ));
     if let Some(m) = m.clone() {
-        return format!("{}{}", format!("{}{}", m.group(1), "/"), m.group(2));
+        return format!("{}{}{}", m.group(1), "/", m.group(2));
     }
     "none".to_string()
 }

@@ -680,6 +680,15 @@ impl<T: PyRepr + ?Sized> PyRepr for &T {
     }
 }
 
+impl<T: PyRepr> PyRepr for Option<T> {
+    fn py_repr(&self) -> String {
+        match self {
+            Some(v) => v.py_repr(),
+            None => "None".to_string(),
+        }
+    }
+}
+
 impl<A: PyRepr, B: PyRepr> PyRepr for (A, B) {
     fn py_repr(&self) -> String {
         format!("({}, {})", self.0.py_repr(), self.1.py_repr())
@@ -3046,6 +3055,16 @@ mod fastapi_tests {
         let short = str_issue(&json!(""), ["body", "q"], 1, 10).unwrap();
         assert_eq!(short["type"], "string_too_short");
         assert_eq!(short["msg"], "String should have at least 1 character");
+    }
+
+    #[test]
+    fn option_py_repr_matches_python() {
+        let some_str: Option<String> = Some("hi".to_string());
+        let none_str: Option<String> = None;
+        let some_int: Option<i64> = Some(42);
+        assert_eq!(some_str.py_repr(), "'hi'");
+        assert_eq!(none_str.py_repr(), "None");
+        assert_eq!(some_int.py_repr(), "42");
     }
 
     #[test]

@@ -114,8 +114,17 @@ def joined(lw: Lowerer, node: ast.JoinedStr) -> ir.RExpr:
             text.append(str(part.value).replace("{", "{{").replace("}", "}}"))
         elif isinstance(part, ast.FormattedValue):
             placeholder, arg = piece(lw, part)
-            text.append(placeholder)
-            args.append(arg)
+            if (
+                placeholder == "{}"
+                and isinstance(arg, ir.Macro)
+                and arg.name == "format"
+                and arg.template is not None
+            ):
+                text.append(arg.template)
+                args.extend(arg.args)
+            else:
+                text.append(placeholder)
+                args.append(arg)
     if not args:
         literal = "".join(str(p.value) for p in node.values if isinstance(p, ast.Constant))
         return ir.lit("str", literal, STR)

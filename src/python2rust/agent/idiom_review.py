@@ -187,6 +187,15 @@ def _check_utoipa_routes(prod: str, file: str, lines: list[str], out: list[Findi
             )
 
 
+def _spawn_blocking_spans(body: str) -> list[tuple[int, int]]:
+    """Character ranges of `spawn_blocking(...)` calls in a comment/string-blanked body."""
+    spans: list[tuple[int, int]] = []
+    for m in re.finditer(r"\bspawn_blocking\s*\(", body):
+        end = _matching_delim(body, m.end() - 1, "(", ")")
+        spans.append((m.start(), end + 1 if end >= 0 else len(body)))
+    return spans
+
+
 def _matching_delim(text: str, open_pos: int, opener: str, closer: str) -> int:
     depth = 0
     for i in range(open_pos, len(text)):
@@ -332,22 +341,23 @@ def _check_functions(
 
         # 6. AXUM-BLOCKING-IN-ASYNC: blocking fs/sleep/HTTP calls in async fn outside spawn_blocking.
         if is_async:
+            sb_spans = _spawn_blocking_spans(body)
             for needle, desc in _BLOCKING_CALLS:
                 for hit in re.finditer(re.escape(needle), body):
-                    window = body[max(0, hit.start() - 160) : hit.start()]
-                    if "spawn_blocking" not in window:
-                        hline = _line_of(prod, body_start + hit.start())
-                        out.append(
-                            Finding(
-                                rule="AXUM-BLOCKING-IN-ASYNC",
-                                severity="high",
-                                file=file,
-                                line=hline,
-                                message=f"inside async `{name}`: {desc}",
-                                fix="Use `tokio::fs` / `tokio::time::sleep` / async `reqwest`, or offload CPU/blocking work via `tokio::task::spawn_blocking` (moving any semaphore permit inside the closure).",
-                                snippet=_snippet_at(lines, hline),
-                            )
+                    if any(lo <= hit.start() < hi for lo, hi in sb_spans):
+                        continue
+                    hline = _line_of(prod, body_start + hit.start())
+                    out.append(
+                        Finding(
+                            rule="AXUM-BLOCKING-IN-ASYNC",
+                            severity="high",
+                            file=file,
+                            line=hline,
+                            message=f"inside async `{name}`: {desc}",
+                            fix="Use `tokio::fs` / `tokio::time::sleep` / async `reqwest`, or offload CPU/blocking work via `tokio::task::spawn_blocking` (moving any semaphore permit inside the closure).",
+                            snippet=_snippet_at(lines, hline),
                         )
+                    )
 
         # 7. BR-LOCK-AWAIT: sync lock guard bound to a local and held across `.await`.
         if is_async and ".await" in body:

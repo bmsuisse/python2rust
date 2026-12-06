@@ -22,14 +22,16 @@ from ..ir.rtypes import (
     arg,
     compatible,
     is_copy,
+    is_ref,
     peel,
     unify,
 )  # fmt: skip
 from ..ir.types import dotted
 from . import fstrings
-from .lowerer import Lowerer, Unsupported, bin_, int_lit, is_none, not_
+from .lowerer import Lowerer, Unsupported, Var, bin_, int_lit, is_none, not_
 
 I64_MAX = 2**63 - 1
+NARROWABLE_INNERS = (STR, INT, FLOAT, BOOL)
 ARITH = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 BITS = {ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^", ast.LShift: "<<", ast.RShift: ">>"}
 CMP = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
@@ -50,6 +52,30 @@ def usize(e: ir.RExpr) -> ir.RExpr:
     """A Python count/size operand as usize (negative counts mean zero)."""
     inner = e if nonneg(e) else ir.method(e, "max", int_lit(0), ty=INT)
     return ir.Cast(operand=inner, ty=USIZE)
+
+
+def _unwrap_non_null(value: ir.RExpr, opt_ty: RType) -> ir.RExpr:
+    inner = arg(opt_ty)
+    recv = value if is_copy(inner) and not is_ref(value.ty) else ir.CloneX(operand=value, ty=opt_ty)
+    return ir.method(
+        recv,
+        "expect",
+        ir.Ref(operand=ir.lit("str", "checked non-None", STR), elide=True),
+        ty=inner,
+    )
+
+
+def _merge_format(a: ir.RExpr, b: ir.RExpr) -> ir.Macro:
+    tpl_parts: list[str] = []
+    args: list[ir.RExpr] = []
+    for part in (a, b):
+        if isinstance(part, ir.Macro) and part.name == "format" and part.template is not None:
+            tpl_parts.append(part.template)
+            args.extend(part.args)
+        else:
+            tpl_parts.append("{}")
+            args.append(part)
+    return ir.Macro(name="format", args=args, template="".join(tpl_parts), ty=STR)
 
 
 def cmp_operand(e: ir.RExpr) -> ir.RExpr:
@@ -127,7 +153,11 @@ class ExprLowerer(Lowerer):
                     f"aliasing: {why}; Python shares the object, Rust would copy it",
                     node,
                 )
-            return self.var(var)
+            value = self.var(var)
+            nn = self.non_null.get(node.id)
+            if nn is not None and nn is var:
+                return _unwrap_non_null(value, var.ty)
+            return value
         const = self.ctx.consts.get(node.id)
         if const:
             return ir.Path(path=const.rust, ty=const.ty, borrowed=const.borrowed)
@@ -159,7 +189,19 @@ class ExprLowerer(Lowerer):
         if model:
             info = next((f for f in model.fields.values() if f.py_name == node.attr), None)
             if info:
-                return ir.Attr(base=base, name=info.rust, ty=info.ty)
+                attr_expr: ir.RExpr = ir.Attr(base=base, name=info.rust, ty=info.ty)
+                if isinstance(node.value, ast.Name):
+                    nn_attr = self.non_null_attrs.get((node.value.id, node.attr))
+                    if nn_attr is not None and self.lookup(node.value.id) is nn_attr[0]:
+                        return _unwrap_non_null(attr_expr, nn_attr[1])
+                return attr_expr
+        if peel(base.ty).name == "uuid::Uuid":
+            if node.attr == "hex":
+                return ir.method(ir.method(base, "simple"), "to_string", ty=STR)
+            if node.attr == "urn":
+                return ir.method(ir.method(base, "urn"), "to_string", ty=STR)
+            if node.attr == "bytes":
+                return ir.method(ir.method(base, "as_bytes"), "to_vec", ty=BYTES)
         raise Unsupported("PY2RS029", f"attribute .{node.attr} of {peel(base.ty).rust()}", node)
 
     def _project_value(self, name: str) -> ir.RExpr | None:
@@ -287,7 +329,7 @@ class ExprLowerer(Lowerer):
     def _seq_op(self, node: ast.BinOp, op: type, a: ir.RExpr, b: ir.RExpr) -> ir.RExpr | None:
         ta, tb = peel(a.ty), peel(b.ty)
         if op is ast.Add and ta == STR and tb == STR:
-            return ir.Macro(name="format", args=[a, b], template="{}{}", ty=STR)
+            return _merge_format(a, b)
         if op is ast.Add and ta.name == "Vec" and ta == tb:
             both = ir.method(ir.method(a, "iter"), "chain", ir.method(b, "iter"))
             return ir.method(
@@ -323,10 +365,21 @@ class ExprLowerer(Lowerer):
     def cond(self, node: ast.expr) -> ir.RExpr:
         """`node` as a Rust bool, applying Python truthiness to each operand."""
         if isinstance(node, ast.BoolOp):
-            op = "&&" if isinstance(node.op, ast.And) else "||"
+            is_and = isinstance(node.op, ast.And)
+            op = "&&" if is_and else "||"
             out = self.cond(node.values[0])
-            for v in node.values[1:]:
-                out = bin_(op, out, self.cond(v), BOOL)
+            before_v, before_a = self.non_null, self.non_null_attrs
+            try:
+                for prev, v in zip(node.values, node.values[1:], strict=False):
+                    vars_nn, attrs_nn = self._test_narrowings(prev, positive=is_and)
+                    if vars_nn:
+                        self.non_null = {**self.non_null, **vars_nn}
+                    if attrs_nn:
+                        self.non_null_attrs = {**self.non_null_attrs, **attrs_nn}
+                    out = bin_(op, out, self.cond(v), BOOL)
+            finally:
+                self.non_null = before_v
+                self.non_null_attrs = before_a
             return out
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return not_(self.cond(node.operand))
@@ -479,8 +532,115 @@ class ExprLowerer(Lowerer):
             return ir.method(ir.method(c, "iter"), "any", test, ty=BOOL)
         raise Unsupported("PY2RS038", f"`in` on {peel(c.ty).rust()}", node)
 
+    def _narrow_target(
+        self, node: ast.expr
+    ) -> tuple[str | None, Var | None, tuple[str, str] | None, tuple[Var, RType] | None]:
+        """Resolve a local `x` or model attribute `obj.attr` whose type is a narrowable Option."""
+        if isinstance(node, ast.Name):
+            var = self.lookup(node.id)
+            if var is not None and var.ty.name == "Option" and arg(var.ty) in NARROWABLE_INNERS:
+                return node.id, var, None, None
+            return None, None, None, None
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            obj_var = self.lookup(node.value.id)
+            if obj_var is None:
+                return None, None, None, None
+            model = self.ctx.model_by_rust(peel(obj_var.ty).name)
+            if model is None:
+                return None, None, None, None
+            info = next((f for f in model.fields.values() if f.py_name == node.attr), None)
+            if info is not None and info.ty.name == "Option" and arg(info.ty) in NARROWABLE_INNERS:
+                return None, None, (node.value.id, node.attr), (obj_var, info.ty)
+        return None, None, None, None
+
+    def _test_narrowings(
+        self, test: ast.expr, *, positive: bool
+    ) -> tuple[dict[str, Var], dict[tuple[str, str], tuple[Var, RType]]]:
+        """Extract local/attribute Options proven non-None when `test` is True (`positive`) or False."""
+        vars_nn: dict[str, Var] = {}
+        attrs_nn: dict[tuple[str, str], tuple[Var, RType]] = {}
+
+        def record(target: ast.expr) -> None:
+            name, var, akey, aval = self._narrow_target(target)
+            if name is not None and var is not None:
+                vars_nn[name] = var
+            elif akey is not None and aval is not None:
+                attrs_nn[akey] = aval
+
+        def visit(node: ast.expr, pos: bool) -> None:
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+                visit(node.operand, not pos)
+                return
+            if isinstance(node, ast.BoolOp):
+                if pos and isinstance(node.op, ast.And):
+                    for v in node.values:
+                        visit(v, True)
+                elif not pos and isinstance(node.op, ast.Or):
+                    for v in node.values:
+                        visit(v, False)
+                return
+            if isinstance(node, ast.Compare) and len(node.ops) == 1:
+                op = node.ops[0]
+                want_op = ast.IsNot if pos else ast.Is
+                if isinstance(op, want_op):
+                    left, right = node.left, node.comparators[0]
+                    if isinstance(right, ast.Constant) and right.value is None:
+                        record(left)
+                    elif isinstance(left, ast.Constant) and left.value is None:
+                        record(right)
+                return
+            if pos and isinstance(node, (ast.Name, ast.Attribute)):
+                record(node)
+
+        visit(test, positive)
+        return vars_nn, attrs_nn
+
+    def _is_same_target(
+        self,
+        branch: ast.expr,
+        vars_nn: dict[str, Var],
+        attrs_nn: dict[tuple[str, str], tuple[Var, RType]],
+    ) -> bool:
+        if isinstance(branch, ast.Name) and branch.id in vars_nn:
+            return True
+        return (
+            isinstance(branch, ast.Attribute)
+            and isinstance(branch.value, ast.Name)
+            and (branch.value.id, branch.attr) in attrs_nn
+        )
+
+    def _expr_with_narrowing(
+        self, branch: ast.expr, test: ast.expr, *, positive: bool, skip_bare: bool = False
+    ) -> ir.RExpr:
+        vars_nn, attrs_nn = self._test_narrowings(test, positive=positive)
+        if not vars_nn and not attrs_nn:
+            return self.expr(branch)
+        if skip_bare and self._is_same_target(branch, vars_nn, attrs_nn):
+            return self.expr(branch)
+        if any(
+            isinstance(n, (ast.Lambda, ast.GeneratorExp, ast.NamedExpr)) for n in ast.walk(branch)
+        ):
+            return self.expr(branch)
+        before_v, before_a = self.non_null, self.non_null_attrs
+        self.non_null = {**before_v, **vars_nn}
+        self.non_null_attrs = {**before_a, **attrs_nn}
+        try:
+            return self.expr(branch)
+        finally:
+            self.non_null = before_v
+            self.non_null_attrs = before_a
+
     def expr_IfExp(self, node: ast.IfExp) -> ir.RExpr:
-        test, a, b = self.cond(node.test), self.expr(node.body), self.expr(node.orelse)
+        test = self.cond(node.test)
+        b_probe = self._expr_with_narrowing(node.orelse, node.test, positive=False)
+        a = self._expr_with_narrowing(
+            node.body, node.test, positive=True, skip_bare=peel(b_probe.ty).name == "Option"
+        )
+        b = (
+            self._expr_with_narrowing(node.orelse, node.test, positive=False, skip_bare=True)
+            if peel(a.ty).name == "Option"
+            else b_probe
+        )
         ty = unify(peel(a.ty), peel(b.ty))
         return ir.IfX(cond=test, then=self.coerce(a, ty), other=self.coerce(b, ty), ty=ty)
 
@@ -842,7 +1002,39 @@ class ExprLowerer(Lowerer):
     ) -> ir.RExpr:
         gen = node.generators[0]
         it = self.as_iter(self.expr(gen.iter), gen.iter)
-        pat = self.bind_target(gen.target, arg(it.ty))
+        item_ty = arg(it.ty)
+        identity_filter = (
+            bool(gen.ifs)
+            and not isinstance(node, ast.DictComp)
+            and isinstance(gen.target, ast.Name)
+            and gen.target.id != "_"
+            and isinstance(node.elt, ast.Name)
+            and node.elt.id == gen.target.id
+        )
+        if identity_filter:
+            bind_ty = item_ty if is_copy(item_ty) else T("&", item_ty)
+            pat = self.bind_target(gen.target, bind_ty)
+            self.closure_depth += 1
+            try:
+                conds = [self.cond(c) for c in gen.ifs]
+            finally:
+                self.closure_depth -= 1
+            test = conds[0]
+            for c in conds[1:]:
+                test = bin_("&&", test, c, BOOL)
+            fpat: ir.Pat = (
+                ir.PExpr(ir.Ref(operand=ir.Var(name=pat.name, ty=item_ty)))
+                if isinstance(pat, ir.PVar) and is_copy(item_ty)
+                else pat
+            )
+            chain = ir.method(
+                it, "filter", ir.Closure(params=[fpat], body=test), ty=T("Iter", item_ty)
+            )
+            if kind == "gen":
+                return chain
+            ty = self._comp_type(kind, item_ty)
+            return ir.method(chain, "collect", ty=ty, turbofish=ty)
+        pat = self.bind_target(gen.target, item_ty)
         self.closure_depth += 1  # the filter/map bodies below are closures
         try:
             conds = [self.cond(c) for c in gen.ifs]
