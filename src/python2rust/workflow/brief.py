@@ -7,6 +7,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
+from python2rust.workflow import rules as project_rules
 from python2rust.workflow.interview import agent_flags
 
 PORTING = "PORTING.md"
@@ -212,7 +213,8 @@ def acceptance(u: dict[str, Any], a: dict[str, Any]) -> list[str]:
 
 
 def build(u: dict[str, Any], a: dict[str, Any], root: Path, remaining: int) -> dict[str, Any]:
-    brief = {
+    loaded_rules = project_rules.load_rules(root, config_path=root / CONFIG)
+    brief: dict[str, Any] = {
         "unit": {
             k: u[k]
             for k in (
@@ -237,6 +239,8 @@ def build(u: dict[str, Any], a: dict[str, Any], root: Path, remaining: int) -> d
         "acceptance": acceptance(u, a),
         "porting_md": PORTING,
     }
+    if loaded_rules:
+        brief["project_rules"] = [r.as_dict() for r in loaded_rules]
     brief["markdown"] = markdown(u, brief)
     return brief
 
@@ -263,6 +267,12 @@ def _unit_section(u: dict[str, Any], b: dict[str, Any]) -> list[str]:
         *([f"- {q}" for q in b["open_questions"]] or ["- none"]),
         "",
     ]
+    if b.get("project_rules"):
+        lines += [
+            "### Project rules",
+            *(f"- [{r['id']}] ({r['scope']}) {r['text']}" for r in b["project_rules"]),
+            "",
+        ]
     return lines
 
 

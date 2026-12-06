@@ -97,6 +97,22 @@ that lists the tasks it would send; nothing leaves the machine without `--agent 
 (`cmd` gets task JSON on stdin, see `python2rust schema port-task`, and prints patch JSON, see `port-patch`).
 The report's `unverified_patches` lists each model fix with its `id`, `file`, `function` and `patch_path`.
 Submit each fix with `apply` to run the acceptance checks before calling `done`.
+`python2rust go SRC -o CRATE --parity technical --cleanup` runs the full token-efficient 4-stage hybrid loop:
+(0) 0-token mechanical transpile + rustc autofix, (1) function-scoped compile/TODO repair with persisted `rules`
+injected, (2) behavioral parity repair (`--run-python` and/or `--replay-dir`, under `--parity bytewise` or
+`technical`), and (3) parity-gated BeautifulRust/Axum AI cleanup (`--cleanup`, touching only flagged functions and
+rolling back any edit that breaks parity). Reports exact mechanical-vs-AI leverage and tokens per stage.
+
+`python2rust record --kind http|cli ... -o cases/` records black-box ground truth from the reference Python app
+(running each case 2× by default to auto-detect nondeterministic JSON paths/lines). `python2rust replay cases/
+--parity bytewise|technical` replays against Rust (with `--case NAME` for a fast single-case loop, compact paged
+diffs, optional `--side-effect-cmd`, and deterministic `--report-out replay-report.md`).
+
+`python2rust rules add|list|rm` stores persistent human corrections in `.python2rust/rules.json` (injected into every
+agent prompt and unit brief). `python2rust obligations check|list|waive|attest` enforces the unified cutover gate
+(OpenAPI routes + replay coverage + `layers` + `fallbacks` + `review`); `waive` and `attest` are CLI-only human
+decisions and have no MCP tool.
+
 `python2rust contract PYTHON_OPENAPI.json RUST_CRATE_OR_OPENAPI.json` (experimental) diffs a FastAPI port's
 OpenAPI document against the Python one (stable `PY2RS-C###` codes, exit 0 identical / 1 differences).
 
@@ -158,7 +174,11 @@ Other commands: `coverage PATH... --json` (corpus metrics, plus a markdown table
 `explain-lint LINT --json` (application vs library lint guidance),
 `layers DIR --baseline FILE --json` (R1/R2/R4 Axum layering ratchet),
 `fallbacks DIR --max 0 --json` (strangler-fig Python hand-back ratchet),
-`scaffold fastapi -o DIR --name NAME --json` (clean layered Axum + Utoipa workspace),
+`scaffold fastapi -o DIR --name NAME [--front-door] --json` (clean layered Axum + Utoipa workspace; `--front-door` adds a strangler-fig HTTP fallback proxy to `UPSTREAM_PYTHON_URL` with `PYTHON_FALLBACK_LOG` and per-route env toggles),
+`go SRC -o CRATE --parity bytewise|technical [--cleanup] --json` (4-stage token-efficient hybrid transpile → parity → cleanup loop),
+`record` / `replay` (black-box HTTP & CLI ground-truth recording with 2× nondeterminism detection and bytewise/technical replay),
+`rules add|list|rm` (persistent human rules injected into prompts and briefs),
+`obligations check|list|waive|attest` (unified cutover ledger; waive/attest are human-only CLI commands),
 `contract PY_OPENAPI.json [RS_OPENAPI_OR_CRATE] --json` (`--generate-inventory-test OUT.rs` / `--probe-url URL` for auth-before-422),
 `doctor --json` (python, core, rustfmt, cargo, config), `schema`, `skill`, `mcp` (stdio MCP server, needs `python2rust[mcp]`).
 
@@ -232,7 +252,8 @@ proven by any of this: add tests on both sides for anything that matters.
 ## MCP
 
 `python2rust mcp` serves the same operations over stdio: `translate_source`, `list_todos`,
-`explain_diagnostic`, `explain_lint`, `review_rust`, `check_layers`, `check_rust`, `coverage`, `apply_patch`,
+`explain_diagnostic`, `explain_lint`, `review_rust`, `check_layers`, `list_rules`, `replay_cases`,
+`check_obligations`, `check_rust`, `coverage`, `apply_patch`,
 and the workflow tools `init_questions`, `init_apply`,
 `plan`, `next_unit`, `mark_done` (needs `--allow-compile`; never runs your Python) and `status`. Each returns the JSON documents above. Paths the tools
 read (config, coverage) are limited to `--root` (default: the working directory). The tools that run cargo

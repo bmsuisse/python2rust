@@ -124,11 +124,15 @@ def signatures_for(f: Failure, rust_files: Mapping[str, str], limit: int = 8) ->
 
 
 def build_task(
-    f: Failure, history: Sequence[Attempt], tier: str, signatures: Sequence[str]
+    f: Failure,
+    history: Sequence[Attempt],
+    tier: str,
+    signatures: Sequence[str],
+    rules: Sequence[str] = (),
 ) -> dict[str, Any]:
     """The request for one function (also the JSON a `cmd` agent receives under `task`)."""
     attempt = len(history) + 1
-    return {
+    task: dict[str, Any] = {
         "schema_version": 1,
         "kind": "function-body",
         "task_id": f"{f.key}#{attempt}",
@@ -159,6 +163,9 @@ def build_task(
         ],
         "instruction": "Return the replacement function body only; see `system` for the rules.",
     }
+    if rules:
+        task["project_rules"] = list(rules)
+    return task
 
 
 def render_user_prompt(task: Mapping[str, Any]) -> str:
@@ -187,6 +194,8 @@ def render_user_prompt(task: Mapping[str, Any]) -> str:
         ]
     if task["signatures"]:
         out += ["", "Signatures of items it uses:", "```rust", *task["signatures"], "```"]
+    if task.get("project_rules"):
+        out += ["", "Project rules (always follow):", *task["project_rules"]]
     for a in task["previous_attempts"]:
         out += [
             "",
@@ -212,16 +221,18 @@ class AgentFixer:
         max_attempts: int | None = None,
         est_tokens: int = 4000,
         signatures: Callable[[Failure], list[str]] | None = None,
+        rules: Callable[[Failure], list[str]] | None = None,
     ):
         self.backend, self.name = backend, name
         self.max_attempts, self.est_tokens = max_attempts, est_tokens
         self._signatures = signatures or (lambda f: [])
+        self._rules = rules or (lambda f: [])
 
     def applicable(self, f: Failure) -> bool:
         return True
 
     def task(self, f: Failure, history: Sequence[Attempt]) -> dict[str, Any]:
-        t = build_task(f, history, self.name, self._signatures(f))
+        t = build_task(f, history, self.name, self._signatures(f), self._rules(f))
         return {**t, "system": SYSTEM_PROMPT, "user": render_user_prompt(t)}
 
     def propose(self, f: Failure, history: Sequence[Attempt]) -> Candidate | None:

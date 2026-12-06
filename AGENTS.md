@@ -96,8 +96,13 @@ human text is on stderr. Nothing is interactive. `-` reads stdin.
    for unrouted endpoints and auth-before-422 leaks (`--probe-url`).
    Run `python2rust review PATH --profile application|library --json` (BeautifulRust idioms +
    FastAPI/Axum hazards), `python2rust explain-lint LINT --json`, `python2rust layers DIR --json`
-   (R1/R2/R4 layering ratchet), `python2rust fallbacks DIR --max 0 --json`, and
-   `python2rust scaffold fastapi -o DIR --name NAME --json` for layered Axum + Utoipa workspaces.
+   (R1/R2/R4 layering ratchet), `python2rust fallbacks DIR --max 0 --json`,
+   `python2rust scaffold fastapi -o DIR --name NAME [--front-door] --json` for layered Axum + Utoipa
+   workspaces (with optional strangler-fig proxy), `python2rust record` / `replay --parity bytewise|technical`
+   for whole-app HTTP/CLI parity, `python2rust rules add|list|rm` for persistent human rules injected
+   into agent prompts, `python2rust go SRC -o CRATE --parity technical --cleanup` for the 4-stage
+   token-efficient hybrid loop, and `python2rust obligations check` for the cutover gate (human-only
+   `waive`/`attest`).
 7. **Say what is left.** End every run with: files translated, TODOs closed, TODOs left (with ids),
    items flagged for review, `check` status. Never claim "done" while any of these is open.
 
@@ -107,7 +112,7 @@ touch.
 
 An MCP server (`python2rust mcp`, `pip install 'python2rust[mcp]'`) exposes the same loop as tools:
 `translate_source`, `list_todos`, `explain_diagnostic`, `explain_lint`, `review_rust`, `check_layers`,
-`check_rust`, `coverage`, `apply_patch`, plus the workflow
+`list_rules`, `replay_cases`, `check_obligations`, `check_rust`, `coverage`, `apply_patch`, plus the workflow
 tools `init_questions`, `init_apply`, `plan`, `next_unit`, `mark_done` and `status`. The tools that run cargo
 (`check_rust`, `apply_patch`, coverage levels check and above) are off unless the server is started with
 `--allow-compile`: cargo executes code and these tools compile Rust a model supplied. Tell the human before

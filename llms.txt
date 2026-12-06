@@ -27,8 +27,9 @@ command takes `--json` (stdout is exactly one JSON document). Exit codes: 0 ok, 
 
 ## Commands
 
-init, plan, next, done, status, translate, check, verify, port, todos, apply, review, explain, explain-lint, layers, fallbacks, scaffold, contract, coverage, constructs, schema, skill, mcp, doctor. `python2rust schema [NAME]`
+init, plan, next, done, status, translate, check, verify, port, go, todos, apply, record, replay, rules, obligations, review, explain, explain-lint, layers, fallbacks, scaffold, contract, coverage, constructs, schema, skill, mcp, doctor. `python2rust schema [NAME]`
 prints the JSON Schema of each `--json` output; `python2rust explain PY2RS001` explains a diagnostic;
+`python2rust go SRC -o CRATE --parity technical --cleanup` runs the 4-stage token-efficient hybrid transpile → parity → cleanup loop;
 `python2rust review PATH --profile application|library --json` runs BeautifulRust + FastAPI/Axum static checks.
 
 ## Optional

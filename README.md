@@ -127,6 +127,19 @@ uvx python2rust port src/ -o rust/ --agent cmd --agent-cmd "claude -p"     # any
 uvx python2rust port src/ -o rust/ --agent anthropic --model <model>       # or openai / azure, keys from the environment
 ```
 
+**Token-efficient 4-stage hybrid loop (`go`) & real-world parity (`record` / `replay`).** Instead of burning tokens asking an AI to write every line of Rust from scratch, `python2rust go` combines mechanical transpilation (0 tokens) with surgical, parity-gated AI repair and cleanup:
+
+1. **Record ground truth** (HTTP or CLI, 2× runs auto-detect nondeterministic timestamps/UUIDs):
+   ```bash
+   uvx python2rust record --kind http --url http://127.0.0.1:8000 --openapi openapi.json -o cases/
+   ```
+2. **Run the hybrid loop** with explicit `--parity bytewise` (exact bytes/headers/order) or `--parity technical` (canonical JSON, auto-wildcards, 422 shape parity, optional `--float-tolerance` and `--side-effect-cmd`), plus `--cleanup` to refactor *only* functions flagged by `review` while rolling back any edit that breaks parity:
+   ```bash
+   uvx python2rust go src/ -o rust/ --parity technical --cleanup --replay-dir cases/ --replay-url http://127.0.0.1:8080 --agent cmd --agent-cmd "claude -p"
+   ```
+3. **Persist human corrections** (`python2rust rules add "use rust_decimal::Decimal for currency"`) so every repair/cleanup prompt and unit brief obeys them automatically.
+4. **Cut over safely** with `python2rust scaffold fastapi -o rust/ --name myapp --front-door` (proxies unported routes to `UPSTREAM_PYTHON_URL` with `PYTHON_FALLBACK_LOG`) and `python2rust obligations check --openapi openapi.json --replay-dir cases/ --rust-dir rust/crates/` (human-only `waive`/`attest`).
+
 **Privacy.** Nothing leaves your machine unless you choose an `--agent`. Without one, `port` is a dry run that lists the
 exact tasks (the Python function, the generated Rust, the compiler errors, signatures of the items it uses) and sends
 nothing. With one, the same text is sent and a notice says so; prompts are only printed with `--verbose`.
