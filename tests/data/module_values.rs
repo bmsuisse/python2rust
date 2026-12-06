@@ -41,7 +41,7 @@ pub fn words(s: String) -> rt::Shared<Vec<String>> {
             .cloned()
             .collect::<Vec<_>>()
             .into_iter()
-            .filter(|w| !STOP.with(rt::Shared::clone).borrow().contains(&w))
+            .filter(|w| !STOP.with(rt::Shared::clone).borrow().contains(w))
             .collect::<Vec<String>>(),
     )
 }

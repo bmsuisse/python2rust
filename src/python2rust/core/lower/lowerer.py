@@ -280,7 +280,9 @@ class Lowerer:
         return ir.method(e, "as_str", ty=STR)
 
     def ref_of(self, e: ir.RExpr) -> ir.RExpr:
-        return ir.Ref(operand=e, elide=_is_ref_item(e), ty=T("&", e.ty), span=e.span)
+        return ir.Ref(
+            operand=e, elide=_is_ref_item(e) or e.ty.name == "&", ty=T("&", peel(e.ty)), span=e.span
+        )
 
     def mut_ref(self, e: ir.RExpr) -> ir.RExpr:
         """`&mut e`; an existing `&mut` binding is reborrowed instead of moved."""
