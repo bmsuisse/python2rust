@@ -150,6 +150,12 @@ class ModelCalls(CallLowerer):
         self.drift("PY2RS044", node, "casefold()")
         return self._rt_str("casefold", node, s, self._argc(node, args, 0), STR)
 
+    def m_str_get_secret_value(
+        self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.CloneX(operand=s, ty=STR) if ir.is_place(s) else s
+
     def m_str_partition(
         self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:

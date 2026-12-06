@@ -26,7 +26,7 @@ thread_local! { pub static PREFIXES: rt::Shared<Vec<String>> = rt::Shared::new(v
 pub const LIMIT: i64 = rt::mul(2, 5);
 
 pub fn year(s: String) -> String {
-    let m: Option<rt::re::Match> = (&*DATE).search(s.as_str());
+    let m: Option<rt::re::Match> = DATE.search(s.as_str());
     if let Some(m) = m.clone() {
         return m.group(1);
     }
@@ -35,7 +35,7 @@ pub fn year(s: String) -> String {
 
 pub fn words(s: String) -> rt::Shared<Vec<String>> {
     rt::Shared::new(
-        rt::Shared::new((&*WORDS).findall(s.as_str()))
+        rt::Shared::new(WORDS.findall(s.as_str()))
             .borrow()
             .iter()
             .cloned()

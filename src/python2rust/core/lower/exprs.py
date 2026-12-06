@@ -354,7 +354,15 @@ class ExprLowerer(Lowerer):
                 return ir.method(
                     filtered, "or_else", ir.Closure(params=[], body=b), ty=unify(ta, tb)
                 )
-            lazy = ir.Closure(params=[], body=self.coerce(b, inner))
+            coerced = self.coerce(b, inner)
+            if isinstance(coerced, ir.Lit) and (
+                (coerced.kind == "str" and coerced.value == "")
+                or (coerced.kind == "int" and coerced.value == 0)
+                or (coerced.kind == "float" and coerced.value == 0.0)
+                or (coerced.kind == "bool" and coerced.value is False)
+            ):
+                return ir.method(filtered, "unwrap_or_default", ty=inner)
+            lazy = ir.Closure(params=[], body=coerced)
             return ir.method(filtered, "unwrap_or_else", lazy, ty=inner)
         ty = unify(ta, tb)
         if not ty.known:

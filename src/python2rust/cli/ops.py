@@ -271,8 +271,16 @@ def translate_project_group(
     """
     entries = [_new_entry(s) for s in sources]
     top = Path(root).resolve()
-    if (top / "__init__.py").is_file():
-        base, prefix = str(top.parent), f"{top.name}/"
+    pkg_parts: list[str] = []
+    cur = top
+    while (cur / "__init__.py").is_file() and cur.name.isidentifier():
+        pkg_parts.append(cur.name)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    if pkg_parts:
+        pkg_parts.reverse()
+        base, prefix = str(cur), "/".join(pkg_parts) + "/"
     else:
         base, prefix = str(top), ""
     core_rel = {s.display: prefix + s.rel for s in sources}

@@ -115,6 +115,14 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
         "returns": "type:rt::Digest",
         "feature": "hash",
     },
+    "hmac.compare_digest": {
+        "rust": "rt::compare_digest(&{0}, &{1})",
+        "returns": "bool",
+    },
+    "secrets.compare_digest": {
+        "rust": "rt::compare_digest(&{0}, &{1})",
+        "returns": "bool",
+    },
     "base64.b64encode": {
         "rust": "rt::b64::encode({0}.as_slice())",
         "returns": "bytes",
@@ -160,6 +168,7 @@ DEFAULT_TYPE_MAP: dict[str, str] = {
     "date": "chrono::NaiveDate",
     "UUID": "uuid::Uuid",
     "Decimal": "String",
+    "SecretStr": "String",
 }
 
 
