@@ -148,6 +148,8 @@ class TypeMapper:
             return self.shared_model(obj) if member[0].kind == "model" else T(obj.rust)
         if name in self.ctx.models:
             return self.shared_model(self.ctx.models[name])
+        if name in self.ctx.traits:
+            return self.ctx.trait_obj_ty(self.ctx.traits[name].rust)
         if name in self.ctx.enums:
             return T(self.ctx.enums[name].rust)
         if name in self.ctx.opaque:

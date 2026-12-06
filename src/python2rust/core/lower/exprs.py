@@ -24,6 +24,7 @@ from ..ir.rtypes import (
     is_copy,
     is_ref,
     peel,
+    trait_name_of,
     unify,
 )  # fmt: skip
 from ..ir.types import dotted
@@ -179,6 +180,11 @@ class ExprLowerer(Lowerer):
             enum = self.ctx.enums.get(node.value.id)
             if enum and node.attr in enum.members:
                 return ir.Path(path=f"{enum.rust}::{enum.members[node.attr]}", ty=T(enum.rust))
+            if not self.lookup(node.value.id):
+                cls_model = self.ctx.models.get(node.value.id)
+                if cls_model and node.attr in cls_model.consts:
+                    cname, cty = cls_model.consts[node.attr]
+                    return ir.Path(path=f"{cls_model.rust}::{cname}", ty=cty, borrowed=(cty == STR))
         name = dotted(node)
         if not self.lookup(name.split(".")[0]) and (value := self._project_value(name)) is not None:
             return value
@@ -201,7 +207,20 @@ class ExprLowerer(Lowerer):
             if prop and prop.is_property:
                 call = ir.method(base, prop.rust, ty=prop.sig.ret, mut_recv=prop.mutates_self)
                 return self.question(call, prop.sig.ret, node) if prop.sig.fallible else call
+            if node.attr in model.consts:
+                cname, cty = model.consts[node.attr]
+                return ir.Path(path=f"{model.rust}::{cname}", ty=cty, borrowed=(cty == STR))
         base_ty = peel(base.ty)
+        if (tname := trait_name_of(base_ty)) is not None:
+            tinfo = self.ctx.trait_by_rust(tname)
+            if tinfo is not None:
+                prop = tinfo.methods.get(node.attr)
+                if prop and prop.is_property:
+                    call = ir.method(base, prop.rust, ty=prop.sig.ret, mut_recv=prop.mutates_self)
+                    return self.question(call, prop.sig.ret, node) if prop.sig.fallible else call
+                if node.attr in tinfo.init_fields:
+                    gname = f"py2rs_field_{tinfo.init_fields[node.attr].rust}"
+                    return ir.method(base, gname, ty=tinfo.init_fields[node.attr].ty)
         if base_ty.name == "uuid::Uuid":
             if node.attr == "hex":
                 return ir.method(ir.method(base, "simple"), "to_string", ty=STR)
@@ -564,6 +583,8 @@ class ExprLowerer(Lowerer):
             raise Unsupported("PY2RS038", f"comparison {type(op).__name__}", node)
         if sym in ("<", "<=", ">", ">=") and (peel(a.ty) == VALUE or peel(b.ty) == VALUE):
             raise Unsupported("PY2RS038", f"ordering comparison ({sym}) on serde_json::Value", node)
+        if peel(a.ty).unknown or peel(b.ty).unknown:
+            raise Unsupported("PY2RS038", f"comparison ({sym}) on operand of unknown type", node)
         return self._cmp(a, sym, b)
 
     def _pair(self, a: ir.RExpr, b: ir.RExpr) -> tuple[ir.RExpr, ir.RExpr]:
@@ -749,6 +770,29 @@ class ExprLowerer(Lowerer):
         ty = unify(peel(a.ty), peel(b.ty))
         return ir.IfX(cond=test, then=self.coerce(a, ty), other=self.coerce(b, ty), ty=ty)
 
+    def _common_traits(self, items: list[ir.RExpr]) -> list[str]:
+        """Trait names (Python names) shared by every element of a heterogeneous literal."""
+        sets: list[set[str]] = []
+        for it in items:
+            t = peel(it.ty)
+            if (tr := trait_name_of(t)) is not None:
+                py_t = next((k for k, v in self.ctx.traits.items() if v.rust == tr), None)
+                if py_t is None:
+                    return []
+                sets.append({py_t})
+            elif (m := self.ctx.model_by_rust(t.name)) is not None and m.traits:
+                sets.append(set(m.traits))
+            else:
+                return []
+        if not sets:
+            return []
+        common = set.intersection(*sets)
+        # Preserve declaration order from the first element's traits when possible.
+        first = peel(items[0].ty)
+        m0 = self.ctx.model_by_rust(first.name)
+        order = m0.traits if m0 is not None else sorted(common)
+        return [t for t in order if t in common]
+
     # -- containers, subscripts -----------------------------------------------------------
     def _elements(self, nodes: list[ast.expr]) -> tuple[list[ir.RExpr], RType]:
         items = []
@@ -760,6 +804,12 @@ class ExprLowerer(Lowerer):
         for it in items:
             found = peel(it.ty)
             if not (compatible(ty, found) or compatible(found, ty)):
+                common = self._common_traits(items)
+                if len(common) == 1:
+                    tr_ty = self.ctx.trait_obj_ty(self.ctx.traits[common[0]].rust)
+                    return [self.coerce(i, tr_ty) for i in items], tr_ty
+                if len(common) > 1:
+                    return items, UNKNOWN
                 # a heterogeneous literal: JSON values, which keep each element's own type
                 self.ctx.col.diag(
                     "PY2RS007", nodes[0], "mixed-type literal becomes JSON values", severity="info"

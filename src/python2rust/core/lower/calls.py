@@ -24,6 +24,7 @@ from ..ir.rtypes import (
     arg,
     option,
     peel,
+    trait_name_of,
     unify,
 )
 from ..ir.types import dotted
@@ -655,35 +656,55 @@ class CallLowerer(ExprLowerer):
                 recv = expect(ir.method(recv, "as_ref"), message, arg(recv_ty))
                 recv_ty = peel(recv.ty)
         model = self.ctx.model_by_rust(recv_ty.name)
-        if model is not None and f.attr in model.methods:
-            m = model.methods[f.attr]
-            if m.is_static:
-                return self._call_local(
-                    node, dataclasses.replace(m.sig, rust=f"{model.rust}::{m.rust}")
+        if model is not None:
+            m = model.methods.get(f.attr)
+            if m is None:
+                for tname in model.traits:
+                    tinfo = self.ctx.traits.get(tname)
+                    if tinfo is not None and f.attr in tinfo.methods:
+                        m = tinfo.methods[f.attr]
+                        break
+            if m is not None:
+                if m.is_static:
+                    return self._call_local(
+                        node, dataclasses.replace(m.sig, rust=f"{model.rust}::{m.rust}")
+                    )
+                bound = self._bind(node, m.sig)
+                if m.sig.is_async and not m.mutates_self and isinstance(recv, ir.Borrow):
+                    cloned = ir.CloneX(operand=recv, ty=recv.ty, span=recv.span)
+                    method_recv: ir.RExpr = ir.BlockX(
+                        stmts=[ir.Let(ir.PVar("recv"), None, cloned)],
+                        tail=ir.Var(name="recv", ty=recv.ty),
+                        ty=recv.ty,
+                        span=recv.span,
+                    )
+                else:
+                    method_recv = recv
+                call = ir.method(
+                    method_recv,
+                    m.rust,
+                    *[self._pass(p, bound[p.name]) for p in m.sig.params],
+                    ty=m.sig.ret,
+                    mut_recv=m.mutates_self,
                 )
-            bound = self._bind(node, m.sig)
-            if m.sig.is_async and not m.mutates_self and isinstance(recv, ir.Borrow):
-                cloned = ir.CloneX(operand=recv, ty=recv.ty, span=recv.span)
-                method_recv: ir.RExpr = ir.BlockX(
-                    stmts=[ir.Let(ir.PVar("recv"), None, cloned)],
-                    tail=ir.Var(name="recv", ty=recv.ty),
-                    ty=recv.ty,
-                    span=recv.span,
+                if m.sig.is_async:
+                    err = (T("rt::PyError"),) if m.sig.fallible else ()
+                    call.ty = T("Future", m.sig.ret, *err)
+                    return call
+                return self.question(call, m.sig.ret, node) if m.sig.fallible else call
+        if (tname := trait_name_of(recv_ty)) is not None:
+            tinfo = self.ctx.trait_by_rust(tname)
+            if tinfo is not None and f.attr in tinfo.methods:
+                m = tinfo.methods[f.attr]
+                bound = self._bind(node, m.sig)
+                call = ir.method(
+                    recv,
+                    m.rust,
+                    *[self._pass(p, bound[p.name]) for p in m.sig.params],
+                    ty=m.sig.ret,
+                    mut_recv=m.mutates_self,
                 )
-            else:
-                method_recv = recv
-            call = ir.method(
-                method_recv,
-                m.rust,
-                *[self._pass(p, bound[p.name]) for p in m.sig.params],
-                ty=m.sig.ret,
-                mut_recv=m.mutates_self,
-            )
-            if m.sig.is_async:
-                err = (T("rt::PyError"),) if m.sig.fallible else ()
-                call.ty = T("Future", m.sig.ret, *err)
-                return call
-            return self.question(call, m.sig.ret, node) if m.sig.fallible else call
+                return self.question(call, m.sig.ret, node) if m.sig.fallible else call
         if peel(recv.ty).name == "Option" and hasattr(
             self, f"m_{self._kind(arg(recv.ty))}_{f.attr}"
         ):
