@@ -271,6 +271,10 @@ class Lowerer:
                     )
         if target.name.startswith(VALUE.name) and not ty.name.startswith(VALUE.name) and ty.known:
             return ir.Macro(name="json", args=[e], ty=VALUE, span=e.span)
+        if ty == VALUE and target.known and not target.name.startswith(VALUE.name):
+            raise Unsupported(
+                "PY2RS009", f"implicit narrowing from serde_json::Value to {target.rust()}"
+            )
         return e
 
     def as_str(self, e: ir.RExpr) -> ir.RExpr:

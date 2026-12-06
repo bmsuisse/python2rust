@@ -562,6 +562,8 @@ class ExprLowerer(Lowerer):
         sym = CMP.get(type(op))
         if sym is None:
             raise Unsupported("PY2RS038", f"comparison {type(op).__name__}", node)
+        if sym in ("<", "<=", ">", ">=") and (peel(a.ty) == VALUE or peel(b.ty) == VALUE):
+            raise Unsupported("PY2RS038", f"ordering comparison ({sym}) on serde_json::Value", node)
         return self._cmp(a, sym, b)
 
     def _pair(self, a: ir.RExpr, b: ir.RExpr) -> tuple[ir.RExpr, ir.RExpr]:

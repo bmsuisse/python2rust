@@ -210,8 +210,18 @@ class StmtLowerer(ExceptionLowerer):
             var = self.lookup(names[0])
             if var:
                 return [ir.Assign(self.var(var), todo)]
-            self.declare(names[0], UNKNOWN)
-            return [ir.Let(ir.PVar(local_name(names[0]), names[0] in self.mutated), None, todo)]
+            decl_ty = UNKNOWN
+            if isinstance(s, ast.AnnAssign):
+                mapped = self.mapper.map(s.annotation, camel(names[0]))
+                if mapped.known:
+                    decl_ty = mapped
+            var = self.declare(names[0], decl_ty)
+            note = (
+                var.ty
+                if decl_ty.known and var.ty.name not in ("?", "Fn", "Iter", "Future")
+                else None
+            )
+            return [ir.Let(ir.PVar(var.rust, names[0] in self.mutated), note, todo)]
         return [ir.TodoS(marker)]
 
     def stmt(self, s: ast.stmt, tail: bool) -> list[ir.RStmt]:

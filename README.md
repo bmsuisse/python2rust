@@ -331,7 +331,7 @@ Measured on `depyler`'s own first 20 top-level `examples/*.py` files and 6 publi
 
 | Suite | `depyler v4.1.3` (`transpile` + `rustc`) | `python2rust v0.8.0` (`verify --level clippy`) |
 |---|---|---|
-| **20 `depyler` top-level examples** | **2/20** compile · 67,497 lines emitted (~3,375 L/file) | **17/20** `cargo check` pass (**11/20** `clippy -D warnings`, **10/20** zero-TODO) · 3,621 lines emitted (~181 L/file) |
+| **20 `depyler` top-level examples** | **2/20** compile · 67,497 lines emitted (~3,375 L/file) | **19/20** `cargo check` pass (**11/20** `clippy -D warnings`, **10/20** zero-TODO; remaining 1/20 is 4-way stateful `ABC` multiple inheritance emitting intentional `Py2rsUnmapped_*` markers) · 3,621 lines emitted (~181 L/file) |
 | **27 `depyler` zero-TODO class examples** | — | **26/26** zero-TODO files `cargo check` pass (**100%**), 1 stub-`__init__` file emits honest `PY2RS013` |
 | **6 MIT Pydantic/HTTP modules** | **3/6** compile (Pydantic models emptied to `{}` structs) · 20,575 lines emitted | **6/6** `cargo check` + `clippy -D warnings` pass (real `serde` structs) · 369 lines emitted |
 

@@ -242,3 +242,16 @@ def test_unsupported_plain_class_falls_back_to_py2rs013() -> None:
     ):
         r = translate_source(src, "neg.py")
         assert any(t.code == "PY2RS013" for t in r.todos), src
+
+
+def test_failed_annassign_preserves_declared_type_and_value_ordering_is_todo() -> None:
+    ann_src = "def f() -> float:\n    x: float = unknown_call()\n    return x * x\n"
+    r1 = translate_source(ann_src, "a.py")
+    assert "let x: f64 =" in r1.rust
+    assert "todo!(" in r1.rust
+    assert "x * x" in r1.rust
+
+    val_src = "def find_max(xs: list) -> int:\n    m = xs[0]\n    for v in xs:\n        if v > m:\n            m = v\n    return m\n"
+    r2 = translate_source(val_src, "v.py")
+    codes = {t.code for t in r2.todos}
+    assert "PY2RS038" in codes and "PY2RS009" in codes
