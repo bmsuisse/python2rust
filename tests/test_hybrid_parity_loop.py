@@ -18,8 +18,16 @@ import pytest
 from python2rust.agent import agents, fixers, hybrid, idiom_review, loop
 from python2rust.cli.main import main
 from python2rust.report.schemas import SCHEMAS
-from python2rust.verify import layers, obligations, replay
+from python2rust.verify import layers, obligations, replay, sandbox
 from python2rust.workflow import brief, rules
+
+
+@pytest.fixture(autouse=True)
+def _reset_cli_sandbox() -> Any:
+    sandbox.reset_cli()
+    yield
+    sandbox.reset_cli()
+
 
 # --- helpers ------------------------------------------------------------------------------------
 
