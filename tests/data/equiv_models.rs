@@ -52,7 +52,7 @@ pub fn default_point_tags() -> rt::Shared<Vec<String>> {
 pub fn dumps(x: i64) -> String {
     serde_json::to_string(
         &*rt::Shared::new(Point {
-            x: x,
+            x,
             y: Default::default(),
             label: None,
             tags: rt::Shared::new(vec!["a".to_string()]),
@@ -66,7 +66,7 @@ pub fn dumps_clean(x: i64) -> String {
     rt::strip_none(
         serde_json::to_value(
             &*rt::Shared::new(Point {
-                x: x,
+                x,
                 y: Default::default(),
                 label: None,
                 tags: default_point_tags(),
@@ -81,7 +81,7 @@ pub fn dumps_clean(x: i64) -> String {
 pub fn dump_key(x: i64) -> i64 {
     let d: serde_json::Value = serde_json::to_value(
         &*rt::Shared::new(Point {
-            x: x,
+            x,
             y: 2,
             label: None,
             tags: default_point_tags(),
@@ -96,7 +96,7 @@ pub fn dump_text(x: i64) -> String {
     rt::json_dumps(
         &serde_json::to_value(
             &*rt::Shared::new(Point {
-                x: x,
+                x,
                 y: Default::default(),
                 label: None,
                 tags: default_point_tags(),
@@ -138,7 +138,7 @@ pub fn parse(s: String) -> String {
 
 pub fn moved(x: i64) -> String {
     let p: rt::Shared<Point> = rt::Shared::new(Point {
-        x: x,
+        x,
         y: 1,
         label: None,
         tags: default_point_tags(),

@@ -2,17 +2,14 @@
 #![allow(unused, unreachable_code, non_camel_case_types)]
 
 pub fn greet(name: String, greeting: String, times: i64) -> String {
-    format!("{}{}", format!("{}{}", greeting, " "), name).repeat(times.max(0) as usize)
+    format!("{}{}{}", greeting, " ", name).repeat(times.max(0) as usize)
 }
 
 pub fn caller() -> String {
     format!(
-        "{}{}",
-        format!(
-            "{}{}",
-            greet("a".to_string(), "hello".to_string(), 1),
-            greet("b".to_string(), "hello".to_string(), 2)
-        ),
+        "{}{}{}",
+        greet("a".to_string(), "hello".to_string(), 1),
+        greet("b".to_string(), "hello".to_string(), 2),
         greet("c".to_string(), "yo".to_string(), 3)
     )
 }

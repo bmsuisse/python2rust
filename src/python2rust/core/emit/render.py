@@ -171,7 +171,10 @@ def _expr(e: ir.RExpr) -> str:
         case ir.ArrayX():
             return f"[{', '.join(expr(x) for x in e.elems)}]"
         case ir.StructLit():
-            parts = [f"{n}: {expr(v)}" for n, v in e.fields]
+            parts = []
+            for n, v in e.fields:
+                rendered = expr(v)
+                parts.append(n if rendered == n else f"{n}: {rendered}")
             if e.base is not None:
                 parts.append(f"..{expr(e.base)}")
             return f"{e.name} {{ {', '.join(parts)} }}"

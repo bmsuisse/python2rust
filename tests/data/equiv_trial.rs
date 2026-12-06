@@ -88,16 +88,11 @@ pub fn ratio(a: f64, b: f64) -> f64 {
 
 pub fn strip_all(s: String) -> String {
     format!(
-        "{}{}",
-        format!(
-            "{}{}",
-            format!(
-                "{}{}",
-                format!("{}{}", rt::strip(s.as_str()), "|"),
-                rt::lstrip(s.as_str())
-            ),
-            "|"
-        ),
+        "{}{}{}{}{}",
+        rt::strip(s.as_str()),
+        "|",
+        rt::lstrip(s.as_str()),
+        "|",
         rt::rstrip(s.as_str())
     )
 }
@@ -159,7 +154,7 @@ pub fn narrow(s: Option<String>) -> i64 {
 }
 
 pub fn narrow_assert(n: Option<i64>) -> i64 {
-    let n = n.clone().expect("AssertionError: n is not None");
+    let n = n.expect("AssertionError: n is not None");
     rt::add(n, 1)
 }
 
@@ -167,10 +162,10 @@ pub fn narrow_loop(xs: rt::Shared<Vec<Option<i64>>>) -> i64 {
     let mut total: i64 = 0;
     let mut tmp1 = 0;
     while tmp1 < xs.borrow().len() {
-        let x = xs.borrow()[tmp1].clone();
+        let x = xs.borrow()[tmp1];
         tmp1 += 1;
         let x = {
-            match x.clone() {
+            match x {
                 Some(v) => v,
                 None => {
                     continue;

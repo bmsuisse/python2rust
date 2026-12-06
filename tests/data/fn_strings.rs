@@ -4,7 +4,7 @@
 use python2rust_rt as rt;
 
 pub fn greet(name: String) -> String {
-    format!("{}{}", format!("{}{}", "Hello, ", name), "!")
+    format!("{}{}{}", "Hello, ", name, "!")
 }
 
 pub fn shout(name: String) -> String {

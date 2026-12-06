@@ -117,6 +117,8 @@ class Lowerer:
             int, tuple[str, bool]
         ] = {}  # id(Name) -> why a stored value may be shared
         self.late_bound: set[str] = set()  # names a lambda would read at call time, not creation
+        self.non_null: dict[str, Var] = {}
+        self.non_null_attrs: dict[tuple[str, str], tuple[Var, RType]] = {}
         self._labels = 0
 
     def catches(self, kind: str) -> bool:
@@ -278,7 +280,9 @@ class Lowerer:
         return ir.method(e, "as_str", ty=STR)
 
     def ref_of(self, e: ir.RExpr) -> ir.RExpr:
-        return ir.Ref(operand=e, elide=_is_ref_item(e), ty=T("&", e.ty), span=e.span)
+        return ir.Ref(
+            operand=e, elide=_is_ref_item(e) or e.ty.name == "&", ty=T("&", peel(e.ty)), span=e.span
+        )
 
     def mut_ref(self, e: ir.RExpr) -> ir.RExpr:
         """`&mut e`; an existing `&mut` binding is reborrowed instead of moved."""

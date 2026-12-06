@@ -59,7 +59,7 @@ pub fn field(s: String, key: String) -> String {
 }
 
 pub fn kinds(x: i64, s: String, xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<bool>> {
-    rt::Shared::new(vec![true, false, true, false || false, true, true || false])
+    rt::Shared::new(vec![true, false, true, false, true, true])
 }
 
 pub fn maybe_kind(x: Option<i64>) -> bool {

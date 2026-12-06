@@ -41,13 +41,7 @@ pub fn words(s: String) -> rt::Shared<Vec<String>> {
             .cloned()
             .collect::<Vec<_>>()
             .into_iter()
-            .filter_map(|w| {
-                if !STOP.with(rt::Shared::clone).borrow().contains(&w) {
-                    Some(w.clone())
-                } else {
-                    None
-                }
-            })
+            .filter(|w| !STOP.with(rt::Shared::clone).borrow().contains(w))
             .collect::<Vec<String>>(),
     )
 }
@@ -78,8 +72,9 @@ pub fn joined() -> String {
         out.push_str(name.as_str());
     }
     format!(
-        "{}{}",
-        format!("{}{}", out, NAMES.with(rt::Shared::clone).borrow().join("")),
+        "{}{}{}",
+        out,
+        NAMES.with(rt::Shared::clone).borrow().join(""),
         rt::Shared::new(rt::sorted(
             STOP.with(rt::Shared::clone)
                 .borrow()

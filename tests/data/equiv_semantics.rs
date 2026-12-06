@@ -160,8 +160,9 @@ pub fn mixed(a: i64, b: f64) -> f64 {
 
 pub fn repeat(s: String, n: i64) -> String {
     format!(
-        "{}{}",
-        format!("{}{}", s.repeat(n.max(0) as usize), "|"),
+        "{}{}{}",
+        s.repeat(n.max(0) as usize),
+        "|",
         "ab".repeat(2 as usize)
     )
 }
@@ -418,7 +419,7 @@ pub fn name_or(name: Option<String>, default: String) -> String {
 }
 
 pub fn pick(a: Option<i64>, b: Option<i64>) -> Option<i64> {
-    if a.is_some() { a.clone() } else { b.clone() }
+    if a.is_some() { a } else { b }
 }
 
 pub fn match_cmd(cmd: String) -> i64 {

@@ -21,7 +21,7 @@ pub fn wrap(x: i64) -> Option<i64> {
 }
 
 pub fn pick(a: Option<i64>, b: Option<i64>) -> Option<i64> {
-    if a.is_some() { a.clone() } else { b.clone() }
+    if a.is_some() { a } else { b }
 }
 
 pub fn truthy(s: Option<String>, n: Option<i64>, xs: Option<rt::Shared<Vec<i64>>>) -> bool {

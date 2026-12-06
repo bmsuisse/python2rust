@@ -67,7 +67,11 @@ def is_ref(ty: RType) -> bool:
 
 
 def is_copy(ty: RType) -> bool:
-    return ty.name in COPY_NAMES or (ty.name == "tuple" and all(is_copy(a) for a in ty.args))
+    return (
+        ty.name in COPY_NAMES
+        or (ty.name == "Option" and len(ty.args) == 1 and is_copy(ty.args[0]))
+        or (ty.name == "tuple" and all(is_copy(a) for a in ty.args))
+    )
 
 
 def arg(ty: RType, i: int = 0) -> RType:
