@@ -321,7 +321,10 @@ def stmt_lines(s: ir.RStmt, item: str) -> list[str]:
 
 
 def _if(s: ir.IfS, item: str) -> list[str]:
-    lines = [f"if {head(s.cond)} {{", *_body(s.then, item), "}"]
+    condition = head(s.cond)
+    if s.binding is not None:
+        condition = f"let {pat(s.binding)} = {condition}"
+    lines = [f"if {condition} {{", *_body(s.then, item), "}"]
     if s.other is None:
         return lines
     if len(s.other) == 1 and isinstance(s.other[0], ir.IfS):

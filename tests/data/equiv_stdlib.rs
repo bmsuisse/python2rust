@@ -18,20 +18,8 @@ pub fn year_of(s: String) -> String {
         "(\\d{4})-(\\d{2})".to_string().as_str(),
         s.clone().as_str(),
     ));
-    if m.is_some() {
-        return format!(
-            "{}{}",
-            format!(
-                "{}{}",
-                m.as_ref()
-                    .expect("AttributeError: 'NoneType' object has no attribute 'group'")
-                    .group(1),
-                "/"
-            ),
-            m.as_ref()
-                .expect("AttributeError: 'NoneType' object has no attribute 'group'")
-                .group(2)
-        );
+    if let Some(m) = m.clone() {
+        return format!("{}{}", format!("{}{}", m.group(1), "/"), m.group(2));
     }
     "none".to_string()
 }

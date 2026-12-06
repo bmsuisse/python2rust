@@ -561,8 +561,8 @@ pub fn operands(
 
 pub fn or_chain(a: i64, b: i64, c: i64) -> i64 {
     {
-        let tmp_288_11: i64 = if a != 0 { a } else { b };
-        if tmp_288_11 != 0 { tmp_288_11 } else { c }
+        let tmp_290_11: i64 = if a != 0 { a } else { b };
+        if tmp_290_11 != 0 { tmp_290_11 } else { c }
     }
 }
 
@@ -602,4 +602,61 @@ pub fn del_key(
     let mut e: IndexMap<String, i64> = d.borrow().clone();
     e.shift_remove(&k).expect("KeyError");
     rt::Shared::new(e)
+}
+
+pub fn delimiter_lengths(
+    start: Option<String>,
+    words: rt::Shared<Vec<String>>,
+) -> rt::Shared<Vec<i64>> {
+    let mut tag: Option<String> = start.clone();
+    let mut lengths: Vec<i64> = Vec::new();
+    let mut tmp1 = 0;
+    while tmp1 < words.borrow().len() {
+        let word = words.borrow()[tmp1].clone();
+        tmp1 += 1;
+        if tag.is_some() {
+            if word.as_str() == tag.clone().expect("checked non-None").as_str() {
+                lengths.push(tag.clone().expect("checked non-None").chars().count() as i64);
+                tag = None;
+                continue;
+            }
+            lengths.push(tag.clone().expect("checked non-None").chars().count() as i64);
+        } else {
+            tag = Some(word.clone());
+        }
+    }
+    rt::Shared::new(lengths)
+}
+
+pub fn regex_year(text: String) -> String {
+    let found: Option<rt::re::Match> = rt::or_panic(rt::re::search(
+        "(\\d{4})-\\d{2}".to_string().as_str(),
+        text.clone().as_str(),
+    ));
+    let mut year: String = "".to_string();
+    if let Some(found) = found.clone() {
+        year = found.group(1);
+    }
+    year
+}
+
+pub fn decode_base64(text: String) -> String {
+    let res1: Result<(), rt::PyError> = 'try1: {
+        return String::from_utf8(match rt::b64::decode(text.as_bytes().to_vec().as_slice()) {
+            Ok(v) => v,
+            Err(e) => break 'try1 Err(e),
+        })
+        .expect("UnicodeDecodeError: invalid utf-8");
+        Ok(())
+    };
+    match res1 {
+        Ok(()) => {}
+        Err(err1_0) if err1_0.is_a(&rt::kinds::VALUE_ERROR) => {
+            return "bad".to_string();
+        }
+        Err(e1) => {
+            panic!("unhandled exception: {}", e1);
+        }
+    }
+    unreachable!("decode_base64: the body ended without a return");
 }

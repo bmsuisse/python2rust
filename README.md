@@ -16,7 +16,7 @@ to an agent as a precise, machine-readable task.
 
 </div>
 
-> **Alpha, work in progress, not yet on PyPI.** Pydantic models, dataclasses, enums, typed functions, exceptions
+> **Alpha, available on PyPI.** Pydantic models, dataclasses, enums, typed functions, exceptions
 > (`try`/`except`/`raise`), basic `async`/`await` and multi-module projects (a directory becomes one crate)
 > translate, with `utoipa` schemas, source maps and a checked-output runtime crate. Classes, generators, decorators,
 > most of the async library (`gather`, tasks, locks) and most third-party libraries are still explicit `todo!()`s

@@ -186,8 +186,19 @@ pub fn str_slice(s: &str, start: Option<i64>, stop: Option<i64>) -> String {
 }
 
 pub fn str_index(s: &str, i: i64) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    chars[idx_in(i, chars.len(), "string")].to_string()
+    str_item(s, i).unwrap_or_else(|| panic!("IndexError: string index out of range")).to_string()
+}
+
+fn str_item(s: &str, i: i64) -> Option<char> {
+    let offset = usize::try_from(if i < 0 { i.unsigned_abs() - 1 } else { i as u64 }).ok()?;
+    if s.is_ascii() {
+        let index = if i < 0 { s.len().checked_sub(offset.checked_add(1)?)? } else { offset };
+        s.as_bytes().get(index).map(|&c| c as char)
+    } else if i < 0 {
+        s.chars().nth_back(offset)
+    } else {
+        s.chars().nth(offset)
+    }
 }
 
 /// Index (in characters) of the first occurrence of `sub`, or -1.
@@ -529,8 +540,9 @@ fn try_idx_in(i: i64, len: usize, message: &'static str) -> Result<usize, PyErro
 }
 
 pub fn try_str_item(s: &str, i: i64) -> Result<String, PyError> {
-    let chars: Vec<char> = s.chars().collect();
-    Ok(chars[try_idx_in(i, chars.len(), "string index out of range")?].to_string())
+    str_item(s, i)
+        .map(|c| c.to_string())
+        .ok_or_else(|| PyError::new(&kinds::INDEX_ERROR, "string index out of range"))
 }
 
 pub fn try_floordiv(a: i64, b: i64) -> Result<i64, PyError> {
@@ -970,16 +982,54 @@ pub mod b64 {
         base64::engine::general_purpose::URL_SAFE.encode(data).into_bytes()
     }
 
+    // Python's default decoder skips non-alphabet bytes and stops at a padded quantum.
+    fn permissive_decode(data: &[u8], urlsafe: bool) -> Result<Vec<u8>, PyError> {
+        let mut output = Vec::new();
+        let mut bits = 0u32;
+        let mut count = 0usize;
+        let mut padding = 0usize;
+        for &byte in data {
+            let value = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                b'-' if urlsafe => 62,
+                b'_' if urlsafe => 63,
+                b'=' => {
+                    padding += 1;
+                    if (count == 2 && padding >= 2) || count == 3 {
+                        return Ok(output);
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            padding = 0;
+            bits = (bits << 6) | u32::from(value);
+            count += 1;
+            if count >= 2 {
+                output.push((bits >> (2 * (4 - count))) as u8);
+            }
+            if count == 4 {
+                bits = 0;
+                count = 0;
+            }
+        }
+        if count == 0 {
+            Ok(output)
+        } else {
+            Err(PyError::new(&kinds::VALUE_ERROR, "Incorrect padding".to_string()))
+        }
+    }
+
     pub fn decode(data: &[u8]) -> Result<Vec<u8>, PyError> {
-        base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|e| PyError::new(&kinds::VALUE_ERROR, e.to_string()))
+        permissive_decode(data, false)
     }
 
     pub fn urlsafe_decode(data: &[u8]) -> Result<Vec<u8>, PyError> {
-        base64::engine::general_purpose::URL_SAFE
-            .decode(data)
-            .map_err(|e| PyError::new(&kinds::VALUE_ERROR, e.to_string()))
+        permissive_decode(data, true)
     }
 }
 
@@ -1703,7 +1753,22 @@ mod b64_tests {
         assert_eq!(b64::encode(b"hello?>"), b"aGVsbG8/Pg==");
         assert_eq!(b64::urlsafe_encode(b"hello?>"), b"aGVsbG8_Pg==");
         assert_eq!(b64::decode(b"aGVsbG8/Pg==").unwrap(), b"hello?>");
-        assert!(b64::decode(b"!!").is_err());
+        assert_eq!(b64::decode(b"!!").unwrap(), b"");
+        for (input, expected) in [
+            (b"=Y!Q===ignored".as_slice(), b"a".as_slice()),
+            (b"YR==".as_slice(), b"a".as_slice()),
+            (b"Y=Q==".as_slice(), b"a".as_slice()),
+            (b"YW=Jj".as_slice(), b"abc".as_slice()),
+            (b"//8=".as_slice(), &[255, 255][..]),
+        ] {
+            assert_eq!(b64::decode(input).unwrap(), expected);
+        }
+        for input in [b"Y".as_slice(), b"YQ", b"YQ=", b"YWJ"] {
+            assert!(b64::decode(input).is_err());
+        }
+        assert_eq!(b64::urlsafe_decode(b"__8=").unwrap(), [255, 255]);
+        assert_eq!(b64::urlsafe_decode(b"//8=").unwrap(), [255, 255]);
+        assert!(b64::decode(b"__8=").is_err());
     }
 }
 
@@ -2001,6 +2066,27 @@ mod tests {
     fn negative_indices_resolve_from_the_end() {
         assert_eq!(idx(-1, 3), 2);
         assert_eq!(idx(0, 3), 0);
+    }
+
+    #[test]
+    fn string_indices_handle_unicode_and_bounds() {
+        for text in ["", "abc", "aé🦀e\u{301}"] {
+            let chars: Vec<char> = text.chars().collect();
+            for i in -(chars.len() as i64)..chars.len() as i64 {
+                let expected = chars[idx_in(i, chars.len(), "string")].to_string();
+                assert_eq!(str_index(text, i), expected);
+                assert_eq!(try_str_item(text, i).unwrap(), expected);
+            }
+            for i in [i64::MIN, -(chars.len() as i64) - 1, chars.len() as i64, i64::MAX] {
+                let error = try_str_item(text, i).unwrap_err();
+                assert_eq!(error.kind.name, "IndexError");
+                assert_eq!(error.message, "string index out of range");
+                let panic = std::panic::catch_unwind(|| str_index(text, i)).unwrap_err();
+                let message = panic.downcast_ref::<String>().map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied());
+                assert_eq!(message, Some("IndexError: string index out of range"));
+            }
+        }
     }
 
     #[test]

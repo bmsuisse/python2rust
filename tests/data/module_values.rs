@@ -27,11 +27,8 @@ pub const LIMIT: i64 = rt::mul(2, 5);
 
 pub fn year(s: String) -> String {
     let m: Option<rt::re::Match> = (&*DATE).search(s.as_str());
-    if m.is_some() {
-        return m
-            .as_ref()
-            .expect("AttributeError: 'NoneType' object has no attribute 'group'")
-            .group(1);
+    if let Some(m) = m.clone() {
+        return m.group(1);
     }
     "".to_string()
 }
