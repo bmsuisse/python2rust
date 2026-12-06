@@ -1,6 +1,8 @@
 """Pure functions whose Rust translation must give the same answers as Python."""
 
+import base64
 import math
+import re
 
 
 def fib(n: int) -> int:
@@ -312,3 +314,34 @@ def del_key(d: dict[str, int], k: str) -> dict[str, int]:
     e = d.copy()
     del e[k]
     return e
+
+
+def delimiter_lengths(start: str | None, words: list[str]) -> list[int]:
+    tag = start
+    lengths: list[int] = []
+    for word in words:
+        if tag is not None:
+            if word == tag:
+                lengths.append(len(tag))
+                tag = None
+                continue
+            lengths.append(len(tag))
+        else:
+            tag = word
+    return lengths
+
+
+def regex_year(text: str) -> str:
+    found = re.search(r"(\d{4})-\d{2}", text)
+    year = ""
+    if found:
+        year = found.group(1)
+    return year
+
+
+
+def decode_base64(text: str) -> str:
+    try:
+        return base64.b64decode(text).decode()
+    except ValueError:
+        return "bad"

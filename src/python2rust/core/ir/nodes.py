@@ -299,6 +299,7 @@ class IfS(Node):
     cond: RExpr
     then: list[RStmt]
     other: list[RStmt] | None = None
+    binding: Pat | None = None
 
 
 @dataclass

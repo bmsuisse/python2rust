@@ -209,6 +209,12 @@ class ExprLowerer(Lowerer):
     def expr_BinOp(self, node: ast.BinOp) -> ir.RExpr:
         a, b = self.expr(node.left), self.expr(node.right)
         op = type(node.op)
+        if (
+            op is ast.BitOr
+            and isinstance(node.left, (ast.Dict, ast.DictComp))
+            and peel(a.ty).name == peel(b.ty).name == MAP
+        ):
+            return self._merge_dict_items([(None, a), (None, b)], node)
         special = self._seq_op(node, op, a, b)
         if special:
             return special
@@ -508,7 +514,7 @@ class ExprLowerer(Lowerer):
 
     def expr_Dict(self, node: ast.Dict) -> ir.RExpr:
         if any(k is None for k in node.keys):
-            raise Unsupported("PY2RS034", "dict unpacking **x in a literal", node)
+            return self._dict_unpack(node)
         keys, kt = self._elements([k for k in node.keys if k is not None])
         vals, vt = self._elements(node.values)
         if not keys:
@@ -519,12 +525,94 @@ class ExprLowerer(Lowerer):
         )
         return ir.Call(func=ir.Path(path=f"{MAP}::from"), args=[pairs], ty=T(MAP, kt, vt))
 
+    def _dict_unpack(self, node: ast.Dict) -> ir.RExpr:
+        items = [
+            (key, value)
+            for key, value in zip(node.keys, node.values, strict=True)
+            if key is not None or not (isinstance(value, ast.Dict) and not value.keys)
+        ]
+        if all(key is not None for key, _ in items):
+            literal = ast.Dict(keys=[key for key, _ in items], values=[value for _, value in items])
+            return self.expr_Dict(ast.copy_location(literal, node))
+        entries = [
+            (self.expr(key) if key is not None else None, self.expr(value)) for key, value in items
+        ]
+        return self._merge_dict_items(entries, node)
+
+    def _merge_dict_items(
+        self, entries: list[tuple[ir.RExpr | None, ir.RExpr]], node: ast.expr
+    ) -> ir.RExpr:
+        mappings = [peel(value.ty) for key, value in entries if key is None]
+        ty = mappings[0]
+        if (
+            ty.name != MAP
+            or not ty.known
+            or arg(ty) not in (STR, INT, BOOL)
+            or any(other != ty for other in mappings)
+        ):
+            raise Unsupported(
+                "PY2RS034", "dict merge needs one known map type with scalar keys", node
+            )
+
+        def staged(expr: ir.RExpr, stored: RType) -> ir.RExpr:
+            if not any(isinstance(part, ir.Borrow) for part in ir.walk(expr)):
+                return expr
+            # Drop temporary guards before evaluating the next Python operand.
+            return ir.BlockX(
+                stmts=[ir.Let(ir.PVar("item"), stored, expr)],
+                tail=ir.Var(name="item", ty=stored),
+                ty=stored,
+            )
+
+        if len(entries) == 1:
+            return staged(ir.CloneX(operand=entries[0][1], ty=ty), ty)
+        key_ty, value_ty = ty.args
+        iterator_ty = T("Iter", T("tuple", key_ty, value_ty))
+        sources: list[ir.RExpr] = []
+        for key, value in entries:
+            if key is None:
+                snapshot = ir.CloneX(operand=value, ty=ty)
+                sources.append(ir.method(staged(snapshot, ty), "into_iter", ty=iterator_ty))
+                continue
+            if key_ty != peel(key.ty) or (
+                value_ty != VALUE and not compatible(value_ty, peel(value.ty))
+            ):
+                raise Unsupported(
+                    "PY2RS034", "dict item does not match the unpacked map type", node
+                )
+            pair = ir.TupleX(
+                elems=[
+                    staged(self.coerce(key, key_ty), key_ty),
+                    staged(self.coerce(value, value_ty), value_ty),
+                ],
+                ty=T("tuple", key_ty, value_ty),
+            )
+            sources.append(
+                ir.Call(func=ir.Path(path="std::iter::once"), args=[pair], ty=iterator_ty)
+            )
+        ordered = sources[0]
+        for source in sources[1:]:
+            ordered = ir.method(ordered, "chain", source, ty=iterator_ty)
+        return ir.method(ordered, "collect", ty=ty, turbofish=ty)
+
     def expr_Subscript(self, node: ast.Subscript) -> ir.RExpr:
         base = self.expr(node.value)
         if isinstance(node.slice, ast.Slice):
             return self._slice(node, base, node.slice)
         index = self.expr(node.slice)
         tb, ti = peel(base.ty), peel(index.ty)
+        model = self.ctx.model_by_rust(tb.name)
+        if (
+            model is not None
+            and model.source == "typeddict"
+            and isinstance(node.ctx, ast.Load)
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)
+        ):
+            field = model.fields.get(node.slice.value)
+            if field is not None and field.default is None and field.ty.known:
+                return ir.Attr(base=base, name=field.rust, ty=field.ty)
+            raise Unsupported("PY2RS019", "indexing a TypedDict key that may be absent", node)
         if tb.name == MAP and self.catches("KeyError"):
             found = ir.method(ir.method(base, "get", self.ref_of(index)), "cloned")
             absent = ir.Closure(params=[], body=ir.rt("key_error", ir.Ref(operand=ir.dup(index))))

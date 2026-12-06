@@ -11,3 +11,15 @@ pub fn length(mut name: Option<String>) -> i64 {
     todo!("python2rust t74306b4c PY2RS019: len() of Option<String> at neg_optional_narrowing.py:6");
     unreachable!("length: the body ended without a return");
 }
+
+pub fn read_after_reset(mut name: Option<String>, reset: bool) -> i64 {
+    if name.is_some() {
+        if reset {
+            name = None;
+        }
+        todo!(
+            "python2rust tffde3a8d PY2RS019: len() of Option<String> at neg_optional_narrowing.py:13"
+        );
+    }
+    0
+}

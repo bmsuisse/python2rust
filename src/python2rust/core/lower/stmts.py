@@ -50,16 +50,76 @@ def _root(node: ast.expr) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 
+def _keeps_non_null(body: list[ast.stmt], name: str, *, allow_terminal_reset: bool = True) -> bool:
+    for index, stmt in enumerate(body):
+        if (
+            allow_terminal_reset
+            and index == len(body) - 2
+            and isinstance(body[-1], (ast.Break, ast.Continue))
+            and isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+            and stmt.targets[0].id == name
+            and isinstance(stmt.value, ast.Constant)
+            and stmt.value.value is None
+        ):
+            continue  # No subsequent read on this path before the guard runs again.
+        if isinstance(stmt, ast.If):
+            nodes = ast.walk(stmt.test)
+            if not (
+                _keeps_non_null(stmt.body, name, allow_terminal_reset=allow_terminal_reset)
+                and _keeps_non_null(stmt.orelse, name, allow_terminal_reset=allow_terminal_reset)
+            ):
+                return False
+        else:
+            nodes = ast.walk(stmt)
+        for node in nodes:
+            if (
+                isinstance(node, ast.Name)
+                and node.id == name
+                and not isinstance(node.ctx, ast.Load)
+            ):
+                return False
+            if isinstance(node, (ast.Lambda, ast.GeneratorExp, ast.Global, ast.Nonlocal)):
+                return False
+            if (
+                isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar))
+                and node.name == name
+            ):
+                return False
+            if isinstance(node, ast.MatchMapping) and node.rest == name:
+                return False
+            if (
+                isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == name
+            ):
+                return False
+            if isinstance(node, ast.alias) and (node.asname or node.name.split(".")[0]) in (
+                name,
+                "*",
+            ):
+                return False
+    return True
+
+
 class StmtLowerer(ExceptionLowerer):
     def __init__(self, *a, **kw) -> None:
         super().__init__(*a, **kw)
         self.hoisted: dict[str, Var] = {}
         self.leaky: set[str] = set()
-        self.reassigned: set[str] = set()  # names bound more than once (no type narrowing)
+        self.reassigned: set[str] = set()  # names bound more than once
+        self.non_null: dict[str, Var] = {}
         self._tmp = 0
 
     # -- blocks ---------------------------------------------------------------------------
     def block(self, stmts: list[ast.stmt], tail: bool = False, after: int = 0) -> list[ir.RStmt]:
+        before = self.non_null
+        try:
+            return self._block(stmts, tail, after)
+        finally:
+            self.non_null = before
+
+    def _block(self, stmts: list[ast.stmt], tail: bool, after: int) -> list[ir.RStmt]:
         out: list[ir.RStmt] = []
         prev = after
         for i, s in enumerate(stmts):
@@ -82,7 +142,25 @@ class StmtLowerer(ExceptionLowerer):
                 if st.span is None:
                     st.span = self.sp(s)
             out += made
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and i + 1 < len(stmts):
+                self._narrow_assignment(s.targets[0], made, stmts[i + 1 :])
         return out
+
+    def _narrow_assignment(
+        self, target: ast.expr, lowered: list[ir.RStmt], following: list[ast.stmt]
+    ) -> None:
+        if not isinstance(target, ast.Name):
+            return
+        match lowered:
+            case [ir.Assign(lhs=ir.Var(ty=ty), rhs=ir.Call(func=ir.Path(path="Some")))]:
+                var = self.lookup(target.id)
+                if (
+                    var is not None
+                    and ty.name == "Option"
+                    and arg(ty) in (STR, INT, FLOAT, BOOL)
+                    and _keeps_non_null(following, target.id)
+                ):
+                    self.non_null = {**self.non_null, target.id: var}
 
     def _failed(
         self, s: ast.stmt, code: str, construct: str, node: ast.AST | None, hint: str | None
@@ -452,8 +530,10 @@ class StmtLowerer(ExceptionLowerer):
     def _lets(self, binds: list[tuple[str, ast.expr]]) -> list[ir.RStmt]:
         return [st for name, value in binds for st in self.bind(name, self.expr(value))]
 
-    def _narrowable(self, test: ast.expr, op: type) -> tuple[str, Var] | None:
-        """`x is None` / `x is not None` where x is an Option local that is never reassigned."""
+    def _narrowable(
+        self, test: ast.expr, op: type, *, scoped: bool = False
+    ) -> tuple[str, Var] | None:
+        """Find a simple None comparison on a local Option."""
         if not (
             isinstance(test, ast.Compare)
             and len(test.ops) == 1
@@ -464,7 +544,11 @@ class StmtLowerer(ExceptionLowerer):
         ):
             return None
         var = self.lookup(test.left.id)
-        if var is None or var.ty.name != "Option" or test.left.id in self.reassigned:
+        if (
+            var is None
+            or var.ty.name != "Option"
+            or (not scoped and test.left.id in self.reassigned)
+        ):
             return None
         return test.left.id, var
 
@@ -497,9 +581,61 @@ class StmtLowerer(ExceptionLowerer):
         binds, test = self._hoist(s.test, True, s)
         return [*self._lets(binds), self._if_chain(s, test)]
 
+    def expr_Name(self, node: ast.Name) -> ir.RExpr:
+        value = super().expr_Name(node)
+        var = self.non_null.get(node.id)
+        if var is not None and self.lookup(node.id) is var:
+            return expect(ir.CloneX(operand=value, ty=var.ty), "checked non-None", arg(var.ty))
+        return value
+
+    def _if_body(self, s: ast.If, test: ast.expr) -> list[ir.RStmt]:
+        found = self._narrowable(test, ast.IsNot, scoped=True)
+        if found is None:
+            return self.scoped(s.body, s.lineno)
+        name, var = found
+        if arg(var.ty) not in (STR, INT, FLOAT, BOOL) or not _keeps_non_null(s.body, name):
+            return self.scoped(s.body, s.lineno)
+        before = self.non_null
+        self.non_null = {**before, name: var}
+        try:
+            return self.scoped(s.body, s.lineno)
+        finally:
+            self.non_null = before
+
+    def _regex_guard(
+        self, s: ast.If, test: ast.expr
+    ) -> tuple[ir.RExpr, ir.Pat, list[ir.RStmt]] | None:
+        if not isinstance(test, ast.Name):
+            return None
+        name = test.id
+        var = self.lookup(name)
+        match_ty = T("rt::re::Match")
+        if var is None or var.ty != T("Option", match_ty):
+            return None
+        if not _keeps_non_null(s.body, name, allow_terminal_reset=False):
+            return None
+        if not any(
+            isinstance(node, ast.Name) and node.id == name
+            for stmt in s.body
+            for node in ast.walk(stmt)
+        ):
+            return None
+        self.push()
+        try:
+            bound = self.var(self.declare(name, match_ty))
+            body = self.block(s.body, after=s.lineno)
+        finally:
+            self.pop()
+        subject = ir.CloneX(operand=self.var(var), ty=var.ty)
+        binding = ir.PExpr(ir.Call(func=ir.Path(path="Some"), args=[bound]))
+        return subject, binding, body
+
     def _if_chain(self, s: ast.If, test: ast.expr) -> ir.IfS:
-        cond = self.cond(test)
-        then = self.scoped(s.body, s.lineno)
+        guard = self._regex_guard(s, test)
+        if guard is None:
+            cond, binding, then = self.cond(test), None, self._if_body(s, test)
+        else:
+            cond, binding, then = guard
         other: list[ir.RStmt] | None = None
         if len(s.orelse) == 1 and isinstance(s.orelse[0], ast.If):
             nested = s.orelse[0]
@@ -507,7 +643,7 @@ class StmtLowerer(ExceptionLowerer):
             other[0].span = self.sp(nested)
         elif s.orelse:
             other = self.scoped(s.orelse, s.body[-1].end_lineno or s.lineno)
-        return ir.IfS(cond, then, other)
+        return ir.IfS(cond, then, other, binding)
 
     def st_While(self, s: ast.While) -> list[ir.RStmt]:
         if s.orelse:

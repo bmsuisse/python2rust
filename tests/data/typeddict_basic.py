@@ -10,3 +10,7 @@ class Row(TypedDict):
 class Partial(TypedDict, total=False):
     a: int
     b: str
+
+
+def row_fields(row: Row) -> tuple[int, str]:
+    return row["id"], row["name"]

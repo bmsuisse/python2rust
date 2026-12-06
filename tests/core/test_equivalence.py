@@ -30,6 +30,11 @@ OVERFLOW = "OVERFLOW"  # Python returns a bigint, Rust (checked ints) panics: di
 BIG = 2**62
 WORDS = ["pear", "fig", "apple", "kiwi", "plum", "date", "lime"]
 CASES: list[tuple[str, list[Any], Any]] = [  # (function, python args, expected override or None)
+    ("decode_base64", ["Y!Q=="], "a"), ("decode_base64", ["!!"], ""), ("decode_base64", ["YQ"], "bad"),
+    ("regex_year", ["on 2024-05"], "2024"), ("regex_year", ["nothing"], ""),
+    ("delimiter_lengths", [None, []], []),
+    ("delimiter_lengths", ["", ["", "é", "x", "é"]], [0, 1, 1]),
+    ("delimiter_lengths", [None, ["🦀", "x", "🦀", "漢"]], [1, 1]),
     ("fib", [10], 55), ("fib", [0], 0), ("fib", [1], 1), ("fib", [50], 12586269025), ("fib", [91], None), ("fib", [92], OVERFLOW), ("fib", [93], OVERFLOW),
     ("swap_sum", [3, 4], None), ("swap_sum", [-3, 7], None),
     ("floor_ops", [7, 2], [3, 1]), ("floor_ops", [-7, 2], [-4, 1]), ("floor_ops", [7, -2], [-4, -1]),
@@ -246,7 +251,7 @@ STDLIB_CASES: list[tuple[str, list[Any], Any]] = [
     ("digest", ["abc"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
     ("md5", ["abc"], "900150983cd24fb0d6963f7d28e17f72"), ("digest", ["héllo"], None),
     ("b64", ["hello?>"], "aGVsbG8/Pg=="), ("unb64", ["aGVsbG8/Pg=="], "hello?>"),
-    ("safe_unb64", ["aGVsbG8/Pg=="], "hello?>"), ("safe_unb64", ["!!"], "bad"),
+    ("safe_unb64", ["aGVsbG8/Pg=="], "hello?>"), ("safe_unb64", ["!!"], ""), ("safe_unb64", ["YQ"], "bad"),
     ("uid_len", [], 36), ("clock_moves", [], True), ("noisy", [7], 7),
 ]  # fmt: skip
 VALUE_CASES: list[tuple[str, list[Any], Any]] = [
