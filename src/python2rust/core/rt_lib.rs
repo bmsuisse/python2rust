@@ -157,7 +157,7 @@ pub fn idx(i: i64, len: usize) -> usize {
     idx_in(i, len, "list")
 }
 
-/// `idx` for another sequence type: CPython says "<what> index out of range".
+/// `idx` for another sequence type: CPython says "`<what>` index out of range".
 pub fn idx_in(i: i64, len: usize, what: &str) -> usize {
     let j = if i < 0 { i + len as i64 } else { i };
     if j < 0 || j >= len as i64 {
@@ -181,8 +181,24 @@ pub fn list_slice<T: Clone>(xs: &[T], start: Option<i64>, stop: Option<i64>) -> 
 
 /// Slice by characters (not bytes), clamping like Python.
 pub fn str_slice(s: &str, start: Option<i64>, stop: Option<i64>) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    list_slice(&chars, start, stop).into_iter().collect()
+    if s.is_ascii() {
+        let n = s.len() as i64;
+        let (a, b) = (bound(start, n, 0) as usize, bound(stop, n, n) as usize);
+        return if a >= b { String::new() } else { s[a..b].to_string() };
+    }
+    let n = s.chars().count() as i64;
+    let (a, b) = (bound(start, n, 0) as usize, bound(stop, n, n) as usize);
+    if a >= b {
+        return String::new();
+    }
+    let mut indices = s.char_indices();
+    let byte_start = indices.nth(a).map_or(s.len(), |(i, _)| i);
+    let byte_end = if b as i64 >= n {
+        s.len()
+    } else {
+        indices.nth(b - a - 1).map_or(s.len(), |(i, _)| i)
+    };
+    s[byte_start..byte_end].to_string()
 }
 
 pub fn str_index(s: &str, i: i64) -> String {
@@ -208,8 +224,10 @@ pub fn str_find(s: &str, sub: &str) -> i64 {
 
 /// Python repr() of a str: single quotes unless the text contains ' and no ".
 pub fn repr_str(s: &str) -> String {
+    use std::fmt::Write as _;
     let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-    let mut out = String::from(quote);
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(quote);
     for c in s.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
@@ -220,7 +238,9 @@ pub fn repr_str(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 32 || c as u32 == 127 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 32 || c as u32 == 127 => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -557,11 +577,42 @@ pub fn try_str_item(s: &str, i: i64) -> Result<String, PyError> {
         .ok_or_else(|| PyError::new(&kinds::INDEX_ERROR, "string index out of range"))
 }
 
+pub fn try_add(a: i64, b: i64) -> Result<i64, PyError> {
+    a.checked_add(b)
+        .ok_or_else(|| PyError::new(&kinds::OVERFLOW_ERROR, "integer result does not fit in i64"))
+}
+
+pub fn try_sub(a: i64, b: i64) -> Result<i64, PyError> {
+    a.checked_sub(b)
+        .ok_or_else(|| PyError::new(&kinds::OVERFLOW_ERROR, "integer result does not fit in i64"))
+}
+
+pub fn try_mul(a: i64, b: i64) -> Result<i64, PyError> {
+    a.checked_mul(b)
+        .ok_or_else(|| PyError::new(&kinds::OVERFLOW_ERROR, "integer result does not fit in i64"))
+}
+
+pub fn try_neg(a: i64) -> Result<i64, PyError> {
+    a.checked_neg()
+        .ok_or_else(|| PyError::new(&kinds::OVERFLOW_ERROR, "integer result does not fit in i64"))
+}
+
+pub fn try_pow(a: i64, b: i64) -> Result<i64, PyError> {
+    let exp = u32::try_from(b)
+        .map_err(|_| PyError::new(&kinds::OVERFLOW_ERROR, "exponent out of range"))?;
+    a.checked_pow(exp)
+        .ok_or_else(|| PyError::new(&kinds::OVERFLOW_ERROR, "integer result does not fit in i64"))
+}
+
 pub fn try_floordiv(a: i64, b: i64) -> Result<i64, PyError> {
     if b == 0 {
         return Err(PyError::new(&kinds::ZERO_DIVISION_ERROR, "division by zero"));
     }
-    Ok(floordiv(a, b))
+    let Some(q) = a.checked_div(b) else {
+        return Err(PyError::new(&kinds::OVERFLOW_ERROR, "integer result does not fit in i64"));
+    };
+    let r = a % b;
+    Ok(if r != 0 && ((r < 0) != (b < 0)) { q - 1 } else { q })
 }
 
 pub fn try_floormod(a: i64, b: i64) -> Result<i64, PyError> {
@@ -664,6 +715,7 @@ pub fn json_loads(s: &str) -> Result<serde_json::Value, PyError> {
 }
 
 fn json_string(s: &str, out: &mut String) {
+    use std::fmt::Write as _;
     out.push('"');
     for c in s.chars() {
         match c {
@@ -677,7 +729,7 @@ fn json_string(s: &str, out: &mut String) {
             c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
                 let mut units = [0u16; 2];
                 for u in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{:04x}", u));
+                    let _ = write!(out, "\\u{u:04x}");
                 }
             }
             c => out.push(c),
@@ -774,6 +826,8 @@ pub mod re {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
+    const MAX_CACHE_ENTRIES: usize = 256;
+
     thread_local! {
         static CACHE: RefCell<HashMap<String, regex::Regex>> = RefCell::new(HashMap::new());
     }
@@ -785,7 +839,11 @@ pub mod re {
             }
             let re = regex::Regex::new(pattern)
                 .map_err(|e| PyError::new(&kinds::RE_ERROR, e.to_string()))?;
-            cache.borrow_mut().insert(pattern.to_string(), re.clone());
+            let mut map = cache.borrow_mut();
+            if map.len() >= MAX_CACHE_ENTRIES {
+                map.clear();
+            }
+            map.insert(pattern.to_string(), re.clone());
             Ok(re)
         })
     }
@@ -1130,8 +1188,27 @@ impl<T> Shared<T> {
     pub fn borrow_mut(&self) -> std::cell::RefMut<'_, T> {
         self.0.borrow_mut()
     }
+    pub fn try_borrow(&self) -> Option<std::cell::Ref<'_, T>> {
+        self.0.try_borrow().ok()
+    }
+    pub fn try_borrow_mut(&self) -> Option<std::cell::RefMut<'_, T>> {
+        self.0.try_borrow_mut().ok()
+    }
     pub fn ptr_eq(&self, other: &Self) -> bool {
         std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+    pub fn strong_count(&self) -> usize {
+        std::rc::Rc::strong_count(&self.0)
+    }
+    /// Unwrap the inner value without cloning when uniquely owned, else clone it.
+    pub fn into_inner(self) -> T
+    where
+        T: Clone,
+    {
+        match std::rc::Rc::try_unwrap(self.0) {
+            Ok(cell) => cell.into_inner(),
+            Err(rc) => rc.borrow().clone(),
+        }
     }
 }
 
@@ -1141,13 +1218,70 @@ impl<T> Shared<T> {
         Shared(std::sync::Arc::new(std::sync::RwLock::new(value)))
     }
     pub fn borrow(&self) -> std::sync::RwLockReadGuard<'_, T> {
-        self.0.read().expect("poisoned Shared")
+        self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     pub fn borrow_mut(&self) -> std::sync::RwLockWriteGuard<'_, T> {
-        self.0.write().expect("poisoned Shared")
+        self.0.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn try_borrow(&self) -> Option<std::sync::RwLockReadGuard<'_, T>> {
+        match self.0.try_read() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+    pub fn try_borrow_mut(&self) -> Option<std::sync::RwLockWriteGuard<'_, T>> {
+        match self.0.try_write() {
+            Ok(g) => Some(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
     pub fn ptr_eq(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+    pub fn strong_count(&self) -> usize {
+        std::sync::Arc::strong_count(&self.0)
+    }
+    /// Unwrap the inner value without cloning when uniquely owned, else clone it.
+    pub fn into_inner(self) -> T
+    where
+        T: Clone,
+    {
+        match std::sync::Arc::try_unwrap(self.0) {
+            Ok(lock) => lock.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner),
+            Err(arc) => arc.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),
+        }
+    }
+}
+
+impl<T> Shared<T> {
+    /// Clone the inner value out (useful at public API boundaries when removing `Shared<T>`).
+    pub fn clone_inner(&self) -> T
+    where
+        T: Clone,
+    {
+        self.borrow().clone()
+    }
+
+    /// Borrow immutably for the duration of `f` (ensures the guard is dropped before any `.await`).
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let guard = self.borrow();
+        f(&guard)
+    }
+
+    /// Borrow mutably for the duration of `f` (ensures the guard is dropped before any `.await`).
+    pub fn with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut guard = self.borrow_mut();
+        f(&mut guard)
+    }
+}
+
+impl<T: Eq> Eq for Shared<T> {}
+
+impl<T: std::fmt::Display> std::fmt::Display for Shared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&*self.borrow(), f)
     }
 }
 
@@ -1301,10 +1435,18 @@ pub fn capitalize(s: &str) -> String {
     }
 }
 
-/// `round(x, n)` for floats: correctly rounded (ties to even) on the exact binary value.
+/// `round(x, n)` for floats: correctly rounded (ties to even) for both positive and negative `n`.
 pub fn round_digits(x: f64, n: i64) -> f64 {
     if !x.is_finite() || n > 323 {
         return x;
+    }
+    if n < 0 {
+        let exp = (-n).min(309) as i32;
+        let factor = 10_f64.powi(exp);
+        if !factor.is_finite() {
+            return 0.0_f64.copysign(x);
+        }
+        return (x / factor).round_ties_even() * factor;
     }
     format!("{x:.*}", n as usize).parse().unwrap_or(x)
 }
@@ -1401,12 +1543,13 @@ pub fn html_escape(s: &str) -> String {
 }
 
 fn percent_encode(s: &str, safe: &str, out: &mut String) {
+    use std::fmt::Write as _;
     for b in s.bytes() {
         let c = b as char;
         if b.is_ascii() && (c.is_ascii_alphanumeric() || "_.-~".contains(c) || safe.contains(c)) {
             out.push(c);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
 }
@@ -1497,12 +1640,21 @@ pub mod pydantic {
     }
 
     fn number(x: f64, rule: &Rule) -> Result<(), String> {
+        use std::cmp::Ordering;
         let bad = |text: &str, bound: f64| Err(format!("Input should be {text} {bound}"));
         match *rule {
-            Rule::Ge(b) if !(x >= b) => bad("greater than or equal to", b),
-            Rule::Gt(b) if !(x > b) => bad("greater than", b),
-            Rule::Le(b) if !(x <= b) => bad("less than or equal to", b),
-            Rule::Lt(b) if !(x < b) => bad("less than", b),
+            Rule::Ge(b) if !matches!(x.partial_cmp(&b), Some(Ordering::Greater | Ordering::Equal)) => {
+                bad("greater than or equal to", b)
+            }
+            Rule::Gt(b) if !matches!(x.partial_cmp(&b), Some(Ordering::Greater)) => {
+                bad("greater than", b)
+            }
+            Rule::Le(b) if !matches!(x.partial_cmp(&b), Some(Ordering::Less | Ordering::Equal)) => {
+                bad("less than or equal to", b)
+            }
+            Rule::Lt(b) if !matches!(x.partial_cmp(&b), Some(Ordering::Less)) => {
+                bad("less than", b)
+            }
             Rule::MultipleOf(b) if !is_multiple(x, b) => bad("a multiple of", b),
             _ => Ok(()),
         }
@@ -1525,7 +1677,7 @@ pub mod pydantic {
                     Some(i) => Ok(i),
                     None => {
                         let f = n.as_f64().ok_or_else(invalid)?;
-                        let fits = f.fract() == 0.0 && f >= -9.223372036854775e18 && f <= 9.223372036854775e18;
+                        let fits = f.fract() == 0.0 && (-9.223_372_036_854_775e18..=9.223_372_036_854_775e18).contains(&f);
                         if fits && n.is_f64() { Ok(f as i64) } else { Err(invalid()) }
                     }
                 },
@@ -1566,8 +1718,8 @@ pub mod pydantic {
             match v {
                 Value::Bool(b) => Ok(b),
                 Value::Number(n) => match n.as_f64() {
-                    Some(x) if x == 0.0 => Ok(false),
-                    Some(x) if x == 1.0 => Ok(true),
+                    Some(0.0) => Ok(false),
+                    Some(1.0) => Ok(true),
                     _ => Err(invalid()),
                 },
                 Value::String(s) => match s.to_ascii_lowercase().as_str() {
@@ -1695,7 +1847,7 @@ fn kind_named(name: &str) -> Option<&'static ExcKind> {
         &BASE_EXCEPTION, &EXCEPTION, &ARITHMETIC_ERROR, &ZERO_DIVISION_ERROR, &OVERFLOW_ERROR,
         &LOOKUP_ERROR, &INDEX_ERROR, &KEY_ERROR, &VALUE_ERROR, &JSON_DECODE_ERROR, &VALIDATION_ERROR, &RE_ERROR, &TYPE_ERROR, &ATTRIBUTE_ERROR,
         &ASSERTION_ERROR, &RUNTIME_ERROR, &NOT_IMPLEMENTED_ERROR, &OS_ERROR, &FILE_NOT_FOUND_ERROR,
-        &TIMEOUT_ERROR, &STOP_ITERATION,
+        &TIMEOUT_ERROR, &STOP_ITERATION, &HTTP_EXCEPTION,
     ]
     .into_iter()
     .find(|k| k.name == name)
@@ -2166,6 +2318,35 @@ mod tests {
         assert_eq!(min_opt(Vec::<i64>::new()), None);
         assert_eq!(max_opt([1, 2]), Some(2));
     }
+
+    #[test]
+    fn shared_ergonomics_and_negative_round_digits_and_try_arith() {
+        let s = Shared::new(vec![1, 2, 3]);
+        assert_eq!(s.strong_count(), 1);
+        assert_eq!(s.with(|v| v.len()), 3);
+        s.with_mut(|v| v.push(4));
+        assert_eq!(s.clone_inner(), vec![1, 2, 3, 4]);
+        let alias = s.clone();
+        assert_eq!(s.strong_count(), 2);
+        assert_eq!(alias.into_inner(), vec![1, 2, 3, 4]);
+        assert_eq!(s.strong_count(), 1);
+        assert_eq!(s.into_inner(), vec![1, 2, 3, 4]);
+
+        assert_eq!(round_digits(1234.0, -2), 1200.0);
+        assert_eq!(round_digits(25.0, -1), 20.0);
+        assert_eq!(round_digits(35.0, -1), 40.0);
+        assert_eq!(round_digits(1.0, -400), 0.0);
+
+        assert!(try_add(i64::MAX, 1).unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+        assert!(try_sub(i64::MIN, 1).unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+        assert!(try_mul(i64::MAX, 2).unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+        assert!(try_neg(i64::MIN).unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+        assert!(try_pow(2, 64).unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+        assert!(try_floordiv(i64::MIN, -1).unwrap_err().is_a(&kinds::OVERFLOW_ERROR));
+
+        assert_eq!(str_slice("abcdef", Some(1), Some(-1)), "bcde");
+        assert_eq!(str_slice("🦀aéb", Some(1), Some(3)), "aé");
+    }
 }
 
 /// FastAPI / Pydantic wire-compatibility helpers: typed `ApiError`, post-parse `Check` trait,
@@ -2262,8 +2443,16 @@ pub mod fastapi {
             Self::new(409, message)
         }
 
+        pub fn method_not_allowed(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(405, message)
+        }
+
         pub fn unprocessable(message: impl Into<Cow<'static, str>>) -> Self {
             Self::new(422, message)
+        }
+
+        pub fn too_many_requests(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(429, message)
         }
 
         pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
@@ -2272,6 +2461,16 @@ pub mod fastapi {
 
         pub fn bad_gateway(message: impl Into<Cow<'static, str>>) -> Self {
             Self::new(502, message)
+        }
+
+        /// Bare HTTP status response without a JSON body.
+        pub const fn status(status: u16) -> Self {
+            Self::Status(status)
+        }
+
+        /// Structured `{"error": "<code>"}` error response.
+        pub const fn code(status: u16, code: &'static str) -> Self {
+            Self::Code { status, code }
         }
 
         /// Generic 500 response: never leaks internal causes to the client.
@@ -2587,6 +2786,196 @@ pub mod fastapi {
         }
         out
     }
+
+    /// Accumulates multiple Pydantic-shaped validation issues so one 422 response reports every
+    /// invalid field together (matching Pydantic v2).
+    #[derive(Debug, Default, Clone)]
+    pub struct ValidationCollector {
+        errors: Vec<Value>,
+    }
+
+    impl ValidationCollector {
+        pub fn new() -> Self {
+            Self { errors: Vec::new() }
+        }
+
+        pub fn push(&mut self, issue: Value) {
+            self.errors.push(issue);
+        }
+
+        pub fn push_opt(&mut self, issue: Option<Value>) {
+            if let Some(err) = issue {
+                self.errors.push(err);
+            }
+        }
+
+        pub fn check_str(&mut self, input: &Value, loc: impl Serialize, min_chars: usize, max_chars: usize) {
+            self.push_opt(str_issue(input, loc, min_chars, max_chars));
+        }
+
+        pub fn check_int(&mut self, input: &Value, loc: impl Serialize, ge: i128, le: i128) -> Option<i128> {
+            match int_issue(input, loc, ge, le) {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    self.errors.push(err);
+                    None
+                }
+            }
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.errors.is_empty()
+        }
+
+        pub fn len(&self) -> usize {
+            self.errors.len()
+        }
+
+        /// Return `Ok(())` when no issues were collected, else `Err(ApiError::Validation(..))`.
+        pub fn finish(self) -> Result<(), ApiError> {
+            if self.errors.is_empty() {
+                Ok(())
+            } else {
+                Err(ApiError::Validation(self.errors))
+            }
+        }
+    }
+
+    /// Typed FastAPI-compatible query-string wrapper (last-value-wins, Pydantic-shaped 422s).
+    #[derive(Debug, Default, Clone, PartialEq, Eq)]
+    pub struct QueryMap {
+        pairs: Vec<(String, String)>,
+    }
+
+    impl QueryMap {
+        pub fn parse(raw: Option<&str>) -> Self {
+            Self { pairs: query_pairs(raw) }
+        }
+
+        pub fn pairs(&self) -> &[(String, String)] {
+            &self.pairs
+        }
+
+        pub fn get(&self, key: &str) -> Option<&str> {
+            self.pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        }
+
+        pub fn required_str(&self, key: &str, min_chars: usize, max_chars: usize) -> Result<String, ApiError> {
+            let Some(val) = self.get(key) else {
+                return Err(ApiError::Validation(vec![missing(["query", key])]));
+            };
+            if let Some(issue) = str_issue(&Value::String(val.to_owned()), ["query", key], min_chars, max_chars) {
+                return Err(ApiError::Validation(vec![issue]));
+            }
+            Ok(val.to_owned())
+        }
+
+        pub fn optional_str(
+            &self,
+            key: &str,
+            min_chars: usize,
+            max_chars: usize,
+        ) -> Result<Option<String>, ApiError> {
+            let Some(val) = self.get(key) else {
+                return Ok(None);
+            };
+            if let Some(issue) = str_issue(&Value::String(val.to_owned()), ["query", key], min_chars, max_chars) {
+                return Err(ApiError::Validation(vec![issue]));
+            }
+            Ok(Some(val.to_owned()))
+        }
+
+        pub fn int(&self, key: &str, default: Option<i128>, ge: i128, le: i128) -> Result<i128, ApiError> {
+            let Some(raw) = self.get(key) else {
+                return default.ok_or_else(|| ApiError::Validation(vec![missing(["query", key])]));
+            };
+            int_issue(&Value::String(raw.to_owned()), ["query", key], ge, le)
+                .map_err(|issue| ApiError::Validation(vec![issue]))
+        }
+
+        pub fn bool(&self, key: &str, default: Option<bool>) -> Result<bool, ApiError> {
+            let Some(raw) = self.get(key) else {
+                return default.ok_or_else(|| ApiError::Validation(vec![missing(["query", key])]));
+            };
+            pydantic_bool(&Value::String(raw.to_owned())).ok_or_else(|| {
+                ApiError::Validation(vec![field_error(
+                    "bool_parsing",
+                    ["query", key],
+                    "Input should be a valid boolean, unable to interpret input",
+                    raw,
+                )])
+            })
+        }
+    }
+
+    #[cfg(feature = "axum")]
+    impl axum::response::IntoResponse for ApiError {
+        fn into_response(self) -> axum::response::Response {
+            let status = axum::http::StatusCode::from_u16(self.status_code())
+                .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            let retry_after = self.retry_after_secs();
+            let mut resp = match self.body_json() {
+                Some(body) => (status, axum::Json(body)).into_response(),
+                None => status.into_response(),
+            };
+            if let Some(secs) = retry_after {
+                resp.headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, axum::http::HeaderValue::from(secs));
+            }
+            resp
+        }
+    }
+
+    /// Axum JSON extractor that deserializes `T` AND runs [`Check::check`], returning FastAPI-shaped
+    /// 422 responses on malformed JSON, type mismatches, or domain validation errors.
+    ///
+    /// Place auth/caller extractors BEFORE `ValidatedJson<T>` in handler signatures so 401/403
+    /// always runs before 422.
+    #[cfg(feature = "axum")]
+    #[derive(Debug, Clone)]
+    pub struct ValidatedJson<T>(pub T);
+
+    #[cfg(feature = "axum")]
+    impl<S, T> axum::extract::FromRequest<S> for ValidatedJson<T>
+    where
+        S: Send + Sync,
+        T: serde::de::DeserializeOwned + Check,
+    {
+        type Rejection = ApiError;
+
+        async fn from_request(
+            req: axum::extract::Request,
+            state: &S,
+        ) -> Result<Self, Self::Rejection> {
+            let axum::Json(value) = axum::Json::<T>::from_request(req, state).await.map_err(|rej| {
+                ApiError::Validation(vec![field_error(
+                    "json_invalid",
+                    ["body"],
+                    rej.body_text(),
+                    Value::Null,
+                )])
+            })?;
+            value.check()?;
+            Ok(Self(value))
+        }
+    }
+
+    /// Axum query extractor backed by [`QueryMap`] (last-value-wins, never rejects repeated keys).
+    #[cfg(feature = "axum")]
+    #[derive(Debug, Clone)]
+    pub struct LastWinsQuery(pub QueryMap);
+
+    #[cfg(feature = "axum")]
+    impl<S: Send + Sync> axum::extract::FromRequestParts<S> for LastWinsQuery {
+        type Rejection = std::convert::Infallible;
+
+        async fn from_request_parts(
+            parts: &mut axum::http::request::Parts,
+            _state: &S,
+        ) -> Result<Self, Self::Rejection> {
+            Ok(Self(QueryMap::parse(parts.uri.query())))
+        }
+    }
 }
 
 #[cfg(all(test, feature = "fastapi"))]
@@ -2653,5 +3042,39 @@ mod fastapi_tests {
             ]
         );
         assert!(query_pairs(None).is_empty());
+    }
+
+    #[test]
+    fn query_map_and_validation_collector_emit_pydantic_422() {
+        let qm = QueryMap::parse(Some("q=hello&limit=5&limit=25&active=yes"));
+        assert_eq!(qm.get("limit"), Some("25"));
+        assert_eq!(qm.required_str("q", 1, 20).unwrap(), "hello");
+        assert_eq!(qm.int("limit", Some(10), 1, 50).unwrap(), 25);
+        assert_eq!(qm.int("missing_opt", Some(10), 1, 50).unwrap(), 10);
+        assert!(qm.int("missing_req", None, 1, 50).is_err());
+        assert!(qm.bool("active", Some(false)).unwrap());
+        assert_eq!(qm.optional_str("absent", 1, 10).unwrap(), None);
+
+        let mut vc = ValidationCollector::new();
+        vc.check_str(&json!(""), ["body", "title"], 1, 50);
+        vc.check_int(&json!(0), ["body", "qty"], 1, 100);
+        assert_eq!(vc.len(), 2);
+        let err = vc.finish().unwrap_err();
+        assert_eq!(err.status_code(), 422);
+        let body = err.body_json().unwrap();
+        assert_eq!(body["detail"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[cfg(all(test, feature = "axum"))]
+mod axum_tests {
+    use super::fastapi::*;
+    use axum::response::IntoResponse;
+
+    #[test]
+    fn api_error_into_response_sets_status_and_retry_after() {
+        let resp = ApiError::too_many_requests("slow down").retry_after(42).into_response();
+        assert_eq!(resp.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.headers().get(axum::http::header::RETRY_AFTER).unwrap(), "42");
     }
 }

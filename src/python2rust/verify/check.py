@@ -676,7 +676,7 @@ DEFAULT_DEPS: dict[str, Any] = {
 # crate enables exactly the ones the translation reports in `required_features`.
 _RT_MANIFEST = """[package]
 name = "python2rust-rt"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 publish = false
 
@@ -686,6 +686,7 @@ regex = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
 md-5 = { version = "0.10", optional = true }
 base64 = { version = "0.22", optional = true }
+axum = { version = "0.8", optional = true }
 serde = { version = "1", features = ["derive"] }
 
 [features]
@@ -695,6 +696,7 @@ hash = ["dep:sha2", "dep:md-5"]
 base64 = ["dep:base64"]
 pydantic = []
 fastapi = []
+axum = ["fastapi", "dep:axum"]
 arc = []
 all = ["regex", "hash", "base64", "pydantic", "fastapi"]
 """
