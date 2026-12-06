@@ -24,6 +24,18 @@ from .lowerer import Unsupported
 from .validation import FieldPlan, ModelFlags, plan_field, read_config
 
 ENUM_BASES = {"Enum", "StrEnum", "IntEnum", "IntFlag", "Flag", "ReprEnum"}
+ORM_BASES = {"DeclarativeBase", "SQLModel"}
+SQLX_SCALARS = frozenset(
+    {
+        "String",
+        "i64",
+        "f64",
+        "bool",
+        "uuid::Uuid",
+        "chrono::DateTime<chrono::Utc>",
+        "chrono::NaiveDate",
+    }
+)
 CONSTRAINTS = (
     "ge",
     "le",
@@ -89,6 +101,14 @@ def _is_dataclass(node: ast.ClassDef) -> bool:
     return any(_tail(d) == "dataclass" for d in node.decorator_list)
 
 
+def _is_sqlx_field(ty: RType) -> bool:
+    if ty.name == "Option" and ty.args:
+        return _is_sqlx_field(ty.args[0])
+    if ty.name == "Vec" and ty.args and ty.args[0].name == "u8":
+        return True
+    return ty.name in SQLX_SCALARS
+
+
 def classify(ctx: Ctx, node: ast.ClassDef) -> str:
     bases = _bases(node)
     if ENUM_BASES & set(bases):
@@ -97,6 +117,14 @@ def classify(ctx: Ctx, node: ast.ClassDef) -> str:
         return "typeddict"
     if "NamedTuple" in bases:
         return "namedtuple"
+    if "DeclarativeBase" in bases and _only_docstring(node):
+        return "orm_base"
+    if (
+        (ORM_BASES & set(bases))
+        or any(b in ctx.orm_bases for b in bases)
+        or any(b in ctx.models and ctx.models[b].source == "orm" for b in bases)
+    ):
+        return "orm"
     if "BaseModel" in bases or any(
         b in ctx.models and ctx.models[b].source == "model" for b in bases
     ):
@@ -111,6 +139,8 @@ def register_class(ctx: Ctx, node: ast.ClassDef) -> None:
     kind = classify(ctx, node)
     if kind == "enum":
         ctx.enums[node.name] = EnumInfo(camel(node.name))
+    elif kind == "orm_base":
+        ctx.orm_bases.add(node.name)
     elif kind == "exception":
         ctx.exceptions[node.name] = _bases(node)[0]
     elif kind == "plain":
@@ -123,6 +153,8 @@ def register_class(ctx: Ctx, node: ast.ClassDef) -> None:
 
 def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult:
     kind = classify(ctx, node)
+    if kind == "orm_base":
+        return ClassResult()
     out = ClassResult()
     for d in node.decorator_list:
         if _tail(d) != "dataclass":
@@ -301,6 +333,7 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         if parent and parent is not info:
             info.fields.update(parent.fields)
             fields += parent.ir_fields
+    orm_table: str | None = None
     for stmt in node.body:
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             built = _field(
@@ -324,6 +357,17 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         elif isinstance(stmt, ast.Assign) and not any(
             isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets
         ):
+            if kind == "orm" and any(
+                isinstance(t, ast.Name) and t.id in ("__tablename__", "__table_args__")
+                for t in stmt.targets
+            ):
+                if (
+                    any(isinstance(t, ast.Name) and t.id == "__tablename__" for t in stmt.targets)
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)
+                ):
+                    orm_table = stmt.value.value
+                continue
             extra.append(
                 todo_item(ctx, "PY2RS013", stmt, f"class attribute in {node.name}", "class")
             )
@@ -357,12 +401,17 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
     info.aliased = info.aliased or any(p.aliased for p in parents)
     attrs = [ir.Attribute("serde", [("deny_unknown_fields", None)])] if flags.forbid else []
     derives = ["Debug", "Clone", "PartialEq", "Serialize", "Deserialize"]  # == compares fields
+    if kind == "orm" and fields and all(_is_sqlx_field(f.ty) for f in fields):
+        derives.append("sqlx::FromRow")
     if ctx.cfg.schema_enabled and node.name in ctx.cfg.query_models:
         derives.append("IntoParams")
         attrs.append(ir.Attribute("into_params", [("parameter_in", ir.Ident("Query"))]))
     else:
         derives = ctx.derives(*derives)
         _register(ctx, info.rust)
+    docs = docstring(node.body)[0]
+    if orm_table:
+        docs = [*docs, f"SQL table: `{orm_table}`"]
     if _is_generic(node) or any(re.search(rf"\b{info.rust}\b", f.ty.rust()) for f in fields):
         extra.append(
             todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class")
@@ -381,7 +430,7 @@ def _struct(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, kind: str) -> list
         info.rust,
         fields,
         derives,
-        docstring(node.body)[0],
+        docs,
         attrs,
         "pub ",
         span=ir.span_of(node, ctx.col.file),
@@ -426,7 +475,11 @@ def _constraint_call(node: ast.expr) -> ast.Call | None:
 
 
 def _field_call(node: ast.expr | None) -> ast.Call | None:
-    if isinstance(node, ast.Call) and dotted(node.func).split(".")[-1] in ("Field", "field"):
+    if isinstance(node, ast.Call) and dotted(node.func).split(".")[-1] in (
+        "Field",
+        "field",
+        "mapped_column",
+    ):
         return node
     return None
 

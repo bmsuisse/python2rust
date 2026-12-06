@@ -1,6 +1,6 @@
 [project]
 name = "python2rust"
-version = "0.8.0"
+version = "0.9.0"
 description = "Typed-Python to Rust transpiler built to be driven by AI agents: machine-readable diagnostics, loud TODOs, a validation loop."
 readme = "README.md"
 license = "MIT"

@@ -147,6 +147,7 @@ class Ctx:
     uses: list[str] = field(default_factory=list)  # `use` lines from import_map
     tests: list = field(default_factory=list)  # tests.TestEntry rows
     exceptions: dict[str, str | None] = field(default_factory=dict)  # exception class -> parent
+    orm_bases: set[str] = field(default_factory=set)  # SQLAlchemy DeclarativeBase / SQLModel bases
     project: ProjectContext | None = None  # set in project mode
     module_aliases: dict[str, str] = field(default_factory=dict)  # local name -> project module
     imported_names: set[str] = field(default_factory=set)  # names that came from project imports
@@ -219,6 +220,11 @@ class Ctx:
     def import_consumed(self, module: str, name: str = "") -> bool:
         """Does the type system, a mapped type or the library map consume this import?"""
         if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
+            return True
+        if (
+            module in ("sqlalchemy.orm", "sqlalchemy")
+            and name in ("DeclarativeBase", "Mapped", "mapped_column")
+        ) or (module == "sqlmodel" and name in ("SQLModel", "Field")):
             return True
         if (name or module.split(".")[-1]) in self.cfg.type_map:
             return True

@@ -41,6 +41,11 @@ KIND = {
     "chrono::Duration": "timedelta",
     "reqwest::Response": "httpresp", "reqwest::blocking::Response": "httpresp_sync",
     "polars::prelude::DataFrame": "df",
+    "duckdb::Connection": "duckdb",
+    "rusqlite::Connection": "sqlite",
+    "sqlx::PgPool": "pgpool",
+    "sqlx::PgConnection": "pgconn",
+    "postgres::Client": "pgsync",
 }  # fmt: skip
 LOG_LEVELS = {
     "debug": "debug", "info": "info", "warning": "warn", "warn": "warn",
@@ -254,6 +259,20 @@ class CallLowerer(ExprLowerer):
         kind = entry.get("raises")
         if kind is None:
             return call
+        if ty.name == "Future":
+            inner = arg(ty)
+            if self.catches(kind):
+                return ir.Template(
+                    template=entry["rust"],
+                    args=args,
+                    ty=T("Future", inner, T("rt::PyError")),
+                )
+            self.drift("PY2RS045", node, f"{kind} becomes a panic outside a try")
+            return ir.Template(
+                template=f"async {{ rt::or_panic(({entry['rust']}).await) }}",
+                args=args,
+                ty=ty,
+            )
         if self.catches(kind):  # the template returns a Result: propagate it into the try
             return self.question(call, ty, node)
         self.drift("PY2RS045", node, f"{kind} becomes a panic outside a try")
@@ -560,6 +579,39 @@ class CallLowerer(ExprLowerer):
             return expect(
                 ir.method(it, "reduce", fn_expr, ty=T("Option", ety)), "empty sequence", ety
             )
+        if resolved in ("duckdb.connect", "sqlite3.connect"):
+            kw = KwBag(node)
+            args = [self.expr(a) for a in node.args]
+            db_kw = kw.get("database")
+            if db_kw is not None:
+                args.append(self.expr(db_kw))
+            kw.finish(node)
+            crate = "duckdb" if resolved == "duckdb.connect" else "rusqlite"
+            ty = T(f"{crate}::Connection")
+            if not args or (
+                len(args) == 1
+                and isinstance(args[0], ir.Lit)
+                and args[0].kind == "str"
+                and args[0].value == ":memory:"
+            ):
+                call: ir.RExpr = ir.Template(
+                    template=f"{crate}::Connection::open_in_memory().map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                    args=[],
+                    ty=ty,
+                )
+            elif len(args) == 1:
+                call = ir.Template(
+                    template=f"{crate}::Connection::open({{0}}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                    args=[args[0]],
+                    ty=ty,
+                )
+            else:
+                return None
+            self.ctx.templates += 1
+            if self.catches("RuntimeError"):
+                return self.question(call, ty, node)
+            self.drift("PY2RS045", node, f"{resolved}() panics on error outside a try")
+            return ir.rt("or_panic", call, ty=ty)
         return None
 
     # -- attribute calls ------------------------------------------------------------------
@@ -1663,3 +1715,187 @@ class CallLowerer(ExprLowerer):
         if self.catches("ValueError"):
             return self.question(call, T("polars::prelude::DataFrame"), node)
         return ir.rt("or_panic", call, ty=T("polars::prelude::DataFrame"))
+
+    # -- DuckDB -> duckdb::Connection methods ---------------------------------------------
+    def _db_result(self, node: ast.Call, call: ir.RExpr, ty: RType, what: str) -> ir.RExpr:
+        self.ctx.templates += 1
+        if self.catches("RuntimeError"):
+            return self.question(call, ty, node)
+        self.drift("PY2RS045", node, f"{what} panics on error outside a try")
+        return ir.rt("or_panic", call, ty=ty)
+
+    def m_duckdb_execute(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (sql,) = self._argc(node, args, 1)
+        call = ir.Template(
+            template="{0}.execute_batch({1}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[conn, sql],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "duckdb.execute()")
+
+    def m_duckdb_commit(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template='{0}.execute_batch("COMMIT").map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))',
+            args=[conn],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "duckdb.commit()")
+
+    def m_duckdb_rollback(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template='{0}.execute_batch("ROLLBACK").map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))',
+            args=[conn],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "duckdb.rollback()")
+
+    def m_duckdb_close(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Lit(kind="unit")
+
+    # -- SQLite -> rusqlite::Connection methods -------------------------------------------
+    def m_sqlite_execute(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (sql,) = self._argc(node, args, 1)
+        call = ir.Template(
+            template="{0}.execute({1}.as_str(), []).map(|n| n as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[conn, sql],
+            ty=INT,
+        )
+        return self._db_result(node, call, INT, "sqlite3.execute()")
+
+    def m_sqlite_executescript(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (sql,) = self._argc(node, args, 1)
+        call = ir.Template(
+            template="{0}.execute_batch({1}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[conn, sql],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "sqlite3.executescript()")
+
+    def m_sqlite_commit(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template='{0}.execute_batch("COMMIT").map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))',
+            args=[conn],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "sqlite3.commit()")
+
+    def m_sqlite_rollback(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template='{0}.execute_batch("ROLLBACK").map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))',
+            args=[conn],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "sqlite3.rollback()")
+
+    def m_sqlite_close(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Lit(kind="unit")
+
+    # -- PostgreSQL async -> sqlx::PgPool / sqlx::PgConnection methods --------------------
+    def _async_db_result(
+        self, node: ast.Call, expr_tpl: str, args: list[ir.RExpr], ty: RType, what: str
+    ) -> ir.RExpr:
+        self.ctx.templates += 1
+        if self.catches("RuntimeError"):
+            return ir.Template(
+                template=f"async {{ {expr_tpl} }}",
+                args=args,
+                ty=T("Future", ty, T("rt::PyError")),
+            )
+        self.drift("PY2RS045", node, f"{what} panics on error outside a try")
+        return ir.Template(
+            template=f"async {{ rt::or_panic({expr_tpl}) }}",
+            args=args,
+            ty=T("Future", ty),
+        )
+
+    def m_pgpool_execute(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (sql,) = self._argc(node, args, 1)
+        tpl = "sqlx::Executor::execute(&{0}, {1}.as_str()).await.map(|r| r.rows_affected() as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, [pool, sql], INT, "pgpool.execute()")
+
+    def m_pgpool_close(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(template="{0}.close()", args=[pool], ty=T("Future", UNIT))
+
+    def m_pgconn_execute(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (sql,) = self._argc(node, args, 1)
+        tpl = "sqlx::Executor::execute(&mut {0}, {1}.as_str()).await.map(|r| r.rows_affected() as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, [conn, sql], INT, "pgconn.execute()")
+
+    def m_pgconn_close(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        tpl = "sqlx::Connection::close({0}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, [conn], UNIT, "pgconn.close()")
+
+    # -- PostgreSQL sync (psycopg/psycopg2) -> postgres::Client methods -------------------
+    def m_pgsync_execute(
+        self, node: ast.Call, client: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        (sql,) = self._argc(node, args, 1)
+        call = ir.Template(
+            template="{0}.execute({1}.as_str(), &[]).map(|n| n as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+            args=[client, sql],
+            ty=INT,
+        )
+        return self._db_result(node, call, INT, "postgres.execute()")
+
+    def m_pgsync_commit(
+        self, node: ast.Call, client: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template='{0}.batch_execute("COMMIT").map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))',
+            args=[client],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "postgres.commit()")
+
+    def m_pgsync_rollback(
+        self, node: ast.Call, client: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        call = ir.Template(
+            template='{0}.batch_execute("ROLLBACK").map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))',
+            args=[client],
+            ty=UNIT,
+        )
+        return self._db_result(node, call, UNIT, "postgres.rollback()")
+
+    def m_pgsync_close(
+        self, node: ast.Call, client: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Lit(kind="unit")

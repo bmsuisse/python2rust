@@ -22,8 +22,9 @@ _CRATES = {
     "langchain": "rig-core", "langchain_core": "rig-core", "pydantic_ai": "rig-core + serde",
     "rich": "fast-rich / indicatif", "docling": "docling (docling.rs)",
     "numpy": "ndarray", "pandas": "polars", "yaml": "serde_yml", "dateutil": "chrono",
-    "pytz": "chrono-tz", "click": "clap", "typer": "clap", "sqlalchemy": "sqlx",
-    "psycopg": "sqlx", "psycopg2": "sqlx", "redis": "redis", "jwt": "jsonwebtoken",
+    "pytz": "chrono-tz", "click": "clap", "typer": "clap", "sqlalchemy": "sqlx / sea-orm",
+    "sqlmodel": "sqlx (FromRow) + serde", "duckdb": "duckdb", "alembic": "sqlx migrate",
+    "psycopg": "sqlx / postgres", "psycopg2": "sqlx / postgres", "redis": "redis", "jwt": "jsonwebtoken",
     "bcrypt": "bcrypt", "tqdm": "indicatif", "tenacity": "backon", "cachetools": "moka",
     "orjson": "serde_json", "lxml": "quick-xml", "attrs": "structs with derives",
 }  # fmt: skip

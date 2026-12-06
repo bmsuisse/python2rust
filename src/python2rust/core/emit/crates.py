@@ -27,8 +27,17 @@ NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (r"\bndarray::", "ndarray", "0.16", ()),
     (r"\btoml::", "toml", "0.8", ()),
     (r"\bserde_yml::", "serde_yml", "0.0.12", ()),
+    (r"\bduckdb::", "duckdb", "1", ("bundled",)),
+    (r"\brusqlite::", "rusqlite", "0.32", ("bundled",)),
+    (
+        r"\bsqlx::",
+        "sqlx",
+        "0.8",
+        ("runtime-tokio", "postgres", "sqlite", "chrono", "uuid", "json"),
+    ),
+    (r"\bpostgres::", "postgres", "0.19", ()),
 )
-RT_VERSION = "0.7"
+RT_VERSION = "0.9"
 
 
 def required_crates(text: str, features: set[str]) -> dict[str, CrateSpec]:

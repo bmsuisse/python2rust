@@ -93,7 +93,10 @@ _PACKAGE_HINTS: dict[str, str] = {
     "asyncpg": "Map to `sqlx` (postgres feature) for async PostgreSQL.",
     "aiosqlite": "Map to `sqlx` (sqlite feature) or `rusqlite` for SQLite.",
     "aiomysql": "Map to `sqlx` (mysql feature) for async MySQL.",
-    "sqlalchemy": "Map to `sqlx` (or `sea-orm`) for SQL queries.",
+    "sqlalchemy": "Map to `sqlx` (or `sea-orm`) for SQL queries; ORM 2.0 `DeclarativeBase` / `Mapped[T]` models translate directly.",
+    "sqlmodel": "Map to `sqlx::FromRow` + `serde` structs; `SQLModel` table classes translate directly.",
+    "duckdb": "Map to `duckdb` Rust crate (`bundled` feature) for in-process analytical SQL.",
+    "alembic": "Map to `sqlx migrate` for SQL schema migrations.",
     "jwt": "Map to `jsonwebtoken` crate for JWT encode/decode.",
     "click": "Map to `clap` (derive feature) for CLI parsing.",
     "typer": "Map to `clap` (derive feature) for CLI parsing.",
@@ -150,6 +153,11 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
             items += inside
             continue
         if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
+            continue
+        if (
+            module in ("sqlalchemy.orm", "sqlalchemy")
+            and name in ("DeclarativeBase", "Mapped", "mapped_column")
+        ) or (module == "sqlmodel" and name in ("SQLModel", "Field")):
             continue
         if fastapi_lower.is_fastapi_import(module, name):
             continue
