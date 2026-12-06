@@ -56,7 +56,7 @@ def test_a_core_table_overrides_the_top_level(tmp_path: Path) -> None:
 SOURCES = {
     "missing annotation": "def a(x: int) -> int:\n    return x\n\n\ndef b(y):\n    return y\n\n\ndef c(z: int) -> int:\n    return z\n",
     "module value": "def a(x: int) -> int:\n    return x\n\n\nLIMIT = compute()\n\n\ndef c(z: int) -> int:\n    return z\n",
-    "unknown class": "def a(x: int) -> int:\n    return x\n\n\nclass K:\n    def m(self) -> int:\n        return 1\n\n\ndef c(z: int) -> int:\n    return z\n",
+    "unknown class": "def a(x: int) -> int:\n    return x\n\n\nclass K(ExternalBase):\n    def m(self) -> int:\n        return 1\n\n\ndef c(z: int) -> int:\n    return z\n",
     "nested class": "def a(x: int) -> int:\n    return x\n\n\ndef c(z: int) -> int:\n    return z\n\n\nclass K:\n    pass\n",
 }
 

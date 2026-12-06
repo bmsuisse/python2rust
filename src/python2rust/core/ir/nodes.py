@@ -133,6 +133,7 @@ class Method(Expr):
     name: str
     args: list[RExpr] = field(default_factory=list)
     turbofish: RType | None = None
+    mut_recv: bool = False
 
 
 @dataclass(kw_only=True)
@@ -530,6 +531,15 @@ class Decorator:
 
 
 @dataclass
+class ImplBlock(Node):
+    """`impl Target { ... }` or `impl Trait for Target { ... }` containing constructors and methods."""
+
+    target: str
+    methods: list[Function] = field(default_factory=list)
+    trait: str | None = None
+
+
+@dataclass
 class ClassDef(Node):
     """A plain class: fields, methods and bases (0.2: struct + impl, traits for protocols)."""
 
@@ -590,6 +600,7 @@ Item = (
     | TodoItem
     | CommentItem
     | ClassDef
+    | ImplBlock
     | ModItem
     | Validator
     | WireImpl
@@ -637,9 +648,22 @@ def lit(kind: str, value: LitValue, ty: RType, span: Span | None = None) -> Lit:
 
 
 def method(
-    recv: RExpr, name: str, *args: RExpr, ty: RType = UNKNOWN, turbofish: RType | None = None
+    recv: RExpr,
+    name: str,
+    *args: RExpr,
+    ty: RType = UNKNOWN,
+    turbofish: RType | None = None,
+    mut_recv: bool = False,
 ) -> Method:
-    return Method(recv=recv, name=name, args=list(args), turbofish=turbofish, ty=ty, span=recv.span)
+    return Method(
+        recv=recv,
+        name=name,
+        args=list(args),
+        turbofish=turbofish,
+        mut_recv=mut_recv,
+        ty=ty,
+        span=recv.span,
+    )
 
 
 def rt(name: str, *args: RExpr, ty: RType = UNKNOWN) -> Call:

@@ -300,25 +300,23 @@ pub fn minmax(xs: rt::Shared<Vec<i64>>) -> rt::Shared<Vec<i64>> {
     rt::Shared::new(vec![
         rt::min(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
         rt::max(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
-        rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
+        rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>()),
         xs.borrow().len() as i64,
         rt::min_opt(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()).unwrap_or(0),
     ])
 }
 
 pub fn sums(xs: rt::Shared<Vec<f64>>) -> f64 {
-    rt::sum_f64(
-        xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter(),
-        0.0,
-    ) + rt::sum_f64(
-        xs.borrow()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|x| x * x),
-        0.0,
-    )
+    rt::sum_f64(xs.borrow().iter().cloned().collect::<Vec<_>>(), 0.0)
+        + rt::sum_f64(
+            xs.borrow()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|x| x * x),
+            0.0,
+        )
 }
 
 pub fn collatz(mut n: i64) -> i64 {
@@ -458,7 +456,7 @@ pub fn big_mul(a: i64, b: i64) -> i64 {
 }
 
 pub fn big_sum(xs: rt::Shared<Vec<i64>>) -> i64 {
-    rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter())
+    rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>())
 }
 
 pub fn negate(a: i64) -> i64 {
@@ -586,10 +584,7 @@ pub fn truncations(x: f64) -> (i64, i64, i64, i64, i64) {
 }
 
 pub fn float_sum(xs: rt::Shared<Vec<f64>>) -> f64 {
-    rt::sum_f64(
-        xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter(),
-        0.0,
-    )
+    rt::sum_f64(xs.borrow().iter().cloned().collect::<Vec<_>>(), 0.0)
 }
 
 pub fn int_big(x: f64) -> i64 {

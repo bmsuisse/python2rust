@@ -1,6 +1,6 @@
-class Counter:
-    def __init__(self) -> None:
-        self.n = 0
+class DynamicCounter:
+    def __init__(self, start) -> None:
+        self.n = start
 
     def bump(self) -> int:
         self.n += 1

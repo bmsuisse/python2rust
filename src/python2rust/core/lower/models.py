@@ -16,6 +16,7 @@ from ..ir.rtypes import MAP, SET, STR, RType, T, option
 from ..ir.types import ENUM_DERIVES, TypeMapper, dotted
 from ..passes import ownership
 from ..passes.raises import BUILTIN_PARENTS, kind_ref
+from . import classes as class_lower
 from .calls import CallLowerer
 from .context import Ctx, EnumInfo, FieldInfo, ModelInfo
 from .funcs import docstring, todo_item
@@ -52,6 +53,7 @@ class ClassResult:
     items: list[ir.Item] = field(default_factory=list)
     is_model: bool = False
     methods: int = 0
+    deferred: class_lower.DeferredImpl | None = None
 
 
 def _tail(node: ast.expr) -> str:
@@ -95,7 +97,9 @@ def classify(ctx: Ctx, node: ast.ClassDef) -> str:
         return "typeddict"
     if "NamedTuple" in bases:
         return "namedtuple"
-    if "BaseModel" in bases or any(b in ctx.models for b in bases):
+    if "BaseModel" in bases or any(
+        b in ctx.models and ctx.models[b].source == "model" for b in bases
+    ):
         return "model"
     if any(b in BUILTIN_PARENTS or b in ctx.exceptions for b in bases):
         return "exception"
@@ -109,8 +113,10 @@ def register_class(ctx: Ctx, node: ast.ClassDef) -> None:
         ctx.enums[node.name] = EnumInfo(camel(node.name))
     elif kind == "exception":
         ctx.exceptions[node.name] = _bases(node)[0]
-    elif kind != "plain":
-        info = ModelInfo(camel(node.name))
+    elif kind == "plain":
+        class_lower.register_plain(ctx, node)
+    else:
+        info = ModelInfo(camel(node.name), source=kind)
         info.frozen = kind == "namedtuple" or _frozen_dataclass(node) or _frozen_config(node)
         ctx.models[node.name] = info
 
@@ -129,14 +135,29 @@ def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult
         out.is_model = True
         out.items.append(_exception_kind(ctx, node))
         return out
-    if kind in ("plain", "exception"):
+    if kind == "exception":
         out.items.append(todo_item(ctx, "PY2RS013", node, f"class {node.name}", "class"))
+        return out
+    if kind == "plain":
+        plain_items, deferred = class_lower.lower_plain_class(ctx, mapper, node)
+        out.items += plain_items
+        out.deferred = deferred
+        out.is_model = node.name in ctx.models
         return out
     out.is_model = True
     out.items += _enum(ctx, node) if kind == "enum" else _struct(ctx, mapper, node, kind)
-    for m in methods:
-        code = "PY2RS018" if any(_tail(d) in VALIDATORS for d in m.decorator_list) else "PY2RS013"
-        out.items.append(todo_item(ctx, code, m, f"method {node.name}.{m.name}", "method"))
+    if kind != "enum" and methods and node.name in ctx.models:
+        deferred, method_todos = class_lower.prepare_methods(
+            ctx, mapper, node, ctx.models[node.name]
+        )
+        out.items += method_todos
+        out.deferred = deferred
+    else:
+        for m in methods:
+            code = (
+                "PY2RS018" if any(_tail(d) in VALIDATORS for d in m.decorator_list) else "PY2RS013"
+            )
+            out.items.append(todo_item(ctx, code, m, f"method {node.name}.{m.name}", "method"))
     return out
 
 

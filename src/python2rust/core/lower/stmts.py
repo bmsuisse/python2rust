@@ -494,6 +494,8 @@ class StmtLowerer(ExceptionLowerer):
         return out
 
     def st_AnnAssign(self, s: ast.AnnAssign) -> list[ir.RStmt]:
+        if isinstance(s.target, ast.Attribute) and s.value is not None:
+            return self.assign_to(s.target, self.expr(s.value))
         if not isinstance(s.target, ast.Name):
             raise Unsupported("PY2RS003", "annotated assignment to an attribute", s)
         name = s.target.id
@@ -677,11 +679,24 @@ class StmtLowerer(ExceptionLowerer):
         self, s: ast.If, test: ast.expr
     ) -> tuple[ir.RExpr, ir.Pat, list[ir.RStmt]] | None:
         found = self._narrowable(test, ast.IsNot, scoped=True)
+        truthy_only = False
+        if found is None and isinstance(test, ast.Name):
+            var = self.lookup(test.id)
+            if var is not None and var.ty.name == "Option":
+                found = (test.id, var)
+                truthy_only = True
         if found is None:
             return None
         name, var = found
         inner = arg(var.ty)
-        if inner not in (STR, INT, FLOAT, BOOL):
+        model = self.ctx.model_by_rust(peel(inner).name)
+        is_always_truthy_model = (
+            model is not None and "__bool__" not in model.methods and "__len__" not in model.methods
+        )
+        if truthy_only:
+            if not is_always_truthy_model:
+                return None
+        elif inner not in (STR, INT, FLOAT, BOOL) and not is_always_truthy_model:
             return None
         if not _keeps_non_null(s.body, name, allow_terminal_reset=False):
             return None

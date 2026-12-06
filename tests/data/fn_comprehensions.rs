@@ -120,7 +120,7 @@ pub fn total(xs: rt::Shared<Vec<i64>>) -> i64 {
                         .into_iter()
                         .map(|x| rt::mul(x, 2)),
                 ),
-                rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
+                rt::sum(xs.borrow().iter().cloned().collect::<Vec<_>>()),
             ),
             rt::max(xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter()),
         ),
@@ -139,8 +139,5 @@ pub fn biggest(xs: rt::Shared<Vec<i64>>) -> i64 {
 }
 
 pub fn totals(xs: rt::Shared<Vec<f64>>) -> f64 {
-    rt::sum_f64(
-        xs.borrow().iter().cloned().collect::<Vec<_>>().into_iter(),
-        0.5,
-    )
+    rt::sum_f64(xs.borrow().iter().cloned().collect::<Vec<_>>(), 0.5)
 }

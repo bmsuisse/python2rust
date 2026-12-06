@@ -359,6 +359,14 @@ class CallLowerer(ExprLowerer):
         return self.coerce(e, p.ty)
 
     def _construct(self, node: ast.Call, model: ModelInfo) -> ir.RExpr:
+        if model.init_sig is not None:
+            bound = self._bind(node, model.init_sig)
+            call = ir.Call(
+                func=ir.Path(path=f"{model.rust}::new"),
+                args=[self._pass(p, bound[p.name]) for p in model.init_sig.params],
+                ty=T(model.rust),
+            )
+            return self.question(call, T(model.rust), node) if model.init_sig.fallible else call
         if model.unchecked or model.validated:  # Pydantic validates on construction too
             raise Unsupported(
                 "PY2RS017",
@@ -575,7 +583,55 @@ class CallLowerer(ExprLowerer):
             and not self.lookup(f.value.id)
         ):
             return self._log(node, f.attr)
+        if isinstance(f.value, ast.Name) and not self.lookup(f.value.id):
+            cls_model = self.ctx.models.get(f.value.id)
+            if cls_model is not None:
+                sm = cls_model.methods.get(f.attr)
+                if sm is not None and sm.is_static:
+                    return self._call_local(
+                        node, dataclasses.replace(sm.sig, rust=f"{cls_model.rust}::{sm.rust}")
+                    )
         recv = self.expr(f.value)
+        recv_ty = peel(recv.ty)
+        if recv_ty.name == "Option":
+            inner_model = self.ctx.model_by_rust(peel(arg(recv_ty)).name)
+            if inner_model is not None and f.attr in inner_model.methods:
+                self.drift(
+                    "PY2RS045", node, f".{f.attr}() on an Option panics (AttributeError) when None"
+                )
+                message = f"AttributeError: 'NoneType' object has no attribute '{f.attr}'"
+                recv = expect(ir.method(recv, "as_ref"), message, arg(recv_ty))
+                recv_ty = peel(recv.ty)
+        model = self.ctx.model_by_rust(recv_ty.name)
+        if model is not None and f.attr in model.methods:
+            m = model.methods[f.attr]
+            if m.is_static:
+                return self._call_local(
+                    node, dataclasses.replace(m.sig, rust=f"{model.rust}::{m.rust}")
+                )
+            bound = self._bind(node, m.sig)
+            if m.sig.is_async and not m.mutates_self and isinstance(recv, ir.Borrow):
+                cloned = ir.CloneX(operand=recv, ty=recv.ty, span=recv.span)
+                method_recv: ir.RExpr = ir.BlockX(
+                    stmts=[ir.Let(ir.PVar("recv"), None, cloned)],
+                    tail=ir.Var(name="recv", ty=recv.ty),
+                    ty=recv.ty,
+                    span=recv.span,
+                )
+            else:
+                method_recv = recv
+            call = ir.method(
+                method_recv,
+                m.rust,
+                *[self._pass(p, bound[p.name]) for p in m.sig.params],
+                ty=m.sig.ret,
+                mut_recv=m.mutates_self,
+            )
+            if m.sig.is_async:
+                err = (T("rt::PyError"),) if m.sig.fallible else ()
+                call.ty = T("Future", m.sig.ret, *err)
+                return call
+            return self.question(call, m.sig.ret, node) if m.sig.fallible else call
         if peel(recv.ty).name == "Option" and hasattr(
             self, f"m_{self._kind(arg(recv.ty))}_{f.attr}"
         ):
@@ -652,6 +708,10 @@ class CallLowerer(ExprLowerer):
             count = ir.method(x, "height", ty=T("usize"))
         elif name in ("Vec", MAP, SET):
             count = ir.method(x, "len", ty=T("usize"))
+        elif (model := self.ctx.model_by_rust(name)) is not None and "__len__" in model.methods:
+            m = model.methods["__len__"]
+            call = ir.method(x, m.rust, ty=m.sig.ret, mut_recv=m.mutates_self)
+            return self.question(call, m.sig.ret, node) if m.sig.fallible else call
         else:
             raise Unsupported("PY2RS019", f"len() of {peel(x.ty).rust()}", node)
         return ir.Cast(operand=count, ty=INT)
@@ -818,9 +878,19 @@ class CallLowerer(ExprLowerer):
                 if len(args) > 1
                 else ir.lit("float", 0.0, FLOAT)
             )
-            return ir.rt("sum_f64", it, start, ty=FLOAT)
+            src_it = (
+                it.recv
+                if isinstance(it, ir.Method) and it.name == "into_iter" and not it.args
+                else it
+            )
+            return ir.rt("sum_f64", src_it, start, ty=FLOAT)
         if self.ctx.cfg.int_overflow == "checked":
-            total: ir.RExpr = ir.rt("sum", it, ty=INT)
+            src_it = (
+                it.recv
+                if isinstance(it, ir.Method) and it.name == "into_iter" and not it.args
+                else it
+            )
+            total: ir.RExpr = ir.rt("sum", src_it, ty=INT)
         else:
             total = ir.method(it, "sum", ty=ty, turbofish=ty)
         return bin_("+", total, args[1], ty) if len(args) > 1 else total

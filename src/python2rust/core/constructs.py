@@ -65,7 +65,7 @@ OTHER: list[Construct] = [
     {"id": "module.constant", "name": "module-level constant", "status": "partial", "phase": "0.1", "codes": ["PY2RS032"]},
     {"id": "module.import", "name": "import (typing/pydantic/mapped/library)", "status": "partial", "phase": "0.1", "codes": ["PY2RS010"]},
     {"id": "model.validator", "name": "validators and computed fields", "status": "todo", "phase": "0.2", "codes": ["PY2RS018"]},
-    {"id": "class.plain", "name": "plain class / methods", "status": "todo", "phase": "0.2", "codes": ["PY2RS013"]},
+    {"id": "class.plain", "name": "plain class / methods", "status": "partial", "phase": "0.2", "codes": ["PY2RS013"]},
     {"id": "func.async", "name": "async def / await of coroutines", "status": "partial", "phase": "0.2", "codes": ["PY2RS011"]},
     {"id": "async.sleep", "name": "asyncio.sleep", "status": "supported", "phase": "0.2", "codes": []},
     {"id": "async.gather", "name": "asyncio.gather", "status": "todo", "phase": "0.2", "codes": ["PY2RS019"]},

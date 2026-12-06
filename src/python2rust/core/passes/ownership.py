@@ -126,7 +126,7 @@ def expr(e: ir.RExpr, move: bool) -> ir.RExpr:
             e.func, e.args = expr(e.func, False), [expr(a, True) for a in e.args]
         case ir.Method():
             e.recv, e.args = expr(e.recv, False), [expr(a, True) for a in e.args]
-            if e.name in MUTATING:
+            if e.name in MUTATING or e.mut_recv:
                 mark_mut(e.recv)
                 if (
                     isinstance(e.recv, ir.Borrow)

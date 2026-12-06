@@ -100,6 +100,8 @@ class ExprLowerer(Lowerer):
         ty = out.ty
         if ty.name == SHARED:
             return ir.Borrow(operand=out, ty=ty.args[0], span=out.span)
+        if ty.name in ("&", "&mut") and ty.args and ty.args[0].name == SHARED:
+            return ir.Borrow(operand=out, ty=ty.args[0].args[0], span=out.span)
         if ty.name in ("&", "&mut") or not self.mutable_ty(ty):
             return out
         if isinstance(out, ir.Var) and out.name in self.plain:
@@ -195,6 +197,10 @@ class ExprLowerer(Lowerer):
                     if nn_attr is not None and self.lookup(node.value.id) is nn_attr[0]:
                         return _unwrap_non_null(attr_expr, nn_attr[1])
                 return attr_expr
+            prop = model.methods.get(node.attr)
+            if prop and prop.is_property:
+                call = ir.method(base, prop.rust, ty=prop.sig.ret, mut_recv=prop.mutates_self)
+                return self.question(call, prop.sig.ret, node) if prop.sig.fallible else call
         base_ty = peel(base.ty)
         if base_ty.name == "uuid::Uuid":
             if node.attr == "hex":
@@ -1119,14 +1125,23 @@ class ExprLowerer(Lowerer):
             test = conds[0]
             for c in conds[1:]:
                 test = bin_("&&", test, c, BOOL)
+            defer_cloned = (
+                isinstance(it, ir.Method)
+                and it.name == "cloned"
+                and not it.args
+                and not is_copy(item_ty)
+            )
+            base_it = it.recv if defer_cloned else it
             fpat: ir.Pat = (
-                ir.PExpr(ir.Ref(operand=ir.Var(name=pat.name, ty=item_ty)))
-                if isinstance(pat, ir.PVar) and is_copy(item_ty)
+                ir.PExpr(ir.Ref(operand=ir.Var(name=pat.name, ty=bind_ty)))
+                if isinstance(pat, ir.PVar) and (is_copy(item_ty) or defer_cloned)
                 else pat
             )
             chain = ir.method(
-                it, "filter", ir.Closure(params=[fpat], body=test), ty=T("Iter", item_ty)
+                base_it, "filter", ir.Closure(params=[fpat], body=test), ty=T("Iter", item_ty)
             )
+            if defer_cloned:
+                chain = ir.method(chain, "cloned", ty=T("Iter", item_ty))
             if kind == "gen":
                 return chain
             ty = self._comp_type(kind, item_ty)

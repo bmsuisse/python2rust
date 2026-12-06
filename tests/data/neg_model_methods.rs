@@ -44,6 +44,8 @@ fn py2rs_todo_t7448c431() {
     todo!("python2rust t7448c431 PY2RS018: method Box.positive at neg_model_methods.py:9")
 }
 
-fn py2rs_todo_t3f4f7349() {
-    todo!("python2rust t3f4f7349 PY2RS013: method Box.area at neg_model_methods.py:12")
+impl Box {
+    pub fn area(&self) -> i64 {
+        rt::mul(self.size, self.size)
+    }
 }

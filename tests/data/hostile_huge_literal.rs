@@ -36,7 +36,6 @@ pub fn total() -> i64 {
         .borrow()
         .iter()
         .cloned()
-        .collect::<Vec<_>>()
-        .into_iter(),
+        .collect::<Vec<_>>(),
     )
 }
