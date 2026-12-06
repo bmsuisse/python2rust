@@ -291,6 +291,8 @@ def stmt_lines(s: ir.RStmt, item: str) -> list[str]:
         case ir.Assign():
             return [f"{expr(s.lhs)} {s.op} {expr(s.rhs)};"]
         case ir.ExprS():
+            if isinstance(s.expr, ir.BlockX) and s.expr.tail is None and s.expr.label is None:
+                return ["{", *_body(s.expr.stmts, item), "}"]
             return [f"{expr(s.expr)};"]
         case ir.Return():
             if s.tail:

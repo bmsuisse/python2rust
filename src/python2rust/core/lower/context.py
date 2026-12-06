@@ -23,7 +23,8 @@ from ..ir.rtypes import BOOL, BYTES, FLOAT, INT, MAP, STR, UNIT, UNKNOWN, VALUE,
 CONSUMED_MODULES = frozenset(
     {
         "__future__", "typing", "typing_extensions", "dataclasses", "enum", "pydantic",
-        "collections.abc", "abc", "types", "annotated_types", "pytest", "unittest", "doctest", "contextlib", "logging", "structlog",
+        "pydantic_settings", "collections.abc", "abc", "types", "annotated_types", "pytest",
+        "unittest", "doctest", "contextlib", "logging", "structlog",
     }
 )  # fmt: skip
 

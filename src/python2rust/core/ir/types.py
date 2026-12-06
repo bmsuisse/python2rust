@@ -40,7 +40,19 @@ LISTS = {
 DICTS = {"dict", "Dict", "Mapping", "MutableMapping", "OrderedDict", "defaultdict"}
 SETS = {"set", "Set", "frozenset", "FrozenSet", "AbstractSet", "MutableSet"}
 ANYS = {"Any", "object", "JsonValue", "JSON"}
-WRAPPERS = {"Final", "ClassVar", "Required", "NotRequired", "ReadOnly", "InitVar", "Mapped"}
+WRAPPERS = {
+    "Final",
+    "ClassVar",
+    "Required",
+    "NotRequired",
+    "ReadOnly",
+    "InitVar",
+    "Mapped",
+    "AbstractContextManager",
+    "AbstractAsyncContextManager",
+    "ContextManager",
+    "AsyncContextManager",
+}
 ENUM_DERIVES = ["Debug", "Clone", "Copy", "PartialEq", "Eq", "Hash", "Serialize", "Deserialize"]
 
 

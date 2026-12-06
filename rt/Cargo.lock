@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "python2rust-rt"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "axum",
  "base64",

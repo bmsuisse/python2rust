@@ -34,6 +34,8 @@ def todo_item(
 
 def convention(ctx: Ctx, name: str, ty: RType, ana: Analysis) -> str:
     """How a parameter is passed: "" by value, "&mut" when the body mutates it in place."""
+    if ty.name in ("sqlx::PgConnection", "postgres::Client"):
+        return "&mut"
     if ctx.cfg.shared != "off":
         return ""  # objects are handles: the callee gets a clone of the handle, not a &mut
     if name in ana.reassigned and name not in ana.method_mut:

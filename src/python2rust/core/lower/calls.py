@@ -15,6 +15,7 @@ from ..ir.rtypes import (
     INT,
     MAP,
     SET,
+    SHARED,
     STR,
     UNIT,
     UNKNOWN,
@@ -22,6 +23,7 @@ from ..ir.rtypes import (
     RType,
     T,
     arg,
+    is_copy,
     option,
     peel,
     trait_name_of,
@@ -46,6 +48,8 @@ KIND = {
     "rusqlite::Connection": "sqlite",
     "sqlx::PgPool": "pgpool",
     "sqlx::PgConnection": "pgconn",
+    "sqlx::pool::PoolConnection<sqlx::Postgres>": "pgconn",
+    "sqlx::Transaction<'_, sqlx::Postgres>": "pgconn",
     "postgres::Client": "pgsync",
 }  # fmt: skip
 LOG_LEVELS = {
@@ -310,8 +314,30 @@ class CallLowerer(ExprLowerer):
                 )
             template, shown = "{}", [fstrings.display(self, self.expr(msg), node)]
         for k in node.keywords:
-            if k.arg is None or k.arg in ("exc_info", "extra", "stack_info", "stacklevel"):
+            if k.arg is None:
                 raise Unsupported("PY2RS019", "unsupported logging keyword", node)
+            if k.arg in ("stacklevel", "stack_info"):
+                continue
+            if k.arg == "exc_info":
+                if isinstance(k.value, ast.Constant) and isinstance(k.value.value, bool):
+                    continue
+                template += " exc_info={}"
+                shown.append(fstrings.display(self, self.expr(k.value), node))
+                continue
+            if k.arg == "extra":
+                if isinstance(k.value, ast.Dict) and all(
+                    isinstance(dk, ast.Constant) and isinstance(dk.value, str)
+                    for dk in k.value.keys
+                ):
+                    for dk, dv in zip(k.value.keys, k.value.values, strict=True):
+                        assert isinstance(dk, ast.Constant) and isinstance(dk.value, str)
+                        key_esc = dk.value.replace("{", "{{").replace("}", "}}")
+                        template += f" {key_esc}={{}}"
+                        shown.append(fstrings.display(self, self.expr(dv), node))
+                    continue
+                template += " extra={}"
+                shown.append(fstrings.display(self, self.expr(k.value), node))
+                continue
             template += f" {k.arg}={{}}"
             shown.append(fstrings.display(self, self.expr(k.value), node))
         return ir.Macro(name=f"tracing::{level}", args=shown, template=template, ty=UNIT)
@@ -580,6 +606,49 @@ class CallLowerer(ExprLowerer):
             return expect(
                 ir.method(it, "reduce", fn_expr, ty=T("Option", ety)), "empty sequence", ety
             )
+        if resolved in (
+            "psycopg.connect",
+            "psycopg2.connect",
+            "psycopg.AsyncConnection.connect",
+            "psycopg_pool.AsyncConnectionPool",
+            "psycopg_pool.ConnectionPool",
+        ):
+            dsn: ast.expr | None = node.args[0] if node.args else None
+            for k in node.keywords:
+                if k.arg in ("conninfo", "dsn") and dsn is None:
+                    dsn = k.value
+            if dsn is None:
+                return None
+            dsn_e = self.expr(dsn)
+            self.ctx.templates += 1
+            if resolved == "psycopg.AsyncConnection.connect":
+                tpl = "<sqlx::PgConnection as sqlx::Connection>::connect({0}.as_str()).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+                return self._async_db_result(
+                    node, tpl, [dsn_e], T("sqlx::PgConnection"), f"{resolved}()"
+                )
+            if resolved in ("psycopg_pool.AsyncConnectionPool", "psycopg_pool.ConnectionPool"):
+                call = ir.Template(
+                    template="sqlx::PgPool::connect_lazy({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                    args=[dsn_e],
+                    ty=T("sqlx::PgPool"),
+                )
+                return self._db_result(node, call, T("sqlx::PgPool"), f"{resolved}()")
+            call = ir.Template(
+                template="postgres::Client::connect({0}.as_str(), postgres::NoTls).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                args=[dsn_e],
+                ty=T("postgres::Client"),
+            )
+            return self._db_result(node, call, T("postgres::Client"), f"{resolved}()")
+        if resolved in ("httpx.AsyncClient", "aiohttp.ClientSession"):
+            self.ctx.templates += 1
+            return ir.Template(template="reqwest::Client::new()", args=[], ty=T("reqwest::Client"))
+        if resolved in ("httpx.Client", "requests.Session"):
+            self.ctx.templates += 1
+            return ir.Template(
+                template="reqwest::blocking::Client::new()",
+                args=[],
+                ty=T("reqwest::blocking::Client"),
+            )
         if resolved in ("duckdb.connect", "sqlite3.connect"):
             kw = KwBag(node)
             args = [self.expr(a) for a in node.args]
@@ -636,6 +705,8 @@ class CallLowerer(ExprLowerer):
             and not self.lookup(f.value.id)
         ):
             return self._log(node, f.attr)
+        if isinstance(f.value, ast.Name) and f.value.id in self.cursors:
+            return self._call_cursor(node, f.value.id, f.attr)
         if isinstance(f.value, ast.Name) and not self.lookup(f.value.id):
             cls_model = self.ctx.models.get(f.value.id)
             if cls_model is not None:
@@ -706,13 +777,16 @@ class CallLowerer(ExprLowerer):
                 )
                 return self.question(call, m.sig.ret, node) if m.sig.fallible else call
         if peel(recv.ty).name == "Option" and hasattr(
-            self, f"m_{self._kind(arg(recv.ty))}_{f.attr}"
+            self, f"m_{self._kind(peel(arg(recv.ty)))}_{f.attr}"
         ):
             self.drift(
                 "PY2RS045", node, f".{f.attr}() on an Option panics (AttributeError) when None"
             )
             message = f"AttributeError: 'NoneType' object has no attribute '{f.attr}'"
-            recv = expect(ir.method(recv, "as_ref"), message, arg(recv.ty))
+            inner_ty = arg(recv.ty)
+            recv = expect(ir.method(recv, "as_ref"), message, inner_ty)
+            if inner_ty.name == SHARED:
+                recv = ir.Borrow(operand=recv, ty=peel(inner_ty))
         handler = getattr(self, f"m_{self._kind(peel(recv.ty))}_{f.attr}", None)
         if handler is None:
             raise Unsupported(
@@ -1033,6 +1107,14 @@ class CallLowerer(ExprLowerer):
             return ir.Cast(operand=x, ty=INT)
         if ty == INT:
             return x
+        if ty == VALUE:
+            self.ctx.templates += 1
+            tpl = '{0}.as_i64().or_else(|| {0}.as_f64().map(|f| f as i64)).or_else(|| {0}.as_str().and_then(|s| s.parse::<i64>().ok())).ok_or_else(|| rt::PyError::new(&rt::kinds::VALUE_ERROR, "invalid int value"))'
+            call = ir.Template(template=tpl, args=[x], ty=INT)
+            if self.catches("ValueError"):
+                return self.question(call, INT, node)
+            self.drift("PY2RS045", node, "int(Value) panics instead of raising ValueError")
+            return ir.rt("or_panic", call, ty=INT)
         raise Unsupported("PY2RS019", f"int() of {ty.rust()}", node)
 
     def b_float(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1045,6 +1127,14 @@ class CallLowerer(ExprLowerer):
             return ir.rt("or_panic", ir.rt("try_float", self.as_str(x)), ty=FLOAT)
         if ty in (INT, FLOAT):
             return self.coerce(x, FLOAT, promote=True)
+        if ty == VALUE:
+            self.ctx.templates += 1
+            tpl = '{0}.as_f64().or_else(|| {0}.as_str().and_then(|s| s.parse::<f64>().ok())).ok_or_else(|| rt::PyError::new(&rt::kinds::VALUE_ERROR, "invalid float value"))'
+            call = ir.Template(template=tpl, args=[x], ty=FLOAT)
+            if self.catches("ValueError"):
+                return self.question(call, FLOAT, node)
+            self.drift("PY2RS045", node, "float(Value) panics instead of raising ValueError")
+            return ir.rt("or_panic", call, ty=FLOAT)
         raise Unsupported("PY2RS019", f"float() of {ty.rust()}", node)
 
     def b_str(self, node: ast.Call, args: list[ir.RExpr], kw: KwBag) -> ir.RExpr:
@@ -1135,6 +1225,39 @@ class CallLowerer(ExprLowerer):
         if len(args) == 1 or (isinstance(args[1], ir.Lit) and args[1].kind == "none"):
             return found
         return ir.method(found, "unwrap_or", self.coerce(args[1], VALUE), ty=VALUE)
+
+    def m_value_keys(
+        self, node: ast.Call, v: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(
+            template="{0}.as_object().map(|m| m.keys().cloned().collect::<Vec<String>>()).unwrap_or_default()",
+            args=[v],
+            ty=T("Vec", STR),
+        )
+
+    def m_value_values(
+        self, node: ast.Call, v: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(
+            template="{0}.as_object().map(|m| m.values().cloned().collect::<Vec<serde_json::Value>>()).unwrap_or_default()",
+            args=[v],
+            ty=T("Vec", VALUE),
+        )
+
+    def m_value_items(
+        self, node: ast.Call, v: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(
+            template="{0}.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<(String, serde_json::Value)>>()).unwrap_or_default()",
+            args=[v],
+            ty=T("Vec", T("tuple", STR, VALUE)),
+        )
 
     def m_str_encode(
         self, node: ast.Call, s: ir.RExpr, args: list[ir.RExpr], kw: KwBag
@@ -1835,7 +1958,7 @@ class CallLowerer(ExprLowerer):
         self._argc(node, args, 0)
         return ir.Lit(kind="unit")
 
-    # -- PostgreSQL async -> sqlx::PgPool / sqlx::PgConnection methods --------------------
+    # -- PostgreSQL async -> sqlx::PgPool / sqlx::PgConnection / cursor methods -----------
     def _async_db_result(
         self, node: ast.Call, expr_tpl: str, args: list[ir.RExpr], ty: RType, what: str
     ) -> ir.RExpr:
@@ -1853,12 +1976,213 @@ class CallLowerer(ExprLowerer):
             ty=T("Future", ty),
         )
 
+    def _sqlx_executor_tpl(self, conn: ir.RExpr, exec_kind: str | None = None) -> str:
+        if exec_kind == "pgpool" or peel(conn.ty).name == "sqlx::PgPool":
+            return "&{0}"
+        if (
+            exec_kind == "pgconn_deref"
+            or conn.ty.name == "&mut"
+            or peel(conn.ty).name
+            in (
+                "sqlx::pool::PoolConnection<sqlx::Postgres>",
+                "sqlx::Transaction<'_, sqlx::Postgres>",
+            )
+        ):
+            return "&mut *{0}"
+        return "&mut {0}"
+
+    def _bind_arg_tpl(self, idx: int, arg_e: ir.RExpr) -> tuple[str, bool]:
+        """Format one `.bind(...)` argument; returns `(expr_text, uses_arg)`."""
+        if isinstance(arg_e, ir.Lit) and arg_e.kind == "none":
+            return "Option::<serde_json::Value>::None", False
+        if isinstance(arg_e, ir.Lit) and arg_e.kind == "str":
+            return f"{{{idx}}}", True
+        if is_copy(peel(arg_e.ty)):
+            return f"{{{idx}}}", True
+        return f"({{{idx}}}).clone()", True
+
+    def _sqlx_build_binds(
+        self,
+        params_nodes: list[ast.expr],
+        base_args: list[ir.RExpr],
+        query_head: str,
+    ) -> tuple[str, list[ir.RExpr]]:
+        """Attach `.bind(...)` clauses for literal tuple/list/dict params or a Vec/Map variable."""
+        if not params_nodes:
+            return query_head, base_args
+        # Unwrap a single tuple/list/dict params container (`execute(sql, (a, b))`)
+        if len(params_nodes) == 1:
+            p0 = params_nodes[0]
+            if isinstance(p0, ast.Constant) and p0.value is None:
+                return query_head, base_args
+            if isinstance(p0, (ast.Tuple, ast.List)):
+                params_nodes = list(p0.elts)
+            elif isinstance(p0, ast.Dict) and all(k is not None for k in p0.keys):
+                params_nodes = list(p0.values)
+            else:
+                p_expr = self.expr(p0)
+                pty = peel(p_expr.ty)
+                if pty.name == "Vec":
+                    idx = len(base_args)
+                    return (
+                        f"{{ let mut q = {query_head}; for p in ({{{idx}}}).iter().cloned() {{ q = q.bind(p); }} q }}",
+                        [*base_args, p_expr],
+                    )
+                if pty.name == MAP:
+                    idx = len(base_args)
+                    return (
+                        f"{{ let mut q = {query_head}; for p in ({{{idx}}}).values().cloned() {{ q = q.bind(p); }} q }}",
+                        [*base_args, p_expr],
+                    )
+                idx = len(base_args)
+                b_txt, used = self._bind_arg_tpl(idx, p_expr)
+                return f"{query_head}.bind({b_txt})", ([*base_args, p_expr] if used else base_args)
+        args = list(base_args)
+        chain = query_head
+        for p_node in params_nodes:
+            p_expr = self.expr(p_node)
+            idx = len(args)
+            b_txt, used = self._bind_arg_tpl(idx, p_expr)
+            chain += f".bind({b_txt})"
+            if used:
+                args.append(p_expr)
+        return chain, args
+
+    def _call_cursor(self, node: ast.Call, cur_name: str, method: str) -> ir.RExpr:
+        conn_e, exec_kind, rows_var, is_async = self.cursors[cur_name]
+        conn_dup = ir.dup(conn_e)
+        if method == "close":
+            if is_async:
+                self.ctx.templates += 1
+                return ir.Template(template="async { () }", args=[], ty=T("Future", UNIT))
+            return ir.Lit(kind="unit")
+        if method == "execute":
+            if not node.args:
+                raise Unsupported("PY2RS019", "cursor.execute() requires SQL argument", node)
+            sql_e = self.expr(node.args[0])
+            param_nodes = list(node.args[1:])
+            for k in node.keywords:
+                if k.arg == "params":
+                    param_nodes.append(k.value)
+            if is_async:
+                exec_tpl = self._sqlx_executor_tpl(conn_dup, exec_kind)
+                if rows_var is not None:
+                    q_head = "sqlx::query_scalar::<_, serde_json::Value>({1}.as_str())"
+                    q_expr, q_args = self._sqlx_build_binds(param_nodes, [conn_dup, sql_e], q_head)
+                    tpl = (
+                        f"{q_expr}.fetch_all({exec_tpl}).await"
+                        f".map(|fetched| {{ {rows_var}.clear(); {rows_var}.extend(fetched); }})"
+                        f".map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+                    )
+                    return self._async_db_result(node, tpl, q_args, UNIT, "cursor.execute()")
+                q_head = "sqlx::query({1}.as_str())"
+                q_expr, q_args = self._sqlx_build_binds(param_nodes, [conn_dup, sql_e], q_head)
+                tpl = (
+                    f"{q_expr}.execute({exec_tpl}).await"
+                    f".map(|r| r.rows_affected() as i64)"
+                    f".map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+                )
+                return self._async_db_result(node, tpl, q_args, INT, "cursor.execute()")
+            # Sync cursor (postgres::Client / duckdb / rusqlite)
+            if exec_kind == "pgsync":
+                call = ir.Template(
+                    template="{0}.execute({1}.as_str(), &[]).map(|n| n as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                    args=[conn_dup, sql_e],
+                    ty=INT,
+                )
+                return self._db_result(node, call, INT, "cursor.execute()")
+            if exec_kind == "duckdb":
+                call = ir.Template(
+                    template="{0}.execute_batch({1}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                    args=[conn_dup, sql_e],
+                    ty=UNIT,
+                )
+                return self._db_result(node, call, UNIT, "cursor.execute()")
+            call = ir.Template(
+                template="{0}.execute({1}.as_str(), []).map(|n| n as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+                args=[conn_dup, sql_e],
+                ty=INT,
+            )
+            return self._db_result(node, call, INT, "cursor.execute()")
+        if method == "fetchone" and rows_var is not None:
+            self.ctx.templates += 1
+            body_tpl = f"if {rows_var}.is_empty() {{ None }} else {{ Some({rows_var}.remove(0)) }}"
+            if is_async:
+                return ir.Template(
+                    template=f"async {{ {body_tpl} }}",
+                    args=[],
+                    ty=T("Future", option(VALUE)),
+                )
+            return ir.Template(template=body_tpl, args=[], ty=option(VALUE))
+        if method == "fetchall" and rows_var is not None:
+            self.ctx.templates += 1
+            body_tpl = f"std::mem::take(&mut {rows_var})"
+            if is_async:
+                return ir.Template(
+                    template=f"async {{ {body_tpl} }}",
+                    args=[],
+                    ty=T("Future", T("Vec", VALUE)),
+                )
+            return ir.Template(template=body_tpl, args=[], ty=T("Vec", VALUE))
+        if method == "fetchmany" and rows_var is not None:
+            self.ctx.templates += 1
+            n_e = self.expr(node.args[0]) if node.args else int_lit(1)
+            body_tpl = f"{{{{ let n = ({{0}} as usize).min({rows_var}.len()); {rows_var}.drain(..n).collect::<Vec<_>>() }}}}"
+            if is_async:
+                return ir.Template(
+                    template=f"async {body_tpl}",
+                    args=[n_e],
+                    ty=T("Future", T("Vec", VALUE)),
+                )
+            return ir.Template(template=body_tpl, args=[n_e], ty=T("Vec", VALUE))
+        raise Unsupported("PY2RS019", f"cursor.{method}()", node)
+
     def m_pgpool_execute(
         self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        (sql,) = self._argc(node, args, 1)
-        tpl = "sqlx::Executor::execute(&{0}, {1}.as_str()).await.map(|r| r.rows_affected() as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
-        return self._async_db_result(node, tpl, [pool, sql], INT, "pgpool.execute()")
+        if not node.args:
+            raise Unsupported("PY2RS019", "pgpool.execute() requires SQL argument", node)
+        sql = args[0]
+        param_nodes = list(node.args[1:])
+        q_head = "sqlx::query({1}.as_str())"
+        q_expr, q_args = self._sqlx_build_binds(param_nodes, [pool, sql], q_head)
+        tpl = (
+            f"{q_expr}.execute(&{{0}}).await"
+            f".map(|r| r.rows_affected() as i64)"
+            f".map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        )
+        return self._async_db_result(node, tpl, q_args, INT, "pgpool.execute()")
+
+    def m_pgpool_fetch(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if not node.args:
+            raise Unsupported("PY2RS019", "pgpool.fetch() requires SQL argument", node)
+        q_expr, q_args = self._sqlx_build_binds(
+            list(node.args[1:]),
+            [pool, args[0]],
+            "sqlx::query_scalar::<_, serde_json::Value>({1}.as_str())",
+        )
+        tpl = f"{q_expr}.fetch_all(&{{0}}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, q_args, T("Vec", VALUE), "pgpool.fetch()")
+
+    def m_pgpool_fetchrow(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if not node.args:
+            raise Unsupported("PY2RS019", "pgpool.fetchrow() requires SQL argument", node)
+        q_expr, q_args = self._sqlx_build_binds(
+            list(node.args[1:]),
+            [pool, args[0]],
+            "sqlx::query_scalar::<_, serde_json::Value>({1}.as_str())",
+        )
+        tpl = f"{q_expr}.fetch_optional(&{{0}}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, q_args, option(VALUE), "pgpool.fetchrow()")
+
+    def m_pgpool_fetchval(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self.m_pgpool_fetchrow(node, pool, args, kw)
 
     def m_pgpool_close(
         self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
@@ -1867,12 +2191,87 @@ class CallLowerer(ExprLowerer):
         self.ctx.templates += 1
         return ir.Template(template="{0}.close()", args=[pool], ty=T("Future", UNIT))
 
+    def m_pgpool_connection(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        conn_ty = T("sqlx::pool::PoolConnection<sqlx::Postgres>")
+        tpl = "{0}.acquire().await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, [pool], conn_ty, "pgpool.connection()")
+
+    def m_pgpool_acquire(
+        self, node: ast.Call, pool: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self.m_pgpool_connection(node, pool, args, kw)
+
     def m_pgconn_execute(
         self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        (sql,) = self._argc(node, args, 1)
-        tpl = "sqlx::Executor::execute(&mut {0}, {1}.as_str()).await.map(|r| r.rows_affected() as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
-        return self._async_db_result(node, tpl, [conn, sql], INT, "pgconn.execute()")
+        if not node.args:
+            raise Unsupported("PY2RS019", "pgconn.execute() requires SQL argument", node)
+        sql = args[0]
+        param_nodes = list(node.args[1:])
+        if (p_kw := kw.get("params")) is not None:
+            param_nodes.append(p_kw)
+        exec_tpl = self._sqlx_executor_tpl(conn)
+        q_expr, q_args = self._sqlx_build_binds(
+            param_nodes, [conn, sql], "sqlx::query({1}.as_str())"
+        )
+        tpl = (
+            f"{q_expr}.execute({exec_tpl}).await"
+            f".map(|r| r.rows_affected() as i64)"
+            f".map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        )
+        return self._async_db_result(node, tpl, q_args, INT, "pgconn.execute()")
+
+    def m_pgconn_fetch(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if not node.args:
+            raise Unsupported("PY2RS019", "pgconn.fetch() requires SQL argument", node)
+        exec_tpl = self._sqlx_executor_tpl(conn)
+        q_expr, q_args = self._sqlx_build_binds(
+            list(node.args[1:]),
+            [conn, args[0]],
+            "sqlx::query_scalar::<_, serde_json::Value>({1}.as_str())",
+        )
+        tpl = f"{q_expr}.fetch_all({exec_tpl}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, q_args, T("Vec", VALUE), "pgconn.fetch()")
+
+    def m_pgconn_fetchrow(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        if not node.args:
+            raise Unsupported("PY2RS019", "pgconn.fetchrow() requires SQL argument", node)
+        exec_tpl = self._sqlx_executor_tpl(conn)
+        q_expr, q_args = self._sqlx_build_binds(
+            list(node.args[1:]),
+            [conn, args[0]],
+            "sqlx::query_scalar::<_, serde_json::Value>({1}.as_str())",
+        )
+        tpl = f"{q_expr}.fetch_optional({exec_tpl}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, q_args, option(VALUE), "pgconn.fetchrow()")
+
+    def m_pgconn_fetchval(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        return self.m_pgconn_fetchrow(node, conn, args, kw)
+
+    def m_pgconn_commit(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        exec_tpl = self._sqlx_executor_tpl(conn)
+        tpl = f'sqlx::Executor::execute({exec_tpl}, "COMMIT").await.map(|_| ()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))'
+        return self._async_db_result(node, tpl, [conn], UNIT, "pgconn.commit()")
+
+    def m_pgconn_rollback(
+        self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        exec_tpl = self._sqlx_executor_tpl(conn)
+        tpl = f'sqlx::Executor::execute({exec_tpl}, "ROLLBACK").await.map(|_| ()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))'
+        return self._async_db_result(node, tpl, [conn], UNIT, "pgconn.rollback()")
 
     def m_pgconn_close(
         self, node: ast.Call, conn: ir.RExpr, args: list[ir.RExpr], kw: KwBag
@@ -1885,7 +2284,8 @@ class CallLowerer(ExprLowerer):
     def m_pgsync_execute(
         self, node: ast.Call, client: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
-        (sql,) = self._argc(node, args, 1)
+        args = self._argc(node, args, 1, 2)
+        sql = args[0]
         call = ir.Template(
             template="{0}.execute({1}.as_str(), &[]).map(|n| n as i64).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
             args=[client, sql],

@@ -15,7 +15,7 @@ from __future__ import annotations
 import ast
 
 from ..ir import nodes as ir
-from ..ir.rtypes import BOOL, UNIT, RType, T
+from ..ir.rtypes import BOOL, UNIT, RType, T, peel
 from ..ir.types import dotted
 from ..passes.raises import class_name, handler_kinds, is_a, kind_ref, parents
 from .lowerer import Unsupported, Var, local_name
@@ -57,6 +57,9 @@ class ExceptionLowerer(ModelCalls):
         raise NotImplementedError
 
     def block(self, stmts: list[ast.stmt], tail: bool = False, after: int = 0) -> list[ir.RStmt]:
+        raise NotImplementedError
+
+    def bind(self, name: str, e: ir.RExpr, declared: RType | None = None) -> list[ir.RStmt]:
         raise NotImplementedError
 
     # -- helpers ----------------------------------------------------------------------------
@@ -305,13 +308,14 @@ class ExceptionLowerer(ModelCalls):
             ir.Let(ir.PTuple(pats), None, ir.BlockX(stmts=[match])),
         ]
 
-    # -- with --------------------------------------------------------------------------------
+    # -- with / async with -------------------------------------------------------------------
     def st_With(self, s: ast.With) -> list[ir.RStmt]:
         item = s.items[0].context_expr if len(s.items) == 1 else None
         if (
             isinstance(item, ast.Call)
             and dotted(item.func).split(".")[-1] == "suppress"
             and item.args
+            and s.items[0].optional_vars is None
         ):
             handler = ast.ExceptHandler(
                 type=item.args[0]
@@ -325,7 +329,261 @@ class ExceptionLowerer(ModelCalls):
             ast.copy_location(handler, s)
             ast.fix_missing_locations(node)
             return self.st_Try(node)
-        raise Unsupported("PY2RS025", "with (only contextlib.suppress is lowered)", s)
+        return self._lower_with(s, s.items, s.body, is_async=False)
+
+    def st_AsyncWith(self, s: ast.AsyncWith) -> list[ir.RStmt]:
+        return self._lower_with(s, s.items, s.body, is_async=True)
+
+    def _body_fetches_cursor(self, body: list[ast.stmt], cur_name: str) -> bool:
+        for st in body:
+            for n in ast.walk(st):
+                if (
+                    isinstance(n, ast.Attribute)
+                    and isinstance(n.value, ast.Name)
+                    and n.value.id == cur_name
+                    and n.attr in ("fetchone", "fetchall", "fetchmany", "rowcount")
+                ):
+                    return True
+        return False
+
+    def _exec_kind_of(self, ty: RType) -> str | None:
+        base = peel(ty)
+        if base.name == "sqlx::PgPool":
+            return "pgpool"
+        if base.name == "sqlx::PgConnection":
+            return "pgconn_deref" if ty.name == "&mut" else "pgconn"
+        if base.name in (
+            "sqlx::pool::PoolConnection<sqlx::Postgres>",
+            "sqlx::Transaction<'_, sqlx::Postgres>",
+        ):
+            return "pgconn_deref"
+        if base.name == "postgres::Client":
+            return "pgsync"
+        if base.name == "duckdb::Connection":
+            return "duckdb"
+        if base.name == "rusqlite::Connection":
+            return "sqlite"
+        return None
+
+    def _lower_with(
+        self,
+        s: ast.With | ast.AsyncWith,
+        items: list[ast.withitem],
+        body: list[ast.stmt],
+        *,
+        is_async: bool,
+    ) -> list[ir.RStmt]:
+        if not items:
+            return self.block(body, after=s.lineno)
+        head_item, *rest_items = items
+        ctx_expr = head_item.context_expr
+        target = head_item.optional_vars
+        if target is not None and not isinstance(target, ast.Name):
+            raise Unsupported("PY2RS025", "with target must be a simple variable name", s)
+        var_name = target.id if isinstance(target, ast.Name) else None
+
+        # 1. `conn.cursor(...)` -> scoped cursor handle backed by the DB connection
+        if (
+            isinstance(ctx_expr, ast.Call)
+            and isinstance(ctx_expr.func, ast.Attribute)
+            and ctx_expr.func.attr == "cursor"
+        ):
+            conn_e = self.expr(ctx_expr.func.value)
+            exec_kind = self._exec_kind_of(conn_e.ty)
+            if exec_kind is not None:
+                return self._with_cursor(
+                    s, conn_e, exec_kind, var_name, rest_items, body, is_async=is_async
+                )
+
+        # 2. `pool.connection()` / `pool.acquire()` -> sqlx PoolConnection (auto-returned on Drop)
+        if (
+            is_async
+            and isinstance(ctx_expr, ast.Call)
+            and isinstance(ctx_expr.func, ast.Attribute)
+            and ctx_expr.func.attr in ("connection", "acquire")
+        ):
+            pool_e = self.expr(ctx_expr.func.value)
+            if peel(pool_e.ty).name == "sqlx::PgPool":
+                return self._with_pg_acquire(s, pool_e, var_name, rest_items, body)
+
+        # 3. `conn.transaction()` -> sqlx Transaction (commit at block end, rollback on Drop)
+        if (
+            is_async
+            and isinstance(ctx_expr, ast.Call)
+            and isinstance(ctx_expr.func, ast.Attribute)
+            and ctx_expr.func.attr == "transaction"
+        ):
+            conn_e = self.expr(ctx_expr.func.value)
+            exec_kind = self._exec_kind_of(conn_e.ty)
+            if exec_kind in ("pgpool", "pgconn", "pgconn_deref"):
+                conn_name = (
+                    ctx_expr.func.value.id if isinstance(ctx_expr.func.value, ast.Name) else None
+                )
+                return self._with_pg_tx(s, conn_e, exec_kind, var_name, conn_name, rest_items, body)
+
+        # 4. General RAII `with expr [as var]:` / `async with expr [as var]:`
+        try:
+            entered = self.expr(ctx_expr)
+        except Unsupported as exc:
+            raise Unsupported("PY2RS025", exc.construct, s) from exc
+        if is_async and peel(entered.ty).name == "Future":
+            inner_ty = entered.ty.args[0] if entered.ty.args else UNIT
+            fallible = len(entered.ty.args) > 1
+            awaited: ir.RExpr = ir.AwaitX(operand=entered, ty=inner_ty)
+            entered = self.question(awaited, inner_ty, s) if fallible else awaited
+        elif not entered.ty.known:
+            raise Unsupported(
+                "PY2RS025", "async with" if is_async else "with (unknown context manager)", s
+            )
+
+        self.push()
+        try:
+            stmts: list[ir.RStmt] = []
+            if var_name is not None:
+                stmts.extend(self.bind(var_name, entered))
+            else:
+                stmts.append(ir.Let(ir.PWild(), None, entered))
+            stmts.extend(
+                self._lower_with(s, rest_items, body, is_async=is_async)
+                if rest_items
+                else self.block(body, after=s.lineno)
+            )
+        finally:
+            self.pop()
+        return [ir.ExprS(ir.BlockX(stmts=stmts))]
+
+    def _with_cursor(
+        self,
+        s: ast.With | ast.AsyncWith,
+        conn_e: ir.RExpr,
+        exec_kind: str,
+        var_name: str | None,
+        rest_items: list[ast.withitem],
+        body: list[ast.stmt],
+        *,
+        is_async: bool,
+    ) -> list[ir.RStmt]:
+        stmts: list[ir.RStmt] = []
+        rows_var: str | None = None
+        if var_name is not None and self._body_fetches_cursor(body, var_name):
+            rows_var = f"{local_name(var_name)}_rows"
+            stmts.append(
+                ir.Let(
+                    ir.PVar(rows_var, True),
+                    T("Vec", T("serde_json::Value")),
+                    ir.Call(func=ir.Path(path="Vec::new"), ty=T("Vec", T("serde_json::Value"))),
+                )
+            )
+        cur_ty = T("py2rs::PgCursor" if is_async else "py2rs::SyncCursor")
+        prev_cursors = dict(self.cursors)
+        self.push()
+        try:
+            if var_name is not None:
+                self.declare(var_name, cur_ty)
+                self.cursors[var_name] = (conn_e, exec_kind, rows_var, is_async)
+            stmts.extend(
+                self._lower_with(s, rest_items, body, is_async=is_async)
+                if rest_items
+                else self.block(body, after=s.lineno)
+            )
+        finally:
+            self.pop()
+            self.cursors = prev_cursors
+        return [ir.ExprS(ir.BlockX(stmts=stmts))]
+
+    def _with_pg_acquire(
+        self,
+        s: ast.With | ast.AsyncWith,
+        pool_e: ir.RExpr,
+        var_name: str | None,
+        rest_items: list[ast.withitem],
+        body: list[ast.stmt],
+    ) -> list[ir.RStmt]:
+        conn_ty = T("sqlx::pool::PoolConnection<sqlx::Postgres>")
+        self.ctx.templates += 1
+        tpl = "{0}.acquire().await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        if self.catches("RuntimeError"):
+            acq: ir.RExpr = self.question(
+                ir.Template(template=tpl, args=[pool_e], ty=conn_ty), conn_ty, s
+            )
+        else:
+            self.drift("PY2RS045", s, "pool.connection() panics on error outside a try")
+            acq = ir.Template(template=f"rt::or_panic({tpl})", args=[pool_e], ty=conn_ty)
+        self.push()
+        try:
+            stmts: list[ir.RStmt] = []
+            if var_name is not None:
+                v = self.declare(var_name, conn_ty)
+                stmts.append(ir.Let(ir.PVar(v.rust, True), conn_ty, acq))
+            else:
+                stmts.append(ir.Let(ir.PWild(), None, acq))
+            stmts.extend(
+                self._lower_with(s, rest_items, body, is_async=True)
+                if rest_items
+                else self.block(body, after=s.lineno)
+            )
+        finally:
+            self.pop()
+        return [ir.ExprS(ir.BlockX(stmts=stmts))]
+
+    def _with_pg_tx(
+        self,
+        s: ast.With | ast.AsyncWith,
+        conn_e: ir.RExpr,
+        exec_kind: str,
+        var_name: str | None,
+        conn_name: str | None,
+        rest_items: list[ast.withitem],
+        body: list[ast.stmt],
+    ) -> list[ir.RStmt]:
+        tx_ty = T("sqlx::Transaction<'_, sqlx::Postgres>")
+        tx_rust = local_name(var_name) if var_name else f"tx_{self._next_label()}"
+        self.ctx.templates += 1
+        if exec_kind == "pgpool":
+            begin_tpl = "{0}.begin().await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        elif exec_kind == "pgconn_deref":
+            begin_tpl = "sqlx::Connection::begin(&mut *{0}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        else:
+            begin_tpl = "sqlx::Connection::begin(&mut {0}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        if self.catches("RuntimeError"):
+            begin_e: ir.RExpr = self.question(
+                ir.Template(template=begin_tpl, args=[conn_e], ty=tx_ty), tx_ty, s
+            )
+        else:
+            self.drift("PY2RS045", s, "conn.transaction() panics on error outside a try")
+            begin_e = ir.Template(template=f"rt::or_panic({begin_tpl})", args=[conn_e], ty=tx_ty)
+
+        self.push()
+        try:
+            stmts: list[ir.RStmt] = []
+            if var_name is not None:
+                v = self.declare(var_name, tx_ty)
+                tx_rust = v.rust
+            elif conn_name is not None:
+                # Inside `async with conn.transaction():`, route `conn` operations through the tx
+                self.frames[-1][conn_name] = Var(tx_rust, tx_ty)
+            stmts.append(ir.Let(ir.PVar(tx_rust, True), None, begin_e))
+            inner_stmts = (
+                self._lower_with(s, rest_items, body, is_async=True)
+                if rest_items
+                else self.block(body, after=s.lineno)
+            )
+            stmts.extend(inner_stmts)
+            if not (body and isinstance(body[-1], (ast.Return, ast.Raise))):
+                commit_tpl = "{0}.commit().await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+                tx_var = ir.Var(name=tx_rust, ty=tx_ty)
+                if self.catches("RuntimeError"):
+                    commit_e: ir.RExpr = self.question(
+                        ir.Template(template=commit_tpl, args=[tx_var], ty=UNIT), UNIT, s
+                    )
+                else:
+                    commit_e = ir.Template(
+                        template=f"rt::or_panic({commit_tpl})", args=[tx_var], ty=UNIT
+                    )
+                stmts.append(ir.ExprS(commit_e))
+        finally:
+            self.pop()
+        return [ir.ExprS(ir.BlockX(stmts=stmts))]
 
 
 def result_of(ty: RType) -> RType:

@@ -37,7 +37,10 @@ KNOWN_KWARGS = frozenset(NUMERIC_RULES) | frozenset(LENGTH_RULES) | frozenset(TR
 SCALARS = ("i64", "f64", "bool", "String")
 BENIGN_CONFIG = frozenset(
     {"from_attributes", "arbitrary_types_allowed", "title", "protected_namespaces",
-     "defer_build", "use_attribute_docstrings", "json_schema_extra", "use_enum_values", "validate_by_alias"}
+     "defer_build", "use_attribute_docstrings", "json_schema_extra", "use_enum_values",
+     "validate_by_alias", "env_file", "env_file_encoding", "env_prefix",
+     "env_nested_delimiter", "case_sensitive", "env_ignore_empty", "secrets_dir",
+     "cli_parse_args"}
 )  # fmt: skip
 CONFIG_TRANSFORMS = {
     "str_strip_whitespace": "strip_whitespace",

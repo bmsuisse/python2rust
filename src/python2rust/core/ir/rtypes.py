@@ -53,6 +53,8 @@ NOT_CLONED = frozenset(
         "rusqlite::Connection",
         "postgres::Client",
         "sqlx::PgConnection",
+        "sqlx::pool::PoolConnection<sqlx::Postgres>",
+        "sqlx::Transaction<'_, sqlx::Postgres>",
     }
 )  # moved or borrowed as-is, never cloned
 MAP, SET = "IndexMap", "IndexSet"
