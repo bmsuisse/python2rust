@@ -39,6 +39,7 @@ BUILTIN_PARENTS: dict[str, str | None] = {
     "FileNotFoundError": "OSError",
     "TimeoutError": "OSError",
     "StopIteration": "Exception",
+    "HTTPException": "Exception",
 }
 
 

@@ -4,5 +4,5 @@ Importing this package is deliberately cheap. The translator core (`python2rust.
 and the optional MCP SDK are imported lazily by the commands that need them.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 __all__ = ["__version__"]

@@ -153,8 +153,33 @@ mutability, type-annotations-needed, lifetime, wrong-arg-count, no-such-field, a
 Crate imports show as `unresolved-import` unless you pass `--deps-from Cargo.toml`.
 
 Other commands: `coverage PATH... --json` (corpus metrics, plus a markdown table), `constructs`
-(the core's own list: supported / partial / todo constructs with their PY2RS codes), `doctor --json` (python, core, rustfmt, cargo,
-config), `schema`, `skill`, `mcp` (stdio MCP server, needs `python2rust[mcp]`).
+(the core's own list: supported / partial / todo constructs with their PY2RS codes), `review PATH... --json`
+(BeautifulRust + FastAPI/Axum static idiom reviewer, plus `--lint-ratchet CARGO_DIR`),
+`explain-lint LINT --json` (application vs library lint guidance),
+`layers DIR --baseline FILE --json` (R1/R2/R4 Axum layering ratchet),
+`fallbacks DIR --max 0 --json` (strangler-fig Python hand-back ratchet),
+`scaffold fastapi -o DIR --name NAME --json` (clean layered Axum + Utoipa workspace),
+`contract PY_OPENAPI.json [RS_OPENAPI_OR_CRATE] --json` (`--generate-inventory-test OUT.rs` / `--probe-url URL` for auth-before-422),
+`doctor --json` (python, core, rustfmt, cargo, config), `schema`, `skill`, `mcp` (stdio MCP server, needs `python2rust[mcp]`).
+
+## Idiomatic Rust & BeautifulRust Guidance
+
+Adapted from [BeautifulRust](https://www.beautifulrust.dev/) (MIT), with explicit overrides for application / FastAPI services:
+
+- **Keep the port proportionate**: port observable behavior into idiomatic Rust (`Result`, enums, `Option`, `IndexMap` only where order matters). Keep `rt::Shared` / `Rc` / `RefCell` internal — never leak them into `pub fn` or `pub struct` APIs.
+- **Application vs. Library profiles** (`--profile application` vs `library`):
+  - **Application / FastAPI services**: `unsafe_code = "forbid"`, typed `thiserror` enums mapped to `ApiError` (not `anyhow`), no speculative builders/newtypes/traits without a second caller, `elided_lifetimes_in_paths = "allow"` (required by `utoipa::path`), skip library-only doc/exhaustive lints, and promote deferred restriction lints (`unwrap_used`, `as_conversions`, `clone_on_ref_ptr`) monotonically via `review --lint-ratchet`.
+  - **Published libraries**: strict BeautifulRust (`pedantic`, `missing_docs`, `exhaustive_enums`, `unreachable_pub`, `max-fn-params-bools = 0`).
+- **Suppressions**: never put `#![deny(warnings)]` in source (enforce `-D warnings` in CI). Never add bare `#[allow(...)]` — fix the lint or use `#[expect(lint, reason = "...")]` on the narrowest item.
+- **Async hazards**: never hold a `std::sync::MutexGuard` / `RwLock*Guard` across `.await`; never call `std::fs` or `std::thread::sleep` directly in `async fn` (use `tokio::fs` or `spawn_blocking`, moving semaphore permits inside the closure).
+
+## FastAPI Backend → Axum + Utoipa Checklist
+
+1. **Scaffold cleanly from day one**: `python2rust scaffold fastapi -o rust/ --name myservice` creates `routes/` (pure tables), `handlers/`, `services/`, `models/`, `state.rs` (nested `FromRef` sub-states), `settings.rs` (`from_lookup`, never mutating process env in tests), `api_error.rs` (`ApiError` + `Check`), and `--print-openapi` for `env -i` OpenAPI drift checks.
+2. **Auth before 422**: FastAPI runs `Depends(auth)` before body/query parsing; Axum runs extractors in parameter order. Always put auth/caller extractors (or route-group middleware) **before** `Query`/`Path`/`Json`/`Multipart` extractors. Verify with `python2rust review` and `python2rust contract PY.json --probe-url http://127.0.0.1:PORT`.
+3. **One `routes!()` per distinct path**: combining two different paths in one `utoipa_axum::routes!(a, b)` compiles cleanly and **panics at router startup**. Only share one `routes!()` for different HTTP methods on the *same* path. Note also that Axum auto-registers `HEAD` on `GET` handlers.
+4. **Prevent sprawl with monotonic ratchets**: run `python2rust layers crates/ --baseline layers-ratchet.json` (R1 no HTTP in domain, R2 no DB in HTTP, R4 pure route tables) and `python2rust fallbacks crates/ --max 0` at cutover.
+5. **Live route inventory**: run `python2rust contract openapi-py.json --generate-inventory-test tests/route_inventory.rs` to probe every FastAPI endpoint through the real `Router` in `cargo test`.
 
 ## Configuration
 
@@ -207,7 +232,8 @@ proven by any of this: add tests on both sides for anything that matters.
 ## MCP
 
 `python2rust mcp` serves the same operations over stdio: `translate_source`, `list_todos`,
-`explain_diagnostic`, `check_rust`, `coverage`, `apply_patch`, and the workflow tools `init_questions`, `init_apply`,
+`explain_diagnostic`, `explain_lint`, `review_rust`, `check_layers`, `check_rust`, `coverage`, `apply_patch`,
+and the workflow tools `init_questions`, `init_apply`,
 `plan`, `next_unit`, `mark_done` (needs `--allow-compile`; never runs your Python) and `status`. Each returns the JSON documents above. Paths the tools
 read (config, coverage) are limited to `--root` (default: the working directory). The tools that run cargo
 (`check_rust`, `apply_patch`, coverage levels check and above) need `--allow-compile`: cargo executes code and

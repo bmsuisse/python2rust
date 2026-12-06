@@ -79,6 +79,9 @@ OTHER: list[Construct] = [
     {"id": "func.decorator", "name": "decorators", "status": "todo", "phase": "0.2", "codes": ["PY2RS014"]},
     {"id": "func.variadic", "name": "*args / **kwargs parameters", "status": "partial", "phase": "0.1", "codes": ["PY2RS015", "PY2RS034"]},
     {"id": "func.defaults", "name": "default arguments", "status": "partial", "phase": "0.1", "codes": ["PY2RS016", "PY2RS033"]},
+    {"id": "fastapi.router", "name": "FastAPI / APIRouter route decorators -> #[utoipa::path]", "status": "partial", "phase": "0.2", "codes": ["PY2RS064", "PY2RS065"]},
+    {"id": "fastapi.http_exception", "name": "FastAPI raise HTTPException -> PyError::http / ApiError", "status": "supported", "phase": "0.2", "codes": []},
+    {"id": "fastapi.depends", "name": "FastAPI Depends() -> extractor/middleware TODO (auth-before-422)", "status": "todo", "phase": "0.2", "codes": ["PY2RS064"]},
 ]  # fmt: skip
 
 

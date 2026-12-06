@@ -91,7 +91,13 @@ human text is on stderr. Nothing is interactive. `-` reads stdin.
    a child process with best-effort limits, not an OS sandbox, so only with the human's yes): it compares outputs and reports `passed`, `passed-judged`, `failed`
    (with a shrunk counterexample), `needs-judgement` or `not-applicable` (untested, never a pass). A judged
    pass on a `needs_review` function is never enough: it needs a rules-level pass or `--ack-review TODO_ID`.
-   `python2rust contract` (experimental) diffs a FastAPI app's OpenAPI document against the Rust one.
+   `python2rust contract` diffs a FastAPI app's OpenAPI document against the Rust one, generates a
+   live `route_inventory_tests.rs` harness (`--generate-inventory-test`), and probes running servers
+   for unrouted endpoints and auth-before-422 leaks (`--probe-url`).
+   Run `python2rust review PATH --profile application|library --json` (BeautifulRust idioms +
+   FastAPI/Axum hazards), `python2rust explain-lint LINT --json`, `python2rust layers DIR --json`
+   (R1/R2/R4 layering ratchet), `python2rust fallbacks DIR --max 0 --json`, and
+   `python2rust scaffold fastapi -o DIR --name NAME --json` for layered Axum + Utoipa workspaces.
 7. **Say what is left.** End every run with: files translated, TODOs closed, TODOs left (with ids),
    items flagged for review, `check` status. Never claim "done" while any of these is open.
 
@@ -100,7 +106,8 @@ model the whole file when todos depend on each other or when `check` errors are 
 touch.
 
 An MCP server (`python2rust mcp`, `pip install 'python2rust[mcp]'`) exposes the same loop as tools:
-`translate_source`, `list_todos`, `explain_diagnostic`, `check_rust`, `coverage`, `apply_patch`, plus the workflow
+`translate_source`, `list_todos`, `explain_diagnostic`, `explain_lint`, `review_rust`, `check_layers`,
+`check_rust`, `coverage`, `apply_patch`, plus the workflow
 tools `init_questions`, `init_apply`, `plan`, `next_unit`, `mark_done` and `status`. The tools that run cargo
 (`check_rust`, `apply_patch`, coverage levels check and above) are off unless the server is started with
 `--allow-compile`: cargo executes code and these tools compile Rust a model supplied. Tell the human before

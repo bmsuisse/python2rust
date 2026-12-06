@@ -30,6 +30,8 @@ Rules:
 - Preserve the Python behaviour exactly: same results, same error cases, same defaults, same order of checks.
 - Output the code that goes BETWEEN the function's outer braces. Do not repeat the signature, do not add commentary.
 - Do not use todo!, unimplemented!, panic!, unwrap(), expect(), #[allow], unsafe, or Default::default() as a stand-in value: handle the case or propagate the error.
+- Write idiomatic Rust (BeautifulRust principles): prefer `?` and typed errors, avoid unnecessary clones, use `TryFrom` over lossy `as` casts, never hold a sync Mutex/RwLock guard across `.await`, and never block Tokio worker threads with `std::fs` or `std::thread::sleep`.
+- For FastAPI/Axum route code: authenticate/authorize before validating query/body (401/403 before 422), keep one `routes!()` call per distinct path, and return `ApiError` or `Box<Response>` rather than a bare `Response`.
 - Use only the standard library and the crates already used in the signatures shown (serde, serde_json, indexmap, chrono, uuid).
 - Put any `use` declarations at the top of your answer; they are valid inside a function body.
 Reply with exactly one ```rust fenced block containing the body, or a JSON object {"replacement": "<body>"}.\

@@ -89,6 +89,8 @@ DIAGNOSTIC_CODES: dict[str, str] = {
     "PY2RS061": "Drift: a recursive call may reach Python's recursion limit; generated Rust uses its native stack.",
     "PY2RS062": "A Python string literal contains a surrogate code point, which Rust strings cannot represent.",
     "PY2RS063": "Drift: this loop uses a snapshot; Python can raise RuntimeError if its dict or set changes during iteration.",
+    "PY2RS064": "FastAPI Depends() requires wiring an Axum extractor or middleware layer before body/query extractors (401/403 before 422).",
+    "PY2RS065": "FastAPI route lowered to #[utoipa::path]: note Axum implicit HEAD on GET and one routes!() call per distinct path.",
 }
 DRIFT_CODES = frozenset(
     {f"PY2RS04{i}" for i in (1, 2, 3, 4, 5, 6, 7, 9)}

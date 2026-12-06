@@ -264,6 +264,81 @@ def build_server(
 
         return await run(work)
 
+    @server.tool()
+    async def review_rust(
+        rust_source: str,
+        profile: str = "application",
+        path: str = "<string>.rs",
+    ) -> dict[str, Any]:
+        """Review Rust code for BeautifulRust idioms and FastAPI/Axum backend hazards.
+
+        Read-only static analysis (never runs cargo). Checks Axum extractor ordering (401/403 before
+        422), utoipa multi-path `routes!()` startup panics, sync locks held across `.await`,
+        blocking I/O in `async fn`, reachable panics, bare `#[allow]`, `unsafe`, and `rt::Shared`
+        leaks in public signatures. `profile` is `application` (default), `library`, or `none`.
+        """
+        from python2rust.agent import idiom_review
+
+        def work() -> dict[str, Any]:
+            if profile not in ("application", "library", "none"):
+                raise UsageError("profile must be application, library, or none")
+            findings = idiom_review.review_source(rust_source, path, profile=profile)
+            by_sev = {
+                s: sum(1 for f in findings if f.severity == s) for s in idiom_review.SEVERITY_RANK
+            }
+            by_rule: dict[str, int] = {}
+            for f in findings:
+                by_rule[f.rule] = by_rule.get(f.rule, 0) + 1
+            return ops.envelope(
+                "review",
+                ok=not findings,
+                profile=profile,
+                files_scanned=1,
+                finding_count=len(findings),
+                by_severity=by_sev,
+                by_rule=dict(sorted(by_rule.items())),
+                findings=[f.as_dict() for f in findings],
+                lint_ratchet=None,
+            )
+
+        return await run(work)
+
+    @server.tool()
+    async def explain_lint(lint: str) -> dict[str, Any]:
+        """Explain a rustc or clippy lint with BeautifulRust application vs library profile guidance.
+
+        Read-only lookup (never compiles project code). Use when `verify --level clippy` or
+        `review_rust` flags a lint you want to understand before fixing it cleanly.
+        """
+        from python2rust.verify import lints
+
+        def work() -> dict[str, Any]:
+            info = lints.explain_lint(lint, run_clippy=False)
+            return ops.envelope("explain-lint", ok=info["known"], **info)
+
+        return await run(work)
+
+    @server.tool()
+    async def check_layers(
+        path: str = ".",
+        baseline: str | None = None,
+        max_total: int | None = None,
+    ) -> dict[str, Any]:
+        """Check Axum layering rules (R1 no HTTP in domain, R2 no DB in HTTP, R4 pure route tables).
+
+        Read-only static check below the server root. Returns per-rule counts and any ratchet
+        violations against `baseline`.
+        """
+        from python2rust.verify import layers
+
+        def work() -> dict[str, Any]:
+            target = Path(_guard(base, path))
+            base_file = Path(_guard(base, baseline)) if baseline else None
+            res = layers.check_layers(target, baseline_path=base_file, max_total=max_total)
+            return ops.envelope("layers", **res)
+
+        return await run(work)
+
     from python2rust.server import mcp_workflow
 
     mcp_workflow.register(

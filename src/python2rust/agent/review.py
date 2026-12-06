@@ -11,14 +11,17 @@ import re
 from typing import Any
 
 FLOOR: tuple[tuple[str, str], ...] = (
-    ("crypto", r"\b(hashlib|hmac|secrets|cryptography|jwt|bcrypt)\b"),
+    ("crypto", r"\b(hashlib|hmac|secrets|cryptography|fernet|jwt|bcrypt)\b"),
     ("subprocess", r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*)\b"),
     (
         "file writes",
         r"""\bopen\([^)]*,\s*(?:mode\s*=\s*)?['"][rbt+]*[wax+]|\.write_(?:text|bytes)\(|\bshutil\.|"""
         r"""\bos\.(?:remove|unlink|rmdir|rename|replace|makedirs|mkdir|truncate)\b|\.unlink\(""",
     ),
-    ("permissions", r"(?i)\b(chmod|chown|is_admin|grant|revoke)\b|\b\w*permission\w*"),
+    (
+        "permissions",
+        r"(?i)\b(chmod|chown|is_admin|grant|revoke|authorize\w*|owner_oid|caller_proof|csrf|redirect_uri|sec_fetch)\b|\b\w*permission\w*",
+    ),
 )
 
 
