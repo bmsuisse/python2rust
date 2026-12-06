@@ -12,6 +12,7 @@ from graphlib import CycleError, TopologicalSorter
 from ..ir import nodes as ir
 from ..ir.rtypes import BOOL, FLOAT, INT, STR, T, peel
 from ..ir.types import TypeMapper, dotted
+from ..lower import fastapi as fastapi_lower
 from ..lower.calls import CallLowerer
 from ..lower.context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig, ModelInfo
 from ..lower.funcs import build_sig, convention, docstring, lower_function, todo_item
@@ -96,6 +97,8 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
             items += inside
             continue
         if module in CONSUMED_MODULES or module.split(".")[0] == "pydantic":
+            continue
+        if fastapi_lower.is_fastapi_import(module, name):
             continue
         if (
             name or module.split(".")[-1]
@@ -279,6 +282,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
     module.doc, body = docstring(tree.body)
     module.uses = ctx.uses
     register_model_bases(ctx, tree)
+    fastapi_lower.register_fastapi(ctx, tree)
     for stmt in tree.body:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)
@@ -355,6 +359,8 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             continue
         functions.add(slot.node.name)
         ctx.set_status(slot.node.name, before, slot.todos_sig == 0)
+    if ctx.routes:
+        module.items.append(fastapi_lower.route_table_comment(ctx.routes))
     if ctx.cfg.tests:
         with ctx.col.enclosing("tests"):
             result = lower_tests(ctx, mapper, tree, ctx.col.file, test_module)
@@ -808,6 +814,8 @@ def _assign(
         ctx.loggers.add(
             name
         )  # `logger = logging.getLogger(...)`: logger calls become tracing macros
+        return []
+    if fastapi_lower.is_router_binding(ctx, name, value):
         return []
     if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] == "NewType":
         assert isinstance(stmt, ast.Assign)

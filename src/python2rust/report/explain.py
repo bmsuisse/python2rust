@@ -112,6 +112,29 @@ _DOCS: dict[str, dict[str, Any]] = {
             "rust_after": "pub fn add(a: i64, b: i64) -> i64 {\n    rt::add(a, b)  // reviewed: inputs are small\n}",
         },
     },
+    "PY2RS064": {
+        "why": "FastAPI runs `Depends(...)` before parsing query/body parameters. Axum runs extractors "
+        "in parameter order, so placing `Json<T>` or `Query<T>` before auth leaks 422 to anonymous callers.",
+        "fix": "Mount auth/caller dependencies as a route-group middleware layer or place the auth "
+        "extractor parameter BEFORE `Query`, `Path`, `Json`, and `Multipart` extractors.",
+        "example": {
+            "python": "@router.post('/items')\nasync def create(body: ItemIn, user: User = Depends(require_user)) -> ItemOut: ...",
+            "rust_before": "pub async fn create(Json(body): Json<ItemIn>, user: AuthUser) -> Result<Json<ItemOut>, ApiError> { ... }",
+            "rust_after": "pub async fn create(user: AuthUser, Json(body): Json<ItemIn>) -> Result<Json<ItemOut>, ApiError> { ... }",
+        },
+    },
+    "PY2RS065": {
+        "why": "Axum automatically registers a HEAD handler for every GET route (unlike FastAPI), "
+        "and utoipa-axum panics at runtime on startup if a single `routes!(a, b)` call combines "
+        'handlers with different `path = "..."` strings.',
+        "fix": "Register each distinct path in its own `.routes(routes!(...))` call (only group "
+        "different HTTP methods on the same path) and mount an explicit HEAD handler if behavior differs.",
+        "example": {
+            "python": "@router.get('/items')\ndef list_items(): ...\n@router.get('/items/{id}')\ndef get_item(id: str): ...",
+            "rust_before": "OpenApiRouter::new().routes(routes!(list_items, get_item)) // panics at startup!",
+            "rust_after": "OpenApiRouter::new().routes(routes!(list_items)).routes(routes!(get_item))",
+        },
+    },
 }
 
 

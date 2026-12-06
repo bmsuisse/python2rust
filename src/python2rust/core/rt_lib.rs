@@ -402,14 +402,16 @@ pub mod kinds {
     kind!(FILE_NOT_FOUND_ERROR, "FileNotFoundError", Some(&OS_ERROR));
     kind!(TIMEOUT_ERROR, "TimeoutError", Some(&OS_ERROR));
     kind!(STOP_ITERATION, "StopIteration", Some(&EXCEPTION));
+    kind!(HTTP_EXCEPTION, "HTTPException", Some(&EXCEPTION));
 }
 
-/// The one crate-level error type: a kind in the tree, a message, and an optional cause
-/// (`raise X from e`).
+/// The one crate-level error type: a kind in the tree, a message, an optional HTTP status
+/// (for FastAPI `HTTPException`), and an optional cause (`raise X from e`).
 #[derive(Debug, Clone)]
 pub struct PyError {
     pub kind: &'static ExcKind,
     pub message: String,
+    pub status: Option<u16>,
     pub cause: Option<Box<PyError>>,
 }
 
@@ -425,7 +427,17 @@ impl PyError {
     pub fn new(kind: &'static ExcKind, message: impl Into<String>) -> Self {
         let message = message.into();
         let message = if kind.is_a(&kinds::KEY_ERROR) { repr_str(&message) } else { message };
-        PyError { kind, message, cause: None }
+        PyError { kind, message, status: None, cause: None }
+    }
+
+    /// A FastAPI `HTTPException(status_code=status, detail=detail)`.
+    pub fn http(status: u16, detail: impl Into<String>) -> Self {
+        PyError {
+            kind: &kinds::HTTP_EXCEPTION,
+            message: detail.into(),
+            status: Some(status),
+            cause: None,
+        }
     }
 
     /// `repr(e)`: the class name and the repr of its argument, like `KeyError('k')`.
@@ -442,7 +454,7 @@ impl PyError {
 
     /// An exception raised without arguments: `str(e)` is empty.
     pub fn bare(kind: &'static ExcKind) -> Self {
-        PyError { kind, message: String::new(), cause: None }
+        PyError { kind, message: String::new(), status: None, cause: None }
     }
 
     pub fn with_cause(mut self, cause: PyError) -> Self {
@@ -632,7 +644,7 @@ impl<A: PyRepr, B: PyRepr, C: PyRepr> PyRepr for (A, B, C) {
 /// The KeyError for a missing `key` (`d.get(&key).cloned().ok_or_else(|| rt::key_error(&key))?`);
 /// `str(e)` is the repr of the key, like CPython.
 pub fn key_error<K: PyRepr + ?Sized>(key: &K) -> PyError {
-    PyError { kind: &kinds::KEY_ERROR, message: key.py_repr(), cause: None }
+    PyError { kind: &kinds::KEY_ERROR, message: key.py_repr(), status: None, cause: None }
 }
 
 /// Unwrap a Result outside any `try`: Python would raise, here it panics with the exception class
@@ -2153,5 +2165,493 @@ mod tests {
         assert_eq!(max(vec![1.5, 9.5, 2.0]), 9.5);
         assert_eq!(min_opt(Vec::<i64>::new()), None);
         assert_eq!(max_opt([1, 2]), Some(2));
+    }
+}
+
+/// FastAPI / Pydantic wire-compatibility helpers: typed `ApiError`, post-parse `Check` trait,
+/// Pydantic-shaped 422 validation errors, last-value-wins query parsing, and lax int/bool coercion.
+/// Zero extra crate dependencies (uses `serde` + `serde_json` already in `python2rust-rt`).
+#[cfg(feature = "fastapi")]
+pub mod fastapi {
+    use std::borrow::Cow;
+    use std::fmt;
+
+    use serde::Serialize;
+    use serde_json::{Value, json};
+
+    use super::{PyError, kinds};
+
+    /// Post-parse domain checks for a typed request (bounds, patterns, cross-field rules).
+    pub trait Check {
+        fn check(&self) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
+    impl<T: Check> Check for Option<T> {
+        fn check(&self) -> Result<(), ApiError> {
+            self.as_ref().map_or(Ok(()), Check::check)
+        }
+    }
+
+    /// `Err(ApiError::invalid(loc, msg))` unless `ok`.
+    pub fn ensure(ok: bool, loc: impl Serialize, msg: impl Into<String>) -> Result<(), ApiError> {
+        if ok { Ok(()) } else { Err(ApiError::invalid(loc, msg)) }
+    }
+
+    /// Character-counted bounds (Unicode scalar values, matching Python `len(s)`).
+    pub fn ensure_chars(
+        text: &str,
+        loc: impl Serialize,
+        min: usize,
+        max: usize,
+    ) -> Result<(), ApiError> {
+        let count = text.chars().count();
+        if count < min {
+            return Err(ApiError::invalid(
+                loc,
+                format!("must have at least {min} characters"),
+            ));
+        }
+        if count > max {
+            return Err(ApiError::invalid(
+                loc,
+                format!("must have at most {max} characters"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Unified FastAPI-compatible API error type.
+    ///
+    /// Wire shapes:
+    /// - `Detail`: `{"detail": "<message>"}` (standard FastAPI `HTTPException`)
+    /// - `Validation`: `{"detail": [{"type", "loc", "msg", ...}]}`, status 422
+    /// - `Status`: bare HTTP status with empty body
+    /// - `Code`: `{"error": "<code>"}`
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ApiError {
+        Detail { status: u16, message: Cow<'static, str>, retry_after: Option<u64> },
+        Validation(Vec<Value>),
+        Status(u16),
+        Code { status: u16, code: &'static str },
+    }
+
+    impl ApiError {
+        pub fn new(status: u16, message: impl Into<Cow<'static, str>>) -> Self {
+            Self::Detail { status, message: message.into(), retry_after: None }
+        }
+
+        pub fn bad_request(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(400, message)
+        }
+
+        pub fn unauthorized(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(401, message)
+        }
+
+        pub fn forbidden(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(403, message)
+        }
+
+        pub fn not_found(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(404, message)
+        }
+
+        pub fn conflict(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(409, message)
+        }
+
+        pub fn unprocessable(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(422, message)
+        }
+
+        pub fn unavailable(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(503, message)
+        }
+
+        pub fn bad_gateway(message: impl Into<Cow<'static, str>>) -> Self {
+            Self::new(502, message)
+        }
+
+        /// Generic 500 response: never leaks internal causes to the client.
+        pub fn internal() -> Self {
+            Self::new(500, "internal error")
+        }
+
+        #[must_use]
+        pub fn retry_after(mut self, secs: u64) -> Self {
+            if let Self::Detail { retry_after, .. } = &mut self {
+                *retry_after = Some(secs);
+            }
+            self
+        }
+
+        pub fn invalid(loc: impl Serialize, msg: impl Into<String>) -> Self {
+            Self::Validation(vec![json!({
+                "type": "value_error",
+                "loc": loc,
+                "msg": msg.into(),
+            })])
+        }
+
+        pub fn status_code(&self) -> u16 {
+            match self {
+                Self::Detail { status, .. } | Self::Status(status) | Self::Code { status, .. } => {
+                    *status
+                }
+                Self::Validation(_) => 422,
+            }
+        }
+
+        pub fn retry_after_secs(&self) -> Option<u64> {
+            match self {
+                Self::Detail { retry_after, .. } => *retry_after,
+                _ => None,
+            }
+        }
+
+        /// FastAPI wire JSON body (`None` for bare `Status` responses).
+        pub fn body_json(&self) -> Option<Value> {
+            match self {
+                Self::Detail { message, .. } => Some(json!({ "detail": message })),
+                Self::Validation(errors) => Some(json!({ "detail": errors })),
+                Self::Status(_) => None,
+                Self::Code { code, .. } => Some(json!({ "error": code })),
+            }
+        }
+    }
+
+    impl fmt::Display for ApiError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Detail { status, message, .. } => write!(f, "{status}: {message}"),
+                Self::Validation(_) => f.write_str("request validation failed"),
+                Self::Status(status) => write!(f, "{status}"),
+                Self::Code { status, code } => write!(f, "{status}: {code}"),
+            }
+        }
+    }
+
+    impl std::error::Error for ApiError {}
+
+    impl From<PyError> for ApiError {
+        fn from(err: PyError) -> Self {
+            if let Some(status) = err.status {
+                return Self::new(status, err.message);
+            }
+            if err.is_a(&kinds::VALIDATION_ERROR) {
+                return Self::unprocessable(err.message);
+            }
+            if err.is_a(&kinds::VALUE_ERROR) {
+                return Self::bad_request(err.message);
+            }
+            Self::internal()
+        }
+    }
+
+    /// Build one Pydantic-shaped validation error without `ctx`.
+    pub fn field_error(
+        kind: impl AsRef<str>,
+        loc: impl Serialize,
+        msg: impl AsRef<str>,
+        input: impl Serialize,
+    ) -> Value {
+        json!({
+            "type": kind.as_ref(),
+            "loc": loc,
+            "msg": msg.as_ref(),
+            "input": input,
+        })
+    }
+
+    /// Build one Pydantic-shaped validation error with a `ctx` object.
+    pub fn field_error_ctx(
+        kind: impl AsRef<str>,
+        loc: impl Serialize,
+        msg: impl AsRef<str>,
+        input: impl Serialize,
+        ctx: impl Serialize,
+    ) -> Value {
+        json!({
+            "type": kind.as_ref(),
+            "loc": loc,
+            "msg": msg.as_ref(),
+            "input": input,
+            "ctx": ctx,
+        })
+    }
+
+    /// Pydantic `missing` error (`Field required`, `input: null`).
+    pub fn missing(loc: impl Serialize) -> Value {
+        field_error("missing", loc, "Field required", Value::Null)
+    }
+
+    /// Pydantic `model_attributes_type` error when a JSON body is not an object.
+    pub fn model_attributes_type(input: impl Serialize) -> Value {
+        field_error(
+            "model_attributes_type",
+            ["body"],
+            "Input should be a valid dictionary or object to extract fields from",
+            input,
+        )
+    }
+
+    /// Pydantic string validation (`string_type`, `string_too_short`, `string_too_long`); counts Unicode chars.
+    pub fn str_issue(
+        input: &Value,
+        loc: impl Serialize,
+        min_chars: usize,
+        max_chars: usize,
+    ) -> Option<Value> {
+        let Some(text) = input.as_str() else {
+            return Some(field_error("string_type", loc, "Input should be a valid string", input));
+        };
+        let length = text.chars().count();
+        let (kind, bound, key, limit) = if length < min_chars {
+            ("string_too_short", "least", "min_length", min_chars)
+        } else if length > max_chars {
+            ("string_too_long", "most", "max_length", max_chars)
+        } else {
+            return None;
+        };
+        let plural = if limit == 1 { "" } else { "s" };
+        let msg = format!("String should have at {bound} {limit} character{plural}");
+        Some(field_error_ctx(kind, loc, msg, input, json!({ key: limit })))
+    }
+
+    /// Pydantic v2 lax boolean coercion (`0`/`1`, `"true"`/`"yes"`/`"on"`/`"t"`, etc.).
+    pub fn pydantic_bool(value: &Value) -> Option<bool> {
+        if let Some(b) = value.as_bool() {
+            return Some(b);
+        }
+        if let Some(n) = value.as_i64() {
+            return match n {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            };
+        }
+        if let Some(f) = value.as_f64() {
+            return match f {
+                0.0 => Some(false),
+                1.0 => Some(true),
+                _ => None,
+            };
+        }
+        match value.as_str()?.to_ascii_lowercase().as_str() {
+            "1" | "true" | "t" | "yes" | "y" | "on" => Some(true),
+            "0" | "false" | "f" | "no" | "n" | "off" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Pydantic v2 lax integer coercion (accepts whole floats and digit strings with underscores, rejects fractions).
+    pub fn pydantic_int(value: &Value) -> Result<i128, (&'static str, &'static str)> {
+        const TYPE: (&str, &str) = ("int_type", "Input should be a valid integer");
+        const PARSE: (&str, &str) = (
+            "int_parsing",
+            "Input should be a valid integer, unable to parse string as an integer",
+        );
+        const SIZE: (&str, &str) = (
+            "int_parsing_size",
+            "Unable to parse input string as an integer, exceeded maximum size",
+        );
+        match value {
+            Value::Bool(b) => Ok(i128::from(*b)),
+            Value::Number(num) => {
+                if let Some(i) = num.as_i64().map(i128::from).or_else(|| num.as_u64().map(i128::from))
+                {
+                    return Ok(i);
+                }
+                let f = num.as_f64().ok_or(TYPE)?;
+                if !(i64::MIN as f64..i64::MAX as f64).contains(&f) {
+                    Err(SIZE)
+                } else if f.fract() != 0.0 {
+                    Err((
+                        "int_from_float",
+                        "Input should be a valid integer, got a number with a fractional part",
+                    ))
+                } else {
+                    Ok(f as i128)
+                }
+            }
+            Value::String(s) => {
+                let text = s.trim();
+                let integer = if let Some((head, frac)) = text.split_once('.') {
+                    if frac.is_empty() || !frac.bytes().all(|b| b == b'0') {
+                        return Err(PARSE);
+                    }
+                    head
+                } else {
+                    text
+                };
+                let digits = integer.strip_prefix(['+', '-']).unwrap_or(integer);
+                let bytes = digits.as_bytes();
+                if digits.is_empty()
+                    || !bytes.iter().enumerate().all(|(n, &b)| {
+                        b.is_ascii_digit()
+                            || (b == b'_'
+                                && n > 0
+                                && bytes[n - 1].is_ascii_digit()
+                                && bytes.get(n + 1).is_some_and(u8::is_ascii_digit))
+                    })
+                {
+                    return Err(PARSE);
+                }
+                let normalized = integer.replace('_', "");
+                if normalized.trim_start_matches(['+', '-']).len() > 4300 {
+                    return Err(SIZE);
+                }
+                Ok(normalized.parse().unwrap_or_else(|_| {
+                    if integer.starts_with('-') { i128::MIN } else { i128::MAX }
+                }))
+            }
+            _ => Err(TYPE),
+        }
+    }
+
+    /// Bounded [`pydantic_int`] returning a Pydantic-shaped `greater_than_equal` / `less_than_equal` issue.
+    pub fn int_issue(input: &Value, loc: impl Serialize, ge: i128, le: i128) -> Result<i128, Value> {
+        match pydantic_int(input) {
+            Ok(v) if v < ge => Err(field_error_ctx(
+                "greater_than_equal",
+                loc,
+                format!("Input should be greater than or equal to {ge}"),
+                input,
+                json!({ "ge": ge }),
+            )),
+            Ok(v) if v > le => Err(field_error_ctx(
+                "less_than_equal",
+                loc,
+                format!("Input should be less than or equal to {le}"),
+                input,
+                json!({ "le": le }),
+            )),
+            Ok(v) => Ok(v),
+            Err((kind, msg)) => Err(field_error(kind, loc, msg, input)),
+        }
+    }
+
+    fn pct_decode(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'+' {
+                out.push(b' ');
+                i += 1;
+            } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn hex_val(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+
+    /// Decode a URL query string with FastAPI's last-value-wins rule, preserving first key position.
+    pub fn query_pairs(query: Option<&str>) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let Some(raw) = query else {
+            return out;
+        };
+        for part in raw.split('&') {
+            if part.is_empty() {
+                continue;
+            }
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            let key = pct_decode(k);
+            let val = pct_decode(v);
+            if let Some(existing) = out.iter_mut().find(|(ek, _)| *ek == key) {
+                existing.1 = val;
+            } else {
+                out.push((key, val));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(all(test, feature = "fastapi"))]
+mod fastapi_tests {
+    use super::fastapi::*;
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn api_error_shapes_and_py_error_conversion() {
+        let err = ApiError::not_found("missing item");
+        assert_eq!(err.status_code(), 404);
+        assert_eq!(err.body_json(), Some(json!({ "detail": "missing item" })));
+
+        let retry = ApiError::unavailable("busy").retry_after(30);
+        assert_eq!(retry.status_code(), 503);
+        assert_eq!(retry.retry_after_secs(), Some(30));
+
+        let http = ApiError::from(PyError::http(403, "forbidden"));
+        assert_eq!(http.status_code(), 403);
+        assert_eq!(http.body_json(), Some(json!({ "detail": "forbidden" })));
+
+        let internal = ApiError::from(PyError::new(&kinds::RUNTIME_ERROR, "secret db url"));
+        assert_eq!(internal.status_code(), 500);
+        assert_eq!(internal.body_json(), Some(json!({ "detail": "internal error" })));
+    }
+
+    #[test]
+    fn ensure_chars_counts_unicode_scalars() {
+        assert!(ensure_chars("üüü", ["body", "name"], 3, 3).is_ok());
+        let err = ensure_chars("üü", ["body", "name"], 3, 9).unwrap_err();
+        assert_eq!(err.status_code(), 422);
+    }
+
+    #[test]
+    fn pydantic_coercion_and_issues_match_fastapi() {
+        assert_eq!(pydantic_bool(&json!("yes")), Some(true));
+        assert_eq!(pydantic_bool(&json!("off")), Some(false));
+        assert_eq!(pydantic_bool(&json!(1)), Some(true));
+        assert_eq!(pydantic_bool(&json!("maybe")), None);
+
+        assert_eq!(int_issue(&json!("7"), ["query", "limit"], 1, 10), Ok(7));
+        assert_eq!(int_issue(&json!("1_0"), ["query", "limit"], 1, 10), Ok(10));
+        let frac = int_issue(&json!(1.5), ["body", "n"], 1, 10).unwrap_err();
+        assert_eq!(frac["type"], "int_from_float");
+        let low = int_issue(&json!(0), ["query", "limit"], 1, 10).unwrap_err();
+        assert_eq!(low["type"], "greater_than_equal");
+        assert_eq!(low["ctx"]["ge"], 1);
+
+        let short = str_issue(&json!(""), ["body", "q"], 1, 10).unwrap();
+        assert_eq!(short["type"], "string_too_short");
+        assert_eq!(short["msg"], "String should have at least 1 character");
+    }
+
+    #[test]
+    fn query_pairs_keeps_first_position_and_last_value() {
+        let pairs = query_pairs(Some("a=1&b=2&a=3&c=%C3%BC+x"));
+        assert_eq!(
+            pairs,
+            vec![
+                ("a".into(), "3".into()),
+                ("b".into(), "2".into()),
+                ("c".into(), "ü x".into()),
+            ]
+        );
+        assert!(query_pairs(None).is_empty());
     }
 }

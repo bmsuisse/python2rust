@@ -14,6 +14,7 @@ from ..ir import nodes as ir
 
 if TYPE_CHECKING:
     from ..frontend.symbols import ProjectContext, Symbol
+    from .fastapi import RouteInfo, RouterInfo
 
 from ..frontend.names import mangle
 from ..ir.rtypes import BOOL, BYTES, FLOAT, INT, STR, UNIT, UNKNOWN, VALUE, RType, T, option
@@ -147,6 +148,9 @@ class Ctx:
     alias_meta: dict[str, list[ast.expr]] = field(
         default_factory=dict
     )  # Annotated[...] metadata of aliases
+    fastapi_imports: dict[str, str] = field(default_factory=dict)  # local name -> FastAPI symbol
+    routers: dict[str, RouterInfo] = field(default_factory=dict)  # var name -> fastapi.RouterInfo
+    routes: list[RouteInfo] = field(default_factory=list)  # fastapi.RouteInfo list in source order
     _comments: list[tuple[int, str]] = field(default_factory=list)
 
     def load_comments(self) -> None:

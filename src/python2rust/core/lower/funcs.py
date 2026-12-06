@@ -13,6 +13,7 @@ from ..passes import ownership
 from ..passes.aliasing import find_hazards
 from ..passes.analysis import Analysis
 from ..passes.devirt import find_plain
+from . import fastapi as fastapi_lower
 from .context import Ctx, FuncSig, ParamSig
 from .lowerer import NotFresh, Unsupported, Var, local_name
 from .stmts import StmtLowerer
@@ -161,11 +162,14 @@ def lower_function(
 ) -> list[ir.Item]:
     first_todo = len(ctx.col.todos)
     items: list[ir.Item] = []
+    operation, unhandled_decorators, route_todos = fastapi_lower.extract_route(
+        ctx, node, sig, mapper
+    )
     # A decorator's effect is not translated: the TODO is the first statement of the body, so
     # calling the function reaches it (deleting it accepts the undecorated behaviour).
     decorators = [
         ir.TodoS(ctx.col.todo("PY2RS014", d, f"decorator @{ast.unparse(d)}", kind="decorator"))
-        for d in node.decorator_list
+        for d in unhandled_decorators
     ]
     doc, body_nodes = docstring(node.body)
     gen = _is_generator(node)
@@ -174,7 +178,7 @@ def lower_function(
         body = [ir.TodoS(ctx.col.todo("PY2RS027", gen, f"generator {node.name}"))]
     else:
         body = _body_devirt(ctx, mapper, node, body_nodes, sig, ana)
-    body = [*decorators, *body]
+    body = [*decorators, *route_todos, *body]
     params = [
         ir.Param(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty, p.mutable)
         for p in sig.params
@@ -182,7 +186,7 @@ def lower_function(
     ret = T("Result", sig.ret, T("rt::PyError")) if sig.fallible else sig.ret
     fn = ir.Function(
         sig.rust, params, ret, body, doc, "pub ",
-        isinstance(node, ast.AsyncFunctionDef), span=ir.span_of(node, ctx.col.file),
+        isinstance(node, ast.AsyncFunctionDef), operation=operation, span=ir.span_of(node, ctx.col.file),
     )  # fmt: skip
     ownership.apply(fn)
     items.append(fn)
@@ -192,7 +196,8 @@ def lower_function(
             "PY2RS030", node, f"{node.name}: {reason}", severity="info", construct=node.name
         )
         for t in ctx.col.todos[first_todo:]:
-            t.review_reason = reason
+            if not t.review_reason:
+                t.review_reason = reason
     return items
 
 

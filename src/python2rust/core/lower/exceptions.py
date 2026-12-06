@@ -114,6 +114,21 @@ class ExceptionLowerer(ModelCalls):
         if isinstance(s.exc, ast.Name) and (var := self.lookup(s.exc.id)) and var.ty == PYERR:
             return [self.propagate(self.var(var), s)]  # `raise e` re-raises the caught error
         name = class_name(s.exc)
+        if name == "HTTPException" and isinstance(s.exc, ast.Call):
+            from . import fastapi as fastapi_lower
+
+            parsed = fastapi_lower.http_exception_call(s.exc)
+            if parsed is not None:
+                code_val, detail_node = parsed
+                err = ir.Call(
+                    func=ir.Path(path="rt::PyError::http"),
+                    args=[
+                        fastapi_lower.status_expr(code_val, self.expr),
+                        fastapi_lower.detail_expr(detail_node, self.expr, self._shown),
+                    ],
+                    ty=PYERR,
+                )
+                return [self.propagate(err, s)]
         kind = self.kind_expr(name, s)
         if not isinstance(s.exc, ast.Call) or not s.exc.args:
             err: ir.RExpr = ir.Call(func=ir.Path(path="rt::PyError::bare"), args=[kind], ty=PYERR)

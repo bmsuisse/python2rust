@@ -912,3 +912,82 @@ _A["required"].append("equiv")
 from python2rust.workflow import schemas as workflow_schemas  # noqa: E402
 
 SCHEMAS.update(workflow_schemas.build(_head, _obj))
+
+SCHEMAS.update(
+    {
+        "review": _head(
+            "review",
+            {
+                "ok": {"type": "boolean"},
+                "profile": {"enum": ["application", "library", "none"]},
+                "files_scanned": _INT,
+                "finding_count": _INT,
+                "by_severity": {"type": "object", "additionalProperties": _INT},
+                "by_rule": {"type": "object", "additionalProperties": _INT},
+                "findings": {
+                    "type": "array",
+                    "items": _obj(
+                        {
+                            "rule": {"type": "string"},
+                            "severity": {"enum": ["critical", "high", "medium", "low"]},
+                            "file": {"type": "string"},
+                            "line": _INT,
+                            "message": {"type": "string"},
+                            "fix": {"type": "string"},
+                            "snippet": {"type": "string"},
+                        }
+                    ),
+                },
+                "lint_ratchet": {"type": ["object", "null"]},
+            },
+        ),
+        "explain-lint": _head(
+            "explain-lint",
+            {
+                "ok": {"type": "boolean"},
+                "lint": {"type": "string"},
+                "known": {"type": "boolean"},
+                "group": _STR_OR_NULL,
+                "profiles": {"type": "object"},
+                "summary": {"type": "string"},
+                "why": {"type": "string"},
+                "fix": {"type": "string"},
+                "clippy_docs": _STR_OR_NULL,
+            },
+        ),
+        "layers": _head(
+            "layers",
+            {
+                "ok": {"type": "boolean"},
+                "root": {"type": "string"},
+                "totals": {"type": "object", "additionalProperties": _INT},
+                "total_hits": _INT,
+                "counts": {"type": "object"},
+                "problems": {"type": "array", "items": {"type": "object"}},
+                "updated": {"type": "boolean"},
+            },
+        ),
+        "fallbacks": _head(
+            "fallbacks",
+            {
+                "ok": {"type": "boolean"},
+                "root": {"type": "string"},
+                "total_sites": _INT,
+                "by_file": {"type": "object", "additionalProperties": _INT},
+                "problems": {"type": "array", "items": {"type": "object"}},
+                "updated": {"type": "boolean"},
+            },
+        ),
+        "scaffold": _head(
+            "scaffold",
+            {
+                "ok": {"type": "boolean"},
+                "template": {"type": "string"},
+                "out_dir": {"type": "string"},
+                "name": {"type": "string"},
+                "lint_profile": {"enum": ["application", "library", "none"]},
+                "files": {"type": "array", "items": {"type": "string"}},
+            },
+        ),
+    }
+)

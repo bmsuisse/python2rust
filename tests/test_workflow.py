@@ -344,7 +344,7 @@ def test_next_is_a_self_contained_brief_and_writes_porting_md(proj, schema_check
     uid = doc["unit"]["id"]
     assert p2r(proj, "next").json["unit"]["id"] == uid  # idempotent until done
     steps = {c["step"]: c["command"] for c in doc["commands"]}
-    assert list(steps) == ["port", "todos", "apply", "verify", "done"]
+    assert list(steps) == ["port", "todos", "apply", "verify", "review", "done"]
     assert steps["done"].startswith("python2rust done ")
     assert "--level check" in steps["verify"] and "--config python2rust.toml" in steps["port"]
     assert "--agent" not in steps["port"] and "dry run" in doc["commands"][0]["purpose"]

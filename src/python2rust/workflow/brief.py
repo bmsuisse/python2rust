@@ -56,6 +56,10 @@ def unit_decisions(u: dict[str, Any], a: dict[str, Any]) -> list[dict[str, str]]
         d("equivalence", f"output equality: {a['equivalence']}"),
         d("int_overflow", f"integer arithmetic: {a['int_overflow']}"),
         d("ordering", f"dict and set ordering: {a['ordering']}"),
+        d(
+            "lint_profile",
+            f"BeautifulRust lint & review profile: {a.get('lint_profile', 'application')}",
+        ),
     ]
     if u["async_functions"]:
         out.append(d("async_http", f"async and HTTP stack: {a['async_http']}"))
@@ -162,6 +166,8 @@ def commands(u: dict[str, Any], a: dict[str, Any], root: Path) -> list[dict[str,
          "command": sh("python2rust", "apply", "TODO_ID", "--patch", "FILE", *unit, *cfg, *deps, *patch_flag, "--json")},
         {"step": "verify", "purpose": f"run the ladder up to `{level}`",
          "command": sh("python2rust", "verify", *unit, "--level", level, *cfg, *deps, *vflags, "--json")},
+        {"step": "review", "purpose": "run BeautifulRust + FastAPI/Axum static idiom review on the crate",
+         "command": sh("python2rust", "review", crate, "--profile", a.get("lint_profile", "application"), "--json")},
         {"step": "done", "purpose": "record the unit as done if the required rungs pass",
          "command": done_command(u["id"], a)},
     ]  # fmt: skip
@@ -197,6 +203,10 @@ def acceptance(u: dict[str, Any], a: dict[str, Any]) -> list[str]:
     if u["coverage"]["needs_review_todos"] or u["risk"]["areas"]:
         out.append(
             "needs_review work is handed to a human; they confirm with `python2rust done UNIT --reviewed`"
+        )
+    if "fastapi" in u.get("third_party", []):
+        out.append(
+            "FastAPI routes: verify auth/caller extractors run BEFORE Query/Json extractors (401/403 before 422), keep one `routes!()` per distinct path, and check `python2rust contract` + `python2rust layers`"
         )
     return out
 

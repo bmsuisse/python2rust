@@ -403,8 +403,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "rust",
+        nargs="?",
         metavar="RUST_CRATE_OR_OPENAPI.json",
-        help="the Rust side: an OpenAPI JSON file, or a crate directory",
+        help="the Rust side: an OpenAPI JSON file, or a crate directory (omit with --generate-inventory-test or --probe-url)",
     )
     p.add_argument(
         "--rust-openapi-cmd",
@@ -423,6 +424,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--ignore-operation-id", action="store_true", help="do not report operationId differences"
+    )
+    p.add_argument(
+        "--generate-inventory-test",
+        metavar="OUT.rs",
+        help="write a Rust route_inventory_tests.rs harness probing every operation in PYTHON_OPENAPI",
+    )
+    p.add_argument(
+        "--allowlist-file",
+        default="rest-coverage-allowlist.json",
+        metavar="FILE",
+        help="allowlist filename referenced by --generate-inventory-test",
+    )
+    p.add_argument(
+        "--probe-url",
+        metavar="URL",
+        help="probe a live Rust server (e.g. http://127.0.0.1:8000) for unrouted ops and auth-before-422 leaks",
+    )
+    p.add_argument(
+        "--protected-prefix",
+        action="append",
+        default=[],
+        metavar="PREFIX",
+        help="with --probe-url: path prefix that must answer 401/403 (never 422) to anonymous requests (repeatable)",
     )
     p.add_argument(
         "--timeout",
@@ -535,6 +559,90 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("explain", cmd_explain, "explain a diagnostic code: meaning, why, fix, before/after")
     p.add_argument("code", metavar="CODE", help="e.g. PY2RS001")
+
+    p = add(
+        "explain-lint",
+        cmd_explain_lint,
+        "explain a rustc/clippy lint with BeautifulRust application vs library guidance",
+    )
+    p.add_argument("lint", metavar="LINT", help="e.g. unwrap_used or clippy::result_large_err")
+    p.add_argument(
+        "--no-clippy",
+        action="store_true",
+        help="return built-in guidance only without running `cargo clippy --explain`",
+    )
+
+    p = add(
+        "review",
+        cmd_review,
+        "review Rust code for BeautifulRust idioms and FastAPI/Axum backend hazards",
+    )
+    p.add_argument("paths", nargs="+", metavar="PATH", help=".rs files or directories to review")
+    p.add_argument(
+        "--profile",
+        choices=("application", "library", "none"),
+        default="application",
+        help="lint/review profile (default: application)",
+    )
+    p.add_argument(
+        "--lint-ratchet",
+        metavar="CARGO_DIR",
+        help="also count deferred clippy lint hits in a Cargo workspace to see which lints are ready to enable",
+    )
+
+    p = add(
+        "layers",
+        cmd_layers,
+        "enforce Axum layering ratchet (R1 no HTTP in domain, R2 no DB in HTTP, R4 pure route tables)",
+    )
+    p.add_argument("path", metavar="DIR", help="Rust source root (e.g. crates/ or src/)")
+    p.add_argument("--baseline", metavar="FILE", help="JSON ratchet file (ceilings only move down)")
+    p.add_argument(
+        "--update",
+        action="store_true",
+        help="lower ceilings in --baseline to current counts (refuses to raise)",
+    )
+    p.add_argument("--max", type=int, metavar="N", help="total hit ceiling (use 0 for cutover)")
+    p.add_argument(
+        "--allow",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="allowlisted filename or relative path for R1 (repeatable)",
+    )
+
+    p = add(
+        "fallbacks",
+        cmd_fallbacks,
+        "count strangler-fig Python fallback sites with a shrink-only ratchet (--max 0 for cutover)",
+    )
+    p.add_argument("path", metavar="DIR", help="Rust source root to scan")
+    p.add_argument("--pattern", metavar="REGEX", help="custom regex matching fallback call sites")
+    p.add_argument("--baseline", metavar="FILE", help="JSON ratchet file (ceilings only move down)")
+    p.add_argument(
+        "--update",
+        action="store_true",
+        help="lower ceilings in --baseline to current counts (refuses to raise)",
+    )
+    p.add_argument(
+        "--max", type=int, metavar="N", help="total fallback site ceiling (0 at cutover)"
+    )
+
+    p = add(
+        "scaffold",
+        cmd_scaffold,
+        "generate a clean layered Axum + Utoipa workspace with BeautifulRust lints and ratchet",
+    )
+    p.add_argument("template", choices=("fastapi",), help="workspace template to generate")
+    p.add_argument("-o", "--out", required=True, metavar="DIR", help="output directory")
+    p.add_argument("--name", required=True, metavar="NAME", help="base workspace/crate name")
+    p.add_argument(
+        "--lint-profile",
+        choices=("application", "library", "none"),
+        default="application",
+        help="BeautifulRust lint profile (default: application)",
+    )
+    p.add_argument("--force", action="store_true", help="overwrite a non-empty directory")
 
     p = add("coverage", cmd_coverage, "corpus metrics: functions check-clean, TODOs by construct")
     _translate_opts(p)
@@ -912,8 +1020,49 @@ def cmd_apply(args: argparse.Namespace) -> Outcome:
 
 
 def cmd_contract(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
     from python2rust.report import contract
 
+    if args.generate_inventory_test:
+        spec = contract.load_json(args.python)
+        rust_text = contract.generate_inventory_test(spec, allowlist_file=args.allowlist_file)
+        dest = Path(args.generate_inventory_test)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(rust_text, encoding="utf-8")
+        doc = ops.envelope(
+            "contract",
+            ok=True,
+            mode="inventory-test",
+            python=args.python,
+            out=str(dest),
+            allowlist_file=args.allowlist_file,
+        )
+        return Outcome(doc, EXIT_OK, f"wrote {dest}\n")
+
+    if args.probe_url:
+        spec = contract.load_json(args.python)
+        res = contract.probe_live_service(
+            spec,
+            args.probe_url,
+            protected_prefixes=tuple(args.protected_prefix),
+            timeout=args.timeout,
+        )
+        code = EXIT_OK if res["ok"] else EXIT_FINDINGS
+        doc = ops.envelope("contract", mode="live-probe", **res)
+        lines = [
+            f"probed {res['probed']} operation(s) at {res['base_url']}: "
+            f"{res['unrouted_count']} unrouted, {res['auth_before_422_count']} auth-before-422 violation(s)"
+        ]
+        for bad in res["auth_before_422"]:
+            lines.append(f"  AUTH-BEFORE-422 {bad['operation']} -> {bad['status']}")
+        for miss in res["unrouted"]:
+            lines.append(f"  UNROUTED {miss['operation']} -> {miss['status'] or miss['error']}")
+        return Outcome(doc, code, "\n".join(lines) + "\n")
+
+    if not args.rust:
+        raise UsageError(
+            "missing RUST_CRATE_OR_OPENAPI.json (or pass --generate-inventory-test / --probe-url)"
+        )
     doc, code = contract.contract_doc(
         args.python, args.rust, command=args.rust_openapi_cmd, bin_name=args.bin,
         timeout=args.timeout, strict_422=args.strict_422, ignore_operation_id=args.ignore_operation_id,
@@ -988,6 +1137,98 @@ def cmd_explain(args: argparse.Namespace) -> Outcome:
 
     doc = explain.explain_doc(args.code)
     return Outcome(doc, EXIT_OK, explain.explain_text(doc))
+
+
+def cmd_explain_lint(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
+    from python2rust.verify import lints
+
+    info = lints.explain_lint(args.lint, run_clippy=not args.no_clippy)
+    doc = ops.envelope("explain-lint", ok=info["known"], **info)
+    lines = [
+        f"{info['lint']} ({info['group'] or 'unknown'}): {info['summary']}",
+        f"  application profile: {info['profiles']['application']}",
+        f"  library profile:     {info['profiles']['library']}",
+        f"  why: {info['why']}",
+        f"  fix: {info['fix']}",
+    ]
+    return Outcome(doc, EXIT_OK if info["known"] else EXIT_FINDINGS, "\n".join(lines) + "\n")
+
+
+def cmd_review(args: argparse.Namespace) -> Outcome:
+    from python2rust.agent import idiom_review
+    from python2rust.cli import ops
+    from python2rust.verify import lints
+
+    report = idiom_review.review_paths(args.paths, profile=args.profile)
+    ratchet = lints.count_lint_hits(Path(args.lint_ratchet)) if args.lint_ratchet else None
+    ok = report["finding_count"] == 0
+    doc = ops.envelope("review", ok=ok, **report, lint_ratchet=ratchet)
+    lines = [
+        f"[{f['severity'].upper()}] {f['rule']} {f['file']}:{f['line']}  {f['message']}\n  fix: {f['fix']}"
+        for f in report["findings"]
+    ]
+    if ratchet and ratchet.get("available") and not ratchet.get("error"):
+        lines.append(
+            "lint-ratchet ready to enable (0 hits): "
+            + (", ".join(ratchet["ready_to_enable"]) or "none")
+        )
+    note = (
+        f"review ({args.profile}): {report['files_scanned']} file(s), "
+        f"{report['finding_count']} finding(s) "
+        f"(critical={report['by_severity']['critical']}, high={report['by_severity']['high']}, "
+        f"medium={report['by_severity']['medium']}, low={report['by_severity']['low']})"
+    )
+    return Outcome(
+        doc, EXIT_OK if ok else EXIT_FINDINGS, "\n".join(lines) + ("\n" if lines else ""), note
+    )
+
+
+def cmd_layers(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
+    from python2rust.verify import layers
+
+    res = layers.check_layers(
+        Path(args.path),
+        baseline_path=Path(args.baseline) if args.baseline else None,
+        update=args.update,
+        max_total=args.max,
+        r1_allow=set(args.allow),
+    )
+    doc = ops.envelope("layers", **res)
+    t = res["totals"]
+    lines = [f"layers: R1={t['r1']} R2={t['r2']} R4={t['r4']} (total {res['total_hits']})"]
+    lines += [f"  FAIL {p['message']}" for p in res["problems"]]
+    return Outcome(doc, EXIT_OK if res["ok"] else EXIT_FINDINGS, "\n".join(lines) + "\n")
+
+
+def cmd_fallbacks(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
+    from python2rust.verify import layers
+
+    res = layers.check_fallbacks(
+        Path(args.path),
+        pattern=args.pattern or layers.DEFAULT_FALLBACK_PATTERN,
+        baseline_path=Path(args.baseline) if args.baseline else None,
+        update=args.update,
+        max_total=args.max,
+    )
+    doc = ops.envelope("fallbacks", **res)
+    lines = [f"fallbacks: {res['total_sites']} site(s) across {len(res['by_file'])} file(s)"]
+    lines += [f"  FAIL {p['message']}" for p in res["problems"]]
+    return Outcome(doc, EXIT_OK if res["ok"] else EXIT_FINDINGS, "\n".join(lines) + "\n")
+
+
+def cmd_scaffold(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
+    from python2rust.workflow import scaffold
+
+    res = scaffold.scaffold_fastapi(
+        Path(args.out), args.name, lint_profile=args.lint_profile, force=args.force
+    )
+    doc = ops.envelope("scaffold", template=args.template, **res)
+    text = f"scaffolded {args.template} workspace `{args.name}` in {res['out_dir']} ({len(res['files'])} files)\n"
+    return Outcome(doc, EXIT_OK, text)
 
 
 def cmd_coverage(args: argparse.Namespace) -> Outcome:
