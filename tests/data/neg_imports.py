@@ -1,6 +1,6 @@
 import json
 import os.path
-from collections import Counter
+from external_analytics import Tally
 from math import sqrt
 import math
 from typing import Optional
@@ -15,4 +15,4 @@ def dump(x: int) -> str:
 
 
 def count(words: list[str]) -> int:
-    return len(Counter(words))
+    return len(Tally(words))

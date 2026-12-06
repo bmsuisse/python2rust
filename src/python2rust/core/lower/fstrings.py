@@ -17,6 +17,12 @@ def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
     ty = peel(e.ty)
     if ty.name == "uuid::Uuid":
         return e
+    if ty.name == "std::path::PathBuf":
+        return ir.method(ir.method(e, "to_string_lossy"), "into_owned", ty=STR)
+    if ty.name == "chrono::DateTime<chrono::Utc>":
+        return ir.method(e, "to_rfc3339", ty=STR)
+    if ty.name == "chrono::NaiveDate":
+        return e
     if ty.name == "rt::PyError":
         return ir.Attr(base=e, name="message", ty=STR)
     if ty in (STR, INT):

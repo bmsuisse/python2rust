@@ -1057,6 +1057,18 @@ pub fn sha256(data: &[u8]) -> Digest {
 }
 
 #[cfg(feature = "hash")]
+pub fn sha384(data: &[u8]) -> Digest {
+    use sha2::Digest as _;
+    Digest { bytes: sha2::Sha384::digest(data).to_vec() }
+}
+
+#[cfg(feature = "hash")]
+pub fn sha512(data: &[u8]) -> Digest {
+    use sha2::Digest as _;
+    Digest { bytes: sha2::Sha512::digest(data).to_vec() }
+}
+
+#[cfg(feature = "hash")]
 pub fn md5(data: &[u8]) -> Digest {
     use md5::Digest as _;
     Digest { bytes: md5::Md5::digest(data).to_vec() }
@@ -1566,6 +1578,159 @@ pub fn html_escape(s: &str) -> String {
         .replace('\'', "&#x27;")
 }
 
+/// `html.unescape(s)`: common named HTML entities plus decimal/hex numeric character references.
+pub fn html_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some(rel_end) = s[i + 1..].find(';')
+            && rel_end <= 12
+        {
+            let entity = &s[i + 1..i + 1 + rel_end];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some('\u{00A0}'),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16).ok().and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// `orjson.loads(data)` accepting `str` or `bytes`.
+pub fn orjson_loads(data: impl AsRef<[u8]>) -> Result<serde_json::Value, PyError> {
+    let text = std::str::from_utf8(data.as_ref())
+        .map_err(|e| PyError::new(&kinds::JSON_DECODE_ERROR, e.to_string()))?;
+    json_loads(text)
+}
+
+/// `math.gcd(a, b)` (always non-negative, matching Python).
+pub fn gcd(a: i64, b: i64) -> i64 {
+    let mut x = a.unsigned_abs();
+    let mut y = b.unsigned_abs();
+    while y != 0 {
+        let r = x % y;
+        x = y;
+        y = r;
+    }
+    i64::try_from(x).expect("OverflowError: gcd result outside i64")
+}
+
+/// `math.lcm(a, b)` (0 if either is 0, always non-negative, matching Python).
+pub fn lcm(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    let g = gcd(a, b).unsigned_abs();
+    let res = (a.unsigned_abs() / g)
+        .checked_mul(b.unsigned_abs())
+        .and_then(|v| i64::try_from(v).ok());
+    res.expect("OverflowError: lcm result outside i64")
+}
+
+/// `math.isclose(a, b, rel_tol=1e-9, abs_tol=0.0)`.
+pub fn isclose(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_infinite() || b.is_infinite() || a.is_nan() || b.is_nan() {
+        return false;
+    }
+    let diff = (a - b).abs();
+    diff <= (rel_tol * a.abs().max(b.abs())).max(abs_tol)
+}
+
+/// `os.path.basename(p)`.
+pub fn os_path_basename(p: &str) -> String {
+    if p.ends_with('/') {
+        return String::new();
+    }
+    p.rsplit_once('/').map_or(p, |(_, tail)| tail).to_string()
+}
+
+/// `os.path.dirname(p)`.
+pub fn os_path_dirname(p: &str) -> String {
+    match p.rsplit_once('/') {
+        None => String::new(),
+        Some(("", _)) => "/".to_string(),
+        Some((head, _)) => {
+            let trimmed = head.trim_end_matches('/');
+            if trimmed.is_empty() { "/".to_string() } else { trimmed.to_string() }
+        }
+    }
+}
+
+/// `os.path.splitext(p)`.
+pub fn os_path_splitext(p: &str) -> (String, String) {
+    let sep = p.rfind('/');
+    let dot = p.rfind('.');
+    if let Some(d) = dot {
+        let base_start = sep.map_or(0, |s| s + 1);
+        if d > base_start && !p[base_start..d].chars().all(|c| c == '.') {
+            return (p[..d].to_string(), p[d..].to_string());
+        }
+    }
+    (p.to_string(), String::new())
+}
+
+/// `Path.read_text()` / `std::fs::read_to_string` mapped to `PyError(OSError)`.
+pub fn fs_read_text(path: impl AsRef<std::path::Path>) -> Result<String, PyError> {
+    std::fs::read_to_string(path).map_err(|e| PyError::new(&kinds::OS_ERROR, e.to_string()))
+}
+
+/// `Path.read_bytes()` / `std::fs::read` mapped to `PyError(OSError)`.
+pub fn fs_read_bytes(path: impl AsRef<std::path::Path>) -> Result<Vec<u8>, PyError> {
+    std::fs::read(path).map_err(|e| PyError::new(&kinds::OS_ERROR, e.to_string()))
+}
+
+/// `Path.write_text(s)` mapped to `PyError(OSError)`, returning character count like Python.
+pub fn fs_write_text(path: impl AsRef<std::path::Path>, data: &str) -> Result<i64, PyError> {
+    std::fs::write(path, data).map_err(|e| PyError::new(&kinds::OS_ERROR, e.to_string()))?;
+    Ok(data.chars().count() as i64)
+}
+
+/// `Path.write_bytes(b)` mapped to `PyError(OSError)`, returning byte count like Python.
+pub fn fs_write_bytes(path: impl AsRef<std::path::Path>, data: &[u8]) -> Result<i64, PyError> {
+    std::fs::write(path, data).map_err(|e| PyError::new(&kinds::OS_ERROR, e.to_string()))?;
+    Ok(data.len() as i64)
+}
+
+/// `os.makedirs(path, exist_ok)` / `Path.mkdir(parents, exist_ok)`.
+pub fn fs_makedirs(path: impl AsRef<std::path::Path>, parents: bool, exist_ok: bool) -> Result<(), PyError> {
+    let p = path.as_ref();
+    let res = if parents { std::fs::create_dir_all(p) } else { std::fs::create_dir(p) };
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) if exist_ok && e.kind() == std::io::ErrorKind::AlreadyExists && p.is_dir() => Ok(()),
+        Err(e) => Err(PyError::new(&kinds::OS_ERROR, e.to_string())),
+    }
+}
+
+/// `os.remove(path)` mapped to `PyError(OSError)`.
+pub fn fs_remove(path: impl AsRef<std::path::Path>) -> Result<(), PyError> {
+    std::fs::remove_file(path).map_err(|e| PyError::new(&kinds::OS_ERROR, e.to_string()))
+}
+
 fn percent_encode(s: &str, safe: &str, out: &mut String) {
     use std::fmt::Write as _;
     for b in s.bytes() {
@@ -1609,6 +1774,272 @@ pub fn url_unquote(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `urllib.parse.unquote_plus(s)`: `+` becomes space before percent-decoding.
+pub fn url_unquote_plus(s: &str) -> String {
+    url_unquote(&s.replace('+', " "))
+}
+
+/// Result of `urllib.parse.urlparse()` / `urllib.parse.urlsplit()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedUrl {
+    pub scheme: String,
+    pub netloc: String,
+    pub path: String,
+    pub params: String,
+    pub query: String,
+    pub fragment: String,
+}
+
+impl ParsedUrl {
+    /// Lowercased hostname without userinfo or port, matching Python `ParseResult.hostname`.
+    pub fn hostname(&self) -> Option<String> {
+        if self.netloc.is_empty() {
+            return None;
+        }
+        let hostport = self.netloc.rsplit_once('@').map_or(self.netloc.as_str(), |(_, h)| h);
+        if hostport.starts_with('[') {
+            let end = hostport.find(']')?;
+            let host = &hostport[1..end];
+            return if host.is_empty() { None } else { Some(host.to_ascii_lowercase()) };
+        }
+        let host = hostport.split(':').next().unwrap_or("");
+        if host.is_empty() { None } else { Some(host.to_ascii_lowercase()) }
+    }
+
+    /// Numeric port if present in `netloc`, matching Python `ParseResult.port`.
+    pub fn port(&self) -> Option<i64> {
+        let hostport = self.netloc.rsplit_once('@').map_or(self.netloc.as_str(), |(_, h)| h);
+        let tail = if let Some(rest) = hostport.strip_prefix('[') {
+            rest.split_once(']')?.1.strip_prefix(':')?
+        } else {
+            hostport.rsplit_once(':')?.1
+        };
+        if tail.is_empty() {
+            return None;
+        }
+        tail.parse::<i64>().ok().filter(|p| (0..=65535).contains(p))
+    }
+
+    /// Reconstruct the URL string (`ParseResult.geturl()`).
+    pub fn geturl(&self) -> String {
+        let mut out = String::new();
+        if !self.scheme.is_empty() {
+            out.push_str(&self.scheme);
+            out.push(':');
+        }
+        if !self.netloc.is_empty() {
+            out.push_str("//");
+            out.push_str(&self.netloc);
+            if !self.path.is_empty() && !self.path.starts_with('/') {
+                out.push('/');
+            }
+        }
+        out.push_str(&self.path);
+        if !self.params.is_empty() {
+            out.push(';');
+            out.push_str(&self.params);
+        }
+        if !self.query.is_empty() {
+            out.push('?');
+            out.push_str(&self.query);
+        }
+        if !self.fragment.is_empty() {
+            out.push('#');
+            out.push_str(&self.fragment);
+        }
+        out
+    }
+}
+
+fn split_url_core(url: &str, with_params: bool) -> ParsedUrl {
+    // CPython 3.12+ strips leading ASCII C0 controls & space (<= 0x20) and removes \t/\r/\n.
+    let trimmed = url.trim_start_matches(|c: char| (c as u32) <= 0x20);
+    let cleaned: std::borrow::Cow<'_, str> =
+        if trimmed.contains(['\t', '\r', '\n']) {
+            std::borrow::Cow::Owned(trimmed.replace(['\t', '\r', '\n'], ""))
+        } else {
+            std::borrow::Cow::Borrowed(trimmed)
+        };
+    let rest = cleaned.as_ref();
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((a, b)) => (a, b.to_string()),
+        None => (rest, String::new()),
+    };
+    let (rest, query) = match rest.split_once('?') {
+        Some((a, b)) => (a, b.to_string()),
+        None => (rest, String::new()),
+    };
+    let (scheme, rest) = if let Some(colon) = rest.find(':') {
+        let candidate = &rest[..colon];
+        let valid = !candidate.is_empty()
+            && candidate.as_bytes()[0].is_ascii_alphabetic()
+            && candidate
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+        if valid {
+            (candidate.to_ascii_lowercase(), &rest[colon + 1..])
+        } else {
+            (String::new(), rest)
+        }
+    } else {
+        (String::new(), rest)
+    };
+    let (netloc, rest) = if let Some(after_slashes) = rest.strip_prefix("//") {
+        let end = after_slashes.find('/').unwrap_or(after_slashes.len());
+        (after_slashes[..end].to_string(), &after_slashes[end..])
+    } else {
+        (String::new(), rest)
+    };
+    let (path, params) = if with_params {
+        let last_slash = rest.rfind('/').map_or(0, |i| i + 1);
+        if let Some(semi) = rest[last_slash..].find(';') {
+            let cut = last_slash + semi;
+            (rest[..cut].to_string(), rest[cut + 1..].to_string())
+        } else {
+            (rest.to_string(), String::new())
+        }
+    } else {
+        (rest.to_string(), String::new())
+    };
+    ParsedUrl { scheme, netloc, path, params, query, fragment }
+}
+
+/// `urllib.parse.urlparse(url)`.
+pub fn urlparse(url: &str) -> ParsedUrl {
+    split_url_core(url, true)
+}
+
+/// `urllib.parse.urlsplit(url)`.
+pub fn urlsplit(url: &str) -> ParsedUrl {
+    split_url_core(url, false)
+}
+
+/// `urllib.parse.urlunparse(components)` from a 6-element slice `[scheme, netloc, path, params, query, fragment]`.
+pub fn urlunparse(parts: &[String]) -> String {
+    assert_eq!(parts.len(), 6, "ValueError: urlunparse expects a 6-item sequence");
+    ParsedUrl {
+        scheme: parts[0].clone(),
+        netloc: parts[1].clone(),
+        path: parts[2].clone(),
+        params: parts[3].clone(),
+        query: parts[4].clone(),
+        fragment: parts[5].clone(),
+    }
+    .geturl()
+}
+
+/// `urllib.parse.urljoin(base, url)` (RFC 3986 resolution for common relative and absolute URLs).
+pub fn urljoin(base: &str, url: &str) -> String {
+    if base.is_empty() {
+        return url.to_string();
+    }
+    if url.is_empty() {
+        return base.to_string();
+    }
+    if let Some(frag) = url.strip_prefix('#') {
+        let base_no_frag = base.split_once('#').map_or(base, |(a, _)| a);
+        return format!("{base_no_frag}#{frag}");
+    }
+    let rel = urlparse(url);
+    let b = urlparse(base);
+    if !rel.scheme.is_empty() && rel.scheme != b.scheme {
+        return url.to_string();
+    }
+    if !rel.scheme.is_empty() {
+        return rel.geturl();
+    }
+    if !rel.netloc.is_empty() {
+        return ParsedUrl { scheme: b.scheme, ..rel }.geturl();
+    }
+    if rel.path.is_empty() {
+        let query = if !rel.query.is_empty() { rel.query } else { b.query };
+        return ParsedUrl {
+            scheme: b.scheme,
+            netloc: b.netloc,
+            path: b.path,
+            params: b.params,
+            query,
+            fragment: rel.fragment,
+        }
+        .geturl();
+    }
+    let merged = if rel.path.starts_with('/') {
+        rel.path
+    } else {
+        let dir = match b.path.rfind('/') {
+            Some(i) => &b.path[..=i],
+            None => "/",
+        };
+        format!("{dir}{}", rel.path)
+    };
+    let mut segs: Vec<&str> = Vec::new();
+    let trailing_slash = merged.ends_with('/') || merged.ends_with("/.") || merged.ends_with("/..");
+    for seg in merged.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            other => segs.push(other),
+        }
+    }
+    let mut norm = format!("/{}", segs.join("/"));
+    if trailing_slash && !norm.ends_with('/') {
+        norm.push('/');
+    }
+    ParsedUrl {
+        scheme: b.scheme,
+        netloc: b.netloc,
+        path: norm,
+        params: rel.params,
+        query: rel.query,
+        fragment: rel.fragment,
+    }
+    .geturl()
+}
+
+/// `urllib.parse.parse_qsl(qs)`: ordered `(key, value)` pairs, skipping blank values by default.
+pub fn parse_qsl(qs: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = pair.split_once('=') {
+            if !v.is_empty() {
+                out.push((url_unquote_plus(k), url_unquote_plus(v)));
+            }
+        }
+    }
+    out
+}
+
+/// `collections.Counter(iterable)`: `(item, count)` pairs in first-seen order.
+pub fn counter<T: Eq, I: IntoIterator<Item = T>>(items: I) -> Vec<(T, i64)> {
+    let mut out: Vec<(T, i64)> = Vec::new();
+    for item in items {
+        if let Some((_, count)) = out.iter_mut().find(|(k, _)| k == &item) {
+            *count += 1;
+        } else {
+            out.push((item, 1));
+        }
+    }
+    out
+}
+
+/// `urllib.parse.parse_qs(qs)`: `(key, values)` groups in insertion order (collect into `IndexMap`).
+pub fn parse_qs(qs: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (k, v) in parse_qsl(qs) {
+        if let Some((_, vals)) = out.iter_mut().find(|(ek, _)| ek == &k) {
+            vals.push(v);
+        } else {
+            out.push((k, vec![v]));
+        }
+    }
+    out
 }
 
 /// `urllib.parse.urlencode(pairs)`.
@@ -3055,6 +3486,51 @@ mod fastapi_tests {
         let short = str_issue(&json!(""), ["body", "q"], 1, 10).unwrap();
         assert_eq!(short["type"], "string_too_short");
         assert_eq!(short["msg"], "String should have at least 1 character");
+    }
+
+    #[test]
+    fn url_html_math_and_os_path_helpers_match_python() {
+        assert_eq!(url_unquote_plus("a+b%20c%2Fd"), "a b c/d");
+        let parsed = urlparse("https://User:Pass@Example.COM:8443/api/v1;p=1?k=a+b&k=2#top");
+        assert_eq!(parsed.scheme, "https");
+        assert_eq!(parsed.hostname().as_deref(), Some("example.com"));
+        assert_eq!(parsed.port(), Some(8443));
+        assert_eq!(parsed.path, "/api/v1");
+        assert_eq!(parsed.params, "p=1");
+        assert_eq!(parsed.query, "k=a+b&k=2");
+        assert_eq!(parsed.fragment, "top");
+        assert_eq!(
+            parsed.geturl(),
+            "https://User:Pass@Example.COM:8443/api/v1;p=1?k=a+b&k=2#top"
+        );
+        assert_eq!(urljoin("https://example.com/a/b/c.html", "../d?x=1"), "https://example.com/a/d?x=1");
+        assert_eq!(
+            parse_qsl("a=1&b=hello+world&a=2&empty="),
+            vec![
+                ("a".into(), "1".into()),
+                ("b".into(), "hello world".into()),
+                ("a".into(), "2".into()),
+            ]
+        );
+        let qs = parse_qs("a=1&a=2&b=x");
+        assert_eq!(
+            qs,
+            vec![
+                ("a".into(), vec!["1".into(), "2".into()]),
+                ("b".into(), vec!["x".into()]),
+            ]
+        );
+        assert_eq!(html_unescape("a &amp; b &lt; &#65; &#x42;"), "a & b < A B");
+        assert_eq!(gcd(-12, 18), 6);
+        assert_eq!(lcm(12, 18), 36);
+        assert_eq!(lcm(0, 5), 0);
+        assert!(isclose(1.0, 1.0 + 1e-10, 1e-9, 0.0));
+        assert!(!isclose(1.0, 1.1, 1e-9, 0.0));
+        assert_eq!(os_path_basename("/a/b/c.txt"), "c.txt");
+        assert_eq!(os_path_dirname("/a/b/c.txt"), "/a/b");
+        assert_eq!(os_path_splitext("/a/b/file.tar.gz"), ("/a/b/file.tar".into(), ".gz".into()));
+        assert_eq!(os_path_splitext("/a/.bashrc"), ("/a/.bashrc".into(), String::new()));
+        assert_eq!(orjson_loads(b"{\"k\": 1}").unwrap()["k"], 1);
     }
 
     #[test]

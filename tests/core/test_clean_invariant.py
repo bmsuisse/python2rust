@@ -120,11 +120,11 @@ def test_external_model_base_from_config() -> None:
 
 
 def test_unmapped_import_is_a_diagnostic_not_a_dummy_function() -> None:
-    source = "from itertools import islice\n\n\ndef head(xs: list[int]) -> list[int]:\n    return list(islice(xs, 2))\n"
+    source = "from external_iter import chunked\n\n\ndef head(xs: list[int]) -> list[int]:\n    return list(chunked(xs, 2))\n"
     result = translate_source(source, "m.py")
     assert [t.code for t in result.todos] == ["PY2RS019"]  # the use site, not the import
     assert any(d.code == "PY2RS010" for d in result.diagnostics)
-    assert "// python2rust PY2RS010: import itertools.islice" in result.rust
+    assert "// python2rust PY2RS010: import external_iter.chunked" in result.rust
     assert "py2rs_todo" not in result.rust
 
 

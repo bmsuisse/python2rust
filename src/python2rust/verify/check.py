@@ -119,9 +119,13 @@ def _toml_key(k: str) -> str:
 # default is a short list of widely used, audited crates rather than "anything on crates.io".
 VETTED_CRATES = frozenset(
     {
-        "serde", "serde_json", "indexmap", "chrono", "uuid", "utoipa", "tokio", "tracing", "regex",
-        "sha2", "md-5", "base64", "thiserror", "anyhow", "once_cell", "itertools", "smallvec",
-        "rand", "async-trait", "futures", "axum", "hyper", "reqwest", "sqlx", "python2rust-rt",
+        "serde", "serde_json", "indexmap", "chrono", "chrono-tz", "uuid", "utoipa", "utoipa-axum",
+        "tokio", "tracing", "regex", "sha2", "sha1", "md-5", "base64", "thiserror", "anyhow",
+        "once_cell", "itertools", "smallvec", "rand", "async-trait", "futures", "axum", "hyper",
+        "http", "tower", "reqwest", "sqlx", "url", "toml", "serde_yml", "serde_yaml", "csv",
+        "tempfile", "flate2", "redis", "jsonwebtoken", "clap", "polars", "ndarray", "rust_decimal",
+        "quick-xml", "rusqlite", "unicode-normalization", "dotenvy", "rig-core", "fast-rich",
+        "docling", "backon", "moka", "envy", "figment", "python2rust-rt",
     }
 )  # fmt: skip
 ALLOW_UNVETTED_DEFAULT: bool = (
@@ -676,7 +680,7 @@ DEFAULT_DEPS: dict[str, Any] = {
 # crate enables exactly the ones the translation reports in `required_features`.
 _RT_MANIFEST = """[package]
 name = "python2rust-rt"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 publish = false
 

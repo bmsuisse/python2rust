@@ -195,14 +195,101 @@ class ExprLowerer(Lowerer):
                     if nn_attr is not None and self.lookup(node.value.id) is nn_attr[0]:
                         return _unwrap_non_null(attr_expr, nn_attr[1])
                 return attr_expr
-        if peel(base.ty).name == "uuid::Uuid":
+        base_ty = peel(base.ty)
+        if base_ty.name == "uuid::Uuid":
             if node.attr == "hex":
                 return ir.method(ir.method(base, "simple"), "to_string", ty=STR)
             if node.attr == "urn":
                 return ir.method(ir.method(base, "urn"), "to_string", ty=STR)
             if node.attr == "bytes":
                 return ir.method(ir.method(base, "as_bytes"), "to_vec", ty=BYTES)
-        raise Unsupported("PY2RS029", f"attribute .{node.attr} of {peel(base.ty).rust()}", node)
+        if base_ty.name == "std::path::PathBuf":
+            if node.attr == "name":
+                return ir.Template(
+                    template='{0}.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string()',
+                    args=[base],
+                    ty=STR,
+                )
+            if node.attr == "stem":
+                return ir.Template(
+                    template='{0}.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string()',
+                    args=[base],
+                    ty=STR,
+                )
+            if node.attr == "suffix":
+                return ir.Template(
+                    template='{0}.extension().and_then(|s| s.to_str()).map(|s| format!(".{s}")).unwrap_or_default()',
+                    args=[base],
+                    ty=STR,
+                )
+            if node.attr == "parent":
+                return ir.Template(
+                    template="{0}.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| {0}.clone())",
+                    args=[base],
+                    ty=T("std::path::PathBuf"),
+                )
+        if base_ty.name == "rt::ParsedUrl":
+            if node.attr in ("scheme", "netloc", "path", "params", "query", "fragment"):
+                return ir.Attr(base=base, name=node.attr, ty=STR)
+            if node.attr == "hostname":
+                return ir.method(base, "hostname", ty=T("Option", STR))
+            if node.attr == "port":
+                return ir.method(base, "port", ty=T("Option", INT))
+        if base_ty.name in ("chrono::DateTime<chrono::Utc>", "chrono::NaiveDate"):
+            if node.attr in ("year", "month", "day"):
+                return ir.Cast(
+                    operand=ir.Call(
+                        func=ir.Path(path=f"chrono::Datelike::{node.attr}"),
+                        args=[self.ref_of(base)],
+                        ty=T("u32"),
+                    ),
+                    ty=INT,
+                )
+            if base_ty.name == "chrono::DateTime<chrono::Utc>" and node.attr in (
+                "hour",
+                "minute",
+                "second",
+            ):
+                return ir.Cast(
+                    operand=ir.Call(
+                        func=ir.Path(path=f"chrono::Timelike::{node.attr}"),
+                        args=[self.ref_of(base)],
+                        ty=T("u32"),
+                    ),
+                    ty=INT,
+                )
+        if base_ty.name in ("reqwest::Response", "reqwest::blocking::Response"):
+            if node.attr == "status_code":
+                return ir.Cast(
+                    operand=ir.method(ir.method(base, "status"), "as_u16", ty=T("u16")),
+                    ty=INT,
+                )
+            if node.attr == "is_success":
+                return ir.method(ir.method(base, "status"), "is_success", ty=BOOL)
+            if node.attr == "is_error":
+                return ir.Template(
+                    template="({0}.status().is_client_error() || {0}.status().is_server_error())",
+                    args=[base],
+                    ty=BOOL,
+                )
+            if node.attr == "url":
+                return ir.method(ir.method(base, "url"), "to_string", ty=STR)
+        if base_ty.name == "polars::prelude::DataFrame":
+            if node.attr == "shape":
+                return ir.TupleX(
+                    elems=[
+                        ir.Cast(operand=ir.method(base, "height", ty=USIZE), ty=INT),
+                        ir.Cast(operand=ir.method(ir.dup(base), "width", ty=USIZE), ty=INT),
+                    ],
+                    ty=T("tuple", INT, INT),
+                )
+            if node.attr == "columns":
+                return ir.Template(
+                    template="{0}.get_column_names().into_iter().map(|s| s.to_string()).collect::<Vec<String>>()",
+                    args=[base],
+                    ty=T("Vec", STR),
+                )
+        raise Unsupported("PY2RS029", f"attribute .{node.attr} of {base_ty.rust()}", node)
 
     def _project_value(self, name: str) -> ir.RExpr | None:
         """`m.CONST`, `m.Enum.MEMBER` through an imported project module."""
@@ -257,6 +344,16 @@ class ExprLowerer(Lowerer):
             and peel(a.ty).name == peel(b.ty).name == MAP
         ):
             return self._merge_dict_items([(None, a), (None, b)], node)
+        if (
+            op is ast.Div
+            and peel(a.ty).name == "std::path::PathBuf"
+            and peel(b.ty).name
+            in (
+                "String",
+                "std::path::PathBuf",
+            )
+        ):
+            return ir.method(a, "join", b, ty=T("std::path::PathBuf"))
         special = self._seq_op(node, op, a, b)
         if special:
             return special

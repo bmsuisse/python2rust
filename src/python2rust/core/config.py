@@ -32,6 +32,17 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
         "returns": "unit",
     },
     "html.escape": {"rust": "rt::html_escape({0}.as_str())", "returns": "str", "params": "s"},
+    "html.unescape": {"rust": "rt::html_unescape({0}.as_str())", "returns": "str", "params": "s"},
+    "orjson.loads": {
+        "rust": "rt::orjson_loads({0})",
+        "returns": "value",
+        "raises": "JSONDecodeError",
+    },
+    "orjson.dumps": {
+        "rust": "rt::json_dumps(&{0}).into_bytes()",
+        "returns": "bytes",
+        "coerce": "value",
+    },
     "urllib.parse.quote": {
         "rust": "rt::url_quote({0}.as_str(), {1}.as_str())",
         "returns": "str",
@@ -47,6 +58,41 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
         "returns": "str",
         "params": "string",
     },
+    "urllib.parse.unquote_plus": {
+        "rust": "rt::url_unquote_plus({0}.as_str())",
+        "returns": "str",
+        "params": "string",
+    },
+    "urllib.parse.urlparse": {
+        "rust": "rt::urlparse({0}.as_str())",
+        "returns": "type:rt::ParsedUrl",
+        "params": "urlstring",
+    },
+    "urllib.parse.urlsplit": {
+        "rust": "rt::urlsplit({0}.as_str())",
+        "returns": "type:rt::ParsedUrl",
+        "params": "urlstring",
+    },
+    "urllib.parse.urljoin": {
+        "rust": "rt::urljoin({0}.as_str(), {1}.as_str())",
+        "returns": "str",
+        "params": "base, url",
+    },
+    "urllib.parse.urlunparse": {
+        "rust": "rt::urlunparse({0}.as_slice())",
+        "returns": "str",
+        "params": "components",
+    },
+    "urllib.parse.parse_qsl": {
+        "rust": "rt::parse_qsl({0}.as_str())",
+        "returns": "vec:tuple:str:str",
+        "params": "qs",
+    },
+    "urllib.parse.parse_qs": {
+        "rust": "rt::parse_qs({0}.as_str()).into_iter().collect::<IndexMap<String, Vec<String>>>()",
+        "returns": "map:str:vec:str",
+        "params": "qs",
+    },
     "urllib.parse.urlencode": {
         "rust": "rt::urlencode({0}.iter())",
         "returns": "str",
@@ -55,6 +101,27 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
     "math.isfinite": {"rust": "({0} as f64).is_finite()", "returns": "bool"},
     "math.isnan": {"rust": "({0} as f64).is_nan()", "returns": "bool"},
     "math.isinf": {"rust": "({0} as f64).is_infinite()", "returns": "bool"},
+    "math.log": {"rust": "({0} as f64).ln()", "returns": "float"},
+    "math.log2": {"rust": "({0} as f64).log2()", "returns": "float"},
+    "math.log10": {"rust": "({0} as f64).log10()", "returns": "float"},
+    "math.exp": {"rust": "({0} as f64).exp()", "returns": "float"},
+    "math.pow": {"rust": "({0} as f64).powf({1} as f64)", "returns": "float"},
+    "math.fabs": {"rust": "({0} as f64).abs()", "returns": "float"},
+    "math.sin": {"rust": "({0} as f64).sin()", "returns": "float"},
+    "math.cos": {"rust": "({0} as f64).cos()", "returns": "float"},
+    "math.tan": {"rust": "({0} as f64).tan()", "returns": "float"},
+    "math.radians": {"rust": "({0} as f64).to_radians()", "returns": "float"},
+    "math.degrees": {"rust": "({0} as f64).to_degrees()", "returns": "float"},
+    "math.gcd": {"rust": "rt::gcd({0}, {1})", "returns": "int"},
+    "math.lcm": {"rust": "rt::lcm({0}, {1})", "returns": "int"},
+    "math.isclose": {
+        "rust": "rt::isclose({0}, {1}, {2}, {3})",
+        "returns": "bool",
+        "params": "a, b, rel_tol=1e-9, abs_tol=0.0",
+    },
+    "math.inf": {"rust": "f64::INFINITY", "returns": "float"},
+    "math.nan": {"rust": "f64::NAN", "returns": "float"},
+    "math.tau": {"rust": "std::f64::consts::TAU", "returns": "float"},
     "re.compile": {
         "rust": "rt::re::Pattern::new({0}.as_str(), {1})",
         "returns": "type:rt::re::Pattern",
@@ -110,6 +177,16 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
         "returns": "type:rt::Digest",
         "feature": "hash",
     },
+    "hashlib.sha384": {
+        "rust": "rt::sha384({0}.as_slice())",
+        "returns": "type:rt::Digest",
+        "feature": "hash",
+    },
+    "hashlib.sha512": {
+        "rust": "rt::sha512({0}.as_slice())",
+        "returns": "type:rt::Digest",
+        "feature": "hash",
+    },
     "hashlib.md5": {
         "rust": "rt::md5({0}.as_slice())",
         "returns": "type:rt::Digest",
@@ -159,16 +236,163 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
     "math.trunc": {"rust": "rt::float_to_int(({0} as f64).trunc())", "returns": "int"},
     "math.pi": {"rust": "std::f64::consts::PI", "returns": "float"},
     "math.e": {"rust": "std::f64::consts::E", "returns": "float"},
+    "pathlib.Path": {"rust": "std::path::PathBuf::from({0})", "returns": "type:std::path::PathBuf"},
+    "os.getenv": {
+        "rust": "std::env::var({0}.as_str()).ok()",
+        "returns": "option:str",
+        "params": "key",
+    },
+    "itertools.chain": {"rust": "{0}.chain({1})", "returns": "type:Iter"},
+    "functools.reduce": {"rust": "{1}.fold({2}, {0})", "returns": "value"},
+    "os.getcwd": {
+        "rust": "std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()",
+        "returns": "str",
+    },
+    "os.cpu_count": {
+        "rust": "std::thread::available_parallelism().ok().map(|n| n.get() as i64)",
+        "returns": "option:int",
+    },
+    "os.remove": {
+        "rust": "rt::fs_remove({0}.as_str())",
+        "returns": "unit",
+        "raises": "OSError",
+    },
+    "os.makedirs": {
+        "rust": "rt::fs_makedirs({0}.as_str(), true, {1})",
+        "returns": "unit",
+        "params": "name, exist_ok=False",
+        "raises": "OSError",
+    },
+    "os.path.join": {
+        "rust": "std::path::Path::new({0}.as_str()).join({1}.as_str()).to_string_lossy().into_owned()",
+        "returns": "str",
+    },
+    "os.path.exists": {"rust": "std::path::Path::new({0}.as_str()).exists()", "returns": "bool"},
+    "os.path.isfile": {"rust": "std::path::Path::new({0}.as_str()).is_file()", "returns": "bool"},
+    "os.path.isdir": {"rust": "std::path::Path::new({0}.as_str()).is_dir()", "returns": "bool"},
+    "os.path.basename": {"rust": "rt::os_path_basename({0}.as_str())", "returns": "str"},
+    "os.path.dirname": {"rust": "rt::os_path_dirname({0}.as_str())", "returns": "str"},
+    "os.path.splitext": {"rust": "rt::os_path_splitext({0}.as_str())", "returns": "tuple:str:str"},
+    "datetime.UTC": {"rust": "chrono::Utc", "returns": "type:chrono::Utc"},
+    "datetime.timezone.utc": {"rust": "chrono::Utc", "returns": "type:chrono::Utc"},
+    "datetime.datetime.now": {
+        "rust": "chrono::Utc::now()",
+        "returns": "type:chrono::DateTime<chrono::Utc>",
+        "params": "tz=None",
+    },
+    "datetime.datetime.fromisoformat": {
+        "rust": "chrono::DateTime::parse_from_rfc3339({0}.as_str()).map(|d| d.with_timezone(&chrono::Utc)).map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string()))",
+        "returns": "type:chrono::DateTime<chrono::Utc>",
+        "raises": "ValueError",
+    },
+    "datetime.date.fromisoformat": {
+        "rust": 'chrono::NaiveDate::parse_from_str({0}.as_str(), "%Y-%m-%d").map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string()))',
+        "returns": "type:chrono::NaiveDate",
+        "raises": "ValueError",
+    },
+    "datetime.timedelta": {
+        "rust": "chrono::Duration::seconds({0})",
+        "returns": "type:chrono::Duration",
+    },
+    "itertools.islice": {"rust": "{0}.take({1} as usize)", "returns": "type:Iter"},
+    "collections.Counter": {
+        "rust": "rt::counter({0})",
+        "returns": "map:str:int",
+    },
+    "tomllib.loads": {
+        "rust": "toml::from_str::<serde_json::Value>({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string()))",
+        "returns": "value",
+        "raises": "ValueError",
+    },
+    "yaml.safe_load": {
+        "rust": "serde_yml::from_str::<serde_json::Value>({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string()))",
+        "returns": "value",
+        "raises": "ValueError",
+    },
+    "yaml.safe_dump": {
+        "rust": "serde_yml::to_string(&{0}).map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string()))",
+        "returns": "str",
+        "coerce": "value",
+        "raises": "ValueError",
+    },
+    "aiohttp.ClientSession": {
+        "rust": "reqwest::Client::new()",
+        "returns": "type:reqwest::Client",
+    },
+    "aiopath.AsyncPath": {
+        "rust": "std::path::PathBuf::from({0})",
+        "returns": "type:std::path::PathBuf",
+    },
+    "aiofiles.os.remove": {
+        "rust": "tokio::fs::remove_file({0}.as_str())",
+        "returns": "future",
+    },
+    "httpx.Client": {
+        "rust": "reqwest::blocking::Client::new()",
+        "returns": "type:reqwest::blocking::Client",
+    },
+    "httpx.AsyncClient": {
+        "rust": "reqwest::Client::new()",
+        "returns": "type:reqwest::Client",
+    },
+    "httpx.get": {
+        "rust": "reqwest::blocking::get({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:reqwest::blocking::Response",
+        "raises": "RuntimeError",
+    },
+    "requests.Session": {
+        "rust": "reqwest::blocking::Client::new()",
+        "returns": "type:reqwest::blocking::Client",
+    },
+    "requests.get": {
+        "rust": "reqwest::blocking::get({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:reqwest::blocking::Response",
+        "raises": "RuntimeError",
+    },
+    "pandas.read_csv": {
+        "rust": "polars::prelude::CsvReadOptions::default().try_into_reader_with_file_path(Some(std::path::PathBuf::from({0}))).and_then(|r| r.finish()).map_err(|e| rt::PyError::new(&rt::kinds::OS_ERROR, e.to_string()))",
+        "returns": "type:polars::prelude::DataFrame",
+        "raises": "OSError",
+    },
+    "pandas.read_parquet": {
+        "rust": "std::fs::File::open({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::OS_ERROR, e.to_string())).and_then(|f| polars::prelude::ParquetReader::new(f).finish().map_err(|e| rt::PyError::new(&rt::kinds::VALUE_ERROR, e.to_string())))",
+        "returns": "type:polars::prelude::DataFrame",
+        "raises": "OSError",
+    },
+    "numpy.sqrt": {"rust": "({0} as f64).sqrt()", "returns": "float"},
+    "numpy.abs": {"rust": "({0} as f64).abs()", "returns": "float"},
+    "numpy.isnan": {"rust": "({0} as f64).is_nan()", "returns": "bool"},
+    "numpy.isfinite": {"rust": "({0} as f64).is_finite()", "returns": "bool"},
+    "numpy.isinf": {"rust": "({0} as f64).is_infinite()", "returns": "bool"},
+    "numpy.pi": {"rust": "std::f64::consts::PI", "returns": "float"},
+    "numpy.nan": {"rust": "f64::NAN", "returns": "float"},
+    "numpy.inf": {"rust": "f64::INFINITY", "returns": "float"},
 }
 
 
-# Rust types for common stdlib types (needs the chrono and uuid crates; Decimal stays a string, as in JSON).
+# Rust types for common stdlib and ecosystem types (qualified keys avoid cross-package collisions).
 DEFAULT_TYPE_MAP: dict[str, str] = {
     "datetime": "chrono::DateTime<chrono::Utc>",
     "date": "chrono::NaiveDate",
+    "timedelta": "chrono::Duration",
     "UUID": "uuid::Uuid",
     "Decimal": "String",
     "SecretStr": "String",
+    "Path": "std::path::PathBuf",
+    "PurePosixPath": "std::path::PathBuf",
+    "pathlib.Path": "std::path::PathBuf",
+    "aiopath.AsyncPath": "std::path::PathBuf",
+    "AsyncPath": "std::path::PathBuf",
+    "aiohttp.ClientSession": "reqwest::Client",
+    "aiohttp.ClientResponse": "reqwest::Response",
+    "httpx.Client": "reqwest::blocking::Client",
+    "httpx.AsyncClient": "reqwest::Client",
+    "httpx.Response": "reqwest::Response",
+    "requests.Session": "reqwest::blocking::Client",
+    "requests.Response": "reqwest::blocking::Response",
+    "pandas.DataFrame": "polars::prelude::DataFrame",
+    "pandas.Series": "polars::prelude::Series",
+    "numpy.ndarray": "ndarray::Array1<f64>",
 }
 
 

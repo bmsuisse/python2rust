@@ -1,10 +1,10 @@
-from pathlib import Path
+from external_sdk import CustomHandle
 
 from pydantic import BaseModel
 
 
 class Event(BaseModel):
-    where: Path
+    where: CustomHandle
     name: str
 
 
