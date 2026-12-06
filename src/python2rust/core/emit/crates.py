@@ -22,7 +22,7 @@ NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (r"\btokio::", "tokio", "1", ("rt", "time")),
     (r"\btracing::", "tracing", "0.1", ()),
 )
-RT_VERSION = "0.3"
+RT_VERSION = "0.4"
 
 
 def required_crates(text: str, features: set[str]) -> dict[str, CrateSpec]:

@@ -86,7 +86,16 @@ jobs:
           bwrap --unshare-net --ro-bind / / --dev /dev true
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+      - name: test and clippy python2rust-rt crate across feature matrix
+        working-directory: rt
+        run: |
+          cargo test --no-default-features
+          cargo test --features arc
+          cargo test --features all
+          cargo test --all-features
+          cargo clippy --all-targets --all-features -- -D warnings
+          cargo doc --no-deps --all-features
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.14"
