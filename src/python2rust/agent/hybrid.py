@@ -57,6 +57,12 @@ Rules:
 Reply with exactly one ```rust fenced block containing the body, or a JSON object {"replacement": "<body>"}.\
 """
 
+# Findings that require changing a function signature (and its callers), so a body-only patch
+# cannot resolve them; reported separately under `cleanup.signature_findings`.
+_SIGNATURE_ONLY_RULES = frozenset(
+    {"BR-SHARED-LEAK", "AXUM-EXTRACTOR-ORDER", "AXUM-LARGE-ERR", "BR-BOOL-PARAM", "BR-ANYHOW-API"}
+)
+
 
 @dataclass
 class HybridOptions:
@@ -666,6 +672,7 @@ def run_hybrid_loop(
         "cleaned": [],
         "rolled_back": [],
         "tasks": [],
+        "signature_findings": [],
     }
     if opts.cleanup and stage1_res.status == "converged":
         ws.write()
@@ -673,9 +680,13 @@ def run_hybrid_loop(
         initial_review = idiom_review.review_paths([src_dir], profile=opts.review_profile)
         cleanup_stage["findings_before"] = int(initial_review["finding_count"])
 
-        # Group findings by (FileState, fid) — clean functions are skipped at 0 tokens!
+        # Group body-fixable findings by (FileState, fid) — clean functions are skipped at 0 tokens!
+        # Signature-level findings cannot be fixed by a body-only patch, so surface them separately.
         by_fn: dict[str, tuple[port.FileState, str, list[idiom_review.Finding]]] = {}
         for raw_finding in initial_review["findings"]:
+            if raw_finding["rule"] in _SIGNATURE_ONLY_RULES:
+                cleanup_stage["signature_findings"].append(raw_finding)
+                continue
             f_path = Path(raw_finding["file"]).resolve()
             match_file = next(
                 (f for f in ws.files if ws._mine(f) and (src_dir / f.rel).resolve() == f_path),

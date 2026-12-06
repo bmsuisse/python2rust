@@ -68,6 +68,44 @@ def _module_name(rel: Path) -> tuple[str, bool]:
     return ".".join(parts), package
 
 
+def _package_prefix(base: Path, paths: Sequence[Path]) -> tuple[str, ...]:
+    """Detect when `base` is (or sits inside) a Python package imported by its own package name.
+
+    For example, when translating `backend/` (which contains `backend/__init__.py`) and files inside
+    it write `from backend.jobs import core`, preserving the `backend` prefix resolves all internal
+    project imports instead of leaving them as PY2RS055 TODOs. Returns `()` when no file imports the
+    enclosing package root, keeping flat-directory behaviour unchanged.
+    """
+    parts: list[str] = []
+    cur = base
+    while (cur / "__init__.py").is_file() and cur.name.isidentifier():
+        parts.append(cur.name)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    if not parts:
+        return ()
+    parts.reverse()
+    top = parts[0]
+    for p in paths:
+        try:
+            tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"), filename=str(p))
+        except OSError, SyntaxError, ValueError, RecursionError, MemoryError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                if any(a.name == top or a.name.startswith(f"{top}.") for a in node.names):
+                    return tuple(parts)
+            elif (
+                isinstance(node, ast.ImportFrom)
+                and node.level == 0
+                and node.module
+                and (node.module == top or node.module.startswith(f"{top}."))
+            ):
+                return tuple(parts)
+    return ()
+
+
 def _collect(root: Path, files: Sequence[str | Path] | None) -> list[Path]:
     if files is None:
         found = [
@@ -199,10 +237,12 @@ def translate_project(
     cfg = config or Config()
     base = Path(root).resolve()
     paths = _collect(base, files)
+    pkg_prefix = _package_prefix(base, paths)
     modules: dict[str, tuple[Path, str, bool]] = {}  # name -> (path, relative posix, is_package)
     for p in paths:
         rel = p.resolve().relative_to(base)
-        name, package = _module_name(rel)
+        sub_name, package = _module_name(rel)
+        name = ".".join((*pkg_prefix, sub_name)) if sub_name else ".".join(pkg_prefix)
         if name:
             modules[name] = (p, rel.as_posix(), package)
     names = set(modules)

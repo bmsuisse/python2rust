@@ -811,6 +811,21 @@ pub fn rsplit_n(s: &str, sep: &str, n: i64) -> Vec<String> {
     parts
 }
 
+/// Constant-time byte comparison (`hmac.compare_digest` / `secrets.compare_digest`).
+/// Accepts `String`, `&str`, `Vec<u8>`, or `&[u8]`.
+pub fn compare_digest(a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> bool {
+    let a = a.as_ref();
+    let b = b.as_ref();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// `time.monotonic()` / `time.perf_counter()`: seconds since the first call.
 pub fn monotonic() -> f64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -2346,6 +2361,9 @@ mod tests {
 
         assert_eq!(str_slice("abcdef", Some(1), Some(-1)), "bcde");
         assert_eq!(str_slice("🦀aéb", Some(1), Some(3)), "aé");
+        assert!(compare_digest("secret", "secret"));
+        assert!(!compare_digest("secret", "secreT"));
+        assert!(!compare_digest(b"abc", b"abcd"));
     }
 }
 

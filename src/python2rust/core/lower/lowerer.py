@@ -363,4 +363,18 @@ class Lowerer:
             c = ir.Var(name="c", ty=T("char"))
             to_s = ir.Closure(params=[ir.PVar("c")], body=ir.method(c, "to_string", ty=STR))
             return ir.method(ir.method(e, "chars"), "map", to_s, ty=T("Iter", STR))
+        if ty.name == "tuple" and ty.args:
+            elem_ty = peel(ty.args[0])
+            if elem_ty.known and all(peel(a) == elem_ty for a in ty.args[1:]):
+                if isinstance(e, ir.TupleX):
+                    arr = ir.ArrayX(elems=list(e.elems), ty=T("[]", elem_ty))
+                else:
+                    elems: list[ir.RExpr] = [
+                        ir.CloneX(
+                            operand=ir.Attr(base=ir.dup(e), name=str(i), ty=elem_ty), ty=elem_ty
+                        )
+                        for i in range(len(ty.args))
+                    ]
+                    arr = ir.ArrayX(elems=elems, ty=T("[]", elem_ty))
+                return ir.method(arr, "into_iter", ty=T("Iter", elem_ty))
         raise Unsupported("PY2RS004", f"iteration over a value of type {ty.rust()}", node)

@@ -107,6 +107,12 @@ def _operand(e: ir.RExpr, need: int) -> str:
 def _recv(e: ir.RExpr) -> str:
     if isinstance(e, ir.Lit) and e.kind in ("int", "float"):
         return _lit(e, suffix=True) if _prec(e) == POSTFIX else f"({_lit(e, True)})"
+    # Method/field access auto-derefs `LazyLock<T>` / references; avoid `(&*STATIC).method(...)`
+    # which triggers clippy::explicit_auto_deref and clippy::needless_borrow.
+    if isinstance(e, ir.Path) and e.path.startswith("&*"):
+        target = e.path[2:]
+        if target and all(c.isalnum() or c in "_:" for c in target):
+            return target
     return expr(e, POSTFIX)
 
 
