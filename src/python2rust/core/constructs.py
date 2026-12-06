@@ -46,8 +46,9 @@ PARTIAL = {
     "stmt.Raise": ["PY2RS024"],
     "stmt.Try": ["PY2RS012", "PY2RS024"],
     "stmt.With": ["PY2RS025"],
+    "stmt.AsyncWith": ["PY2RS025"],
 }
-PHASE_02 = frozenset({"expr.Await", "stmt.Raise", "stmt.Try", "stmt.With"})
+PHASE_02 = frozenset({"expr.Await", "stmt.Raise", "stmt.Try", "stmt.With", "stmt.AsyncWith"})
 TODO_EXPRS = {
     "Yield": "PY2RS027",
     "YieldFrom": "PY2RS027",

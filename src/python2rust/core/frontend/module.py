@@ -161,6 +161,20 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
             and name in ("DeclarativeBase", "Mapped", "mapped_column")
         ) or (module == "sqlmodel" and name in ("SQLModel", "Field")):
             continue
+        if module == "psycopg.rows" and name in (
+            "dict_row",
+            "tuple_row",
+            "class_row",
+            "namedtuple_row",
+            "scalar_row",
+            "args_row",
+            "kw_row",
+            "",
+        ):
+            continue
+        if module == "psycopg.errors" and name:
+            ctx.exceptions[local] = "RuntimeError"
+            continue
         if fastapi_lower.is_fastapi_import(module, name):
             continue
         if (
@@ -259,15 +273,32 @@ def lower_const(
             return [ir.Const(rust, ty, lw.coerce(e, ty), "const", "pub ", span=span)]
         raise Unsupported("PY2RS032", f"module value {name} is not a literal", stmt)
     except Unsupported as exc:
-        return [
-            todo_item(
-                ctx,
-                "PY2RS032" if exc.code != "PY2RS032" else exc.code,
-                stmt,
-                exc.construct,
-                "const",
-            )
-        ]
+        code = "PY2RS032" if exc.code != "PY2RS032" else exc.code
+        fallback = declared
+        if fallback is None and isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+            model = ctx.models.get(value.func.id)
+            if model is not None:
+                fallback = T(model.rust)
+        if (
+            fallback is not None
+            and fallback.known
+            and "Py2rsUnmapped_" not in fallback.rust()
+            and fallback.name not in ("Iter", "Fn", "Future")
+            and ((lw.shared and lw.mutable_ty(fallback)) or name not in ctx.mutated_globals)
+        ):
+            marker = ctx.col.todo(code, stmt, exc.construct, kind="const")
+            ctx.status[name] = ctx.status_mod[name] = False
+            todo_expr = ir.TodoX(marker=marker, ty=fallback)
+            if lw.shared and lw.mutable_ty(fallback):
+                stored = lw.store_ty(fallback)
+                if ctx.cfg.shared == "arc":
+                    ctx.consts[name] = ConstInfo(f"(&*{rust}).clone()", stored, False)
+                    return [ir.Const(rust, stored, todo_expr, "static", "pub ", span=span)]
+                ctx.consts[name] = ConstInfo(f"{rust}.with(rt::Shared::clone)", stored, False)
+                return [ir.Const(rust, stored, todo_expr, "thread_static", "pub ", span=span)]
+            ctx.consts[name] = ConstInfo(f"&*{rust}", fallback, True)
+            return [ir.Const(rust, fallback, todo_expr, "static", "pub ", span=span)]
+        return [todo_item(ctx, code, stmt, exc.construct, "const")]
 
 
 def _const_evaluable(e: ir.RExpr) -> bool:
@@ -779,12 +810,20 @@ def _stored_names(stmts: list[ast.stmt], top: bool, counts: Counter[str], nested
             _stored_names(h.body, False, counts, nested)
 
 
+def _is_type_checking_block(stmt: ast.stmt) -> bool:
+    if not isinstance(stmt, ast.If) or stmt.orelse:
+        return False
+    return dotted(stmt.test).split(".")[-1] == "TYPE_CHECKING"
+
+
 def _split_script(tree: ast.Module, body: list[ast.stmt], ctx: Ctx) -> Script:
     """Module-level statements that are not definitions run at import time in Python. Rust has no
     such thing: they become `py2rs_run(main)` (in source order, with module values assigned where
     Python assigns them), run once through `py2rs_module_init()` or `py2rs_main()`."""
     script = Script([])
     for stmt in body:
+        if _is_type_checking_block(stmt):
+            continue
         if _is_main_block(stmt):
             assert isinstance(stmt, ast.If)
             guard = ast.If(test=ast.Name(id=MAIN_FLAG, ctx=ast.Load()), body=stmt.body, orelse=[])

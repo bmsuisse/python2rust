@@ -98,8 +98,17 @@ def bring_in(ctx: Ctx, sym: Symbol, local: str) -> None:
         ctx.aliases[local] = obj
         if sym.name in home.alias_meta:
             ctx.alias_meta[local] = home.alias_meta[sym.name]
-    for ty in sorted(_signature_types(sym) & home.types):  # types the signature mentions
+    sig_types = _signature_types(sym)
+    for ty in sorted(sig_types & home.types):  # types the signature mentions
         _use(ctx, sym.module, ty)
+    for mname, minfo in home.models.items():
+        if minfo.rust in sig_types and mname not in ctx.models:
+            ctx.models[mname] = minfo
+            ctx.imported_names.add(mname)
+    for ename, einfo in home.enums.items():
+        if einfo.rust in sig_types and ename not in ctx.enums:
+            ctx.enums[ename] = einfo
+            ctx.imported_names.add(ename)
     _merge_enums(ctx, home)
 
 

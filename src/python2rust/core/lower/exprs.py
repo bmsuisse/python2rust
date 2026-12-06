@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 
 from ..ir import nodes as ir
 from ..ir.rtypes import (
@@ -164,6 +165,13 @@ class ExprLowerer(Lowerer):
         const = self.ctx.consts.get(node.id)
         if const:
             return ir.Path(path=const.rust, ty=const.ty, borrowed=const.borrowed)
+        if node.id == "TYPE_CHECKING":
+            return ir.lit("bool", False, BOOL)
+        if node.id == "__name__":
+            mod = self.ctx.project.module if self.ctx.project else "__main__"
+            return ir.lit("str", mod, STR)
+        if node.id.startswith("HTTP_") and (m := re.match(r"^HTTP_(\d{3})_", node.id)):
+            return ir.lit("int", int(m.group(1)), INT)
         raise Unsupported("PY2RS004", f"unresolved name {node.id}", node)
 
     def _shares_mutable(self, ty: RType, elements: bool) -> bool:
@@ -185,6 +193,18 @@ class ExprLowerer(Lowerer):
                 if cls_model and node.attr in cls_model.consts:
                     cname, cty = cls_model.consts[node.attr]
                     return ir.Path(path=f"{cls_model.rust}::{cname}", ty=cty, borrowed=(cty == STR))
+                if node.value.id == "status" and (m := re.match(r"^HTTP_(\d{3})_", node.attr)):
+                    return ir.lit("int", int(m.group(1)), INT)
+            if node.value.id in self.cursors and node.attr == "rowcount":
+                _, _, rows_var, _ = self.cursors[node.value.id]
+                if rows_var is not None:
+                    return ir.Cast(
+                        operand=ir.method(
+                            ir.Var(name=rows_var, ty=T("Vec", VALUE)), "len", ty=T("usize")
+                        ),
+                        ty=INT,
+                    )
+                return int_lit(0)
         name = dotted(node)
         if not self.lookup(name.split(".")[0]) and (value := self._project_value(name)) is not None:
             return value
@@ -363,12 +383,22 @@ class ExprLowerer(Lowerer):
     def expr_BinOp(self, node: ast.BinOp) -> ir.RExpr:
         a, b = self.expr(node.left), self.expr(node.right)
         op = type(node.op)
-        if (
-            op is ast.BitOr
-            and isinstance(node.left, (ast.Dict, ast.DictComp))
-            and peel(a.ty).name == peel(b.ty).name == MAP
-        ):
+        if op is ast.BitOr and peel(a.ty).name == peel(b.ty).name == MAP:
             return self._merge_dict_items([(None, a), (None, b)], node)
+        if peel(a.ty).name == peel(b.ty).name == SET and op in (
+            ast.BitOr,
+            ast.BitAnd,
+            ast.Sub,
+            ast.BitXor,
+        ):
+            set_method = {
+                ast.BitOr: "union",
+                ast.BitAnd: "intersection",
+                ast.Sub: "difference",
+                ast.BitXor: "symmetric_difference",
+            }[op]
+            it = ir.method(ir.method(a, set_method, self.ref_of(b)), "cloned")
+            return ir.method(it, "collect", ty=peel(a.ty), turbofish=T(SET, UNKNOWN))
         if (
             op is ast.Div
             and peel(a.ty).name == "std::path::PathBuf"

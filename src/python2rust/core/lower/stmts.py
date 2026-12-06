@@ -17,6 +17,7 @@ from ..ir.rtypes import (
     STR,
     UNIT,
     UNKNOWN,
+    VALUE,
     RType,
     T,
     arg,
@@ -35,7 +36,6 @@ ARITH_SYM = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}
 # Statements that map to a dedicated TODO code instead of the generic "unsupported statement".
 STMT_CODES = {
     "TryStar": ("PY2RS012", "try/except*"),
-    "AsyncWith": ("PY2RS025", "async with"),
     "AsyncFor": ("PY2RS011", "async for"),
     "FunctionDef": ("PY2RS026", "nested function"),
     "AsyncFunctionDef": ("PY2RS026", "nested async function"),
@@ -382,7 +382,12 @@ class StmtLowerer(ExceptionLowerer):
             if ty.name not in ("?", "Fn", "Iter", "Future") and "impl " not in ty.rust()
             else None
         )
-        is_mut = name in self.mutated or ty.name in ("postgres::Client", "sqlx::PgConnection")
+        is_mut = name in self.mutated or ty.name in (
+            "postgres::Client",
+            "sqlx::PgConnection",
+            "sqlx::pool::PoolConnection<sqlx::Postgres>",
+            "sqlx::Transaction<'_, sqlx::Postgres>",
+        )
         return [ir.Let(ir.PVar(new.rust, is_mut), note, self.coerce(e, ty))]
 
     def _plain_let(self, name: str, e: ir.RExpr, declared: RType | None) -> list[ir.RStmt] | None:
@@ -710,7 +715,7 @@ class StmtLowerer(ExceptionLowerer):
         if truthy_only:
             if not is_always_truthy_model:
                 return None
-        elif inner not in (STR, INT, FLOAT, BOOL) and not is_always_truthy_model:
+        elif inner not in (STR, INT, FLOAT, BOOL, VALUE) and not is_always_truthy_model:
             return None
         if not _keeps_non_null(s.body, name, allow_terminal_reset=False):
             return None

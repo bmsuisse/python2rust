@@ -33,14 +33,20 @@ FASTAPI_SYMBOLS = frozenset(
         "Depends",
         "FastAPI",
         "File",
+        "FileResponse",
         "Form",
+        "HTMLResponse",
         "HTTPException",
         "Header",
+        "JSONResponse",
         "Path",
+        "PlainTextResponse",
         "Query",
+        "RedirectResponse",
         "Request",
         "Response",
         "Security",
+        "StreamingResponse",
         "UploadFile",
         "status",
     }
@@ -190,11 +196,13 @@ def _parse_router_call(
 
 
 def is_fastapi_import(module: str, name: str) -> bool:
-    """True when `from fastapi... import <name>` is handled natively by this frontend."""
+    """True when `from fastapi...` or `from starlette...` import is handled natively."""
     root = module.split(".")[0]
-    if root != "fastapi":
+    if root not in ("fastapi", "starlette"):
         return False
-    return not name or name in FASTAPI_SYMBOLS
+    if not name or name in FASTAPI_SYMBOLS:
+        return True
+    return bool(_STATUS_CONST.match(name))
 
 
 def is_router_binding(ctx: Ctx, name: str, value: ast.expr) -> bool:

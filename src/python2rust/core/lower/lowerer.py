@@ -120,6 +120,7 @@ class Lowerer:
         self.late_bound: set[str] = set()  # names a lambda would read at call time, not creation
         self.non_null: dict[str, Var] = {}
         self.non_null_attrs: dict[tuple[str, str], tuple[Var, RType]] = {}
+        self.cursors: dict[str, tuple[ir.RExpr, str, str | None, bool]] = {}
         self._labels = 0
 
     def catches(self, kind: str) -> bool:
@@ -402,4 +403,11 @@ class Lowerer:
                     ]
                     arr = ir.ArrayX(elems=elems, ty=T("[]", elem_ty))
                 return ir.method(arr, "into_iter", ty=T("Iter", elem_ty))
+        if ty == VALUE:
+            arr = ir.method(
+                ir.method(ir.method(e, "as_array"), "cloned"),
+                "unwrap_or_default",
+                ty=T("Vec", VALUE),
+            )
+            return ir.method(arr, "into_iter", ty=T("Iter", VALUE))
         raise Unsupported("PY2RS004", f"iteration over a value of type {ty.rust()}", node)

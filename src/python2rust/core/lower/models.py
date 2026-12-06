@@ -131,7 +131,7 @@ def classify(ctx: Ctx, node: ast.ClassDef) -> str:
         or any(b in ctx.models and ctx.models[b].source == "orm" for b in bases)
     ):
         return "orm"
-    if "BaseModel" in bases or any(
+    if ({"BaseModel", "BaseSettings"} & set(bases)) or any(
         b in ctx.models and ctx.models[b].source == "model" for b in bases
     ):
         return "model"

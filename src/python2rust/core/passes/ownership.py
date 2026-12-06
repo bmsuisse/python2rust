@@ -13,7 +13,9 @@ from ..ir.rtypes import NOT_CLONED, SHARED, STR, is_copy, is_ref, peel
 def _needs_clone(ty) -> bool:
     if ty.name.startswith("impl "):  # a closure parameter is passed on, never cloned
         return False
-    return is_ref(ty) or not (is_copy(ty) or ty.name in NOT_CLONED)
+    if peel(ty).name in NOT_CLONED:
+        return False
+    return is_ref(ty) or not is_copy(ty)
 
 
 def _moved_value(e: ir.RExpr) -> ir.RExpr:
