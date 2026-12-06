@@ -367,6 +367,58 @@ DEFAULT_LIBRARY_MAP: dict[str, dict[str, str]] = {
     "numpy.pi": {"rust": "std::f64::consts::PI", "returns": "float"},
     "numpy.nan": {"rust": "f64::NAN", "returns": "float"},
     "numpy.inf": {"rust": "f64::INFINITY", "returns": "float"},
+    # Database & SQL drivers (v0.9.0)
+    "asyncpg.connect": {
+        "rust": "async { <sqlx::PgConnection as sqlx::Connection>::connect({0}.as_str()).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())) }",
+        "returns": "future:type:sqlx::PgConnection",
+        "raises": "RuntimeError",
+    },
+    "asyncpg.create_pool": {
+        "rust": "async { sqlx::PgPool::connect({0}.as_str()).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())) }",
+        "returns": "future:type:sqlx::PgPool",
+        "raises": "RuntimeError",
+    },
+    "psycopg.connect": {
+        "rust": "postgres::Client::connect({0}.as_str(), postgres::NoTls).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:postgres::Client",
+        "raises": "RuntimeError",
+    },
+    "psycopg2.connect": {
+        "rust": "postgres::Client::connect({0}.as_str(), postgres::NoTls).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:postgres::Client",
+        "raises": "RuntimeError",
+    },
+    "psycopg.AsyncConnection.connect": {
+        "rust": "async { <sqlx::PgConnection as sqlx::Connection>::connect({0}.as_str()).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())) }",
+        "returns": "future:type:sqlx::PgConnection",
+        "raises": "RuntimeError",
+    },
+    "sqlalchemy.text": {"rust": "{0}.to_string()", "returns": "str"},
+    "sqlalchemy.create_engine": {
+        "rust": "sqlx::PgPool::connect_lazy({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:sqlx::PgPool",
+        "raises": "RuntimeError",
+    },
+    "sqlalchemy.ext.asyncio.create_async_engine": {
+        "rust": "sqlx::PgPool::connect_lazy({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:sqlx::PgPool",
+        "raises": "RuntimeError",
+    },
+    "sqlmodel.create_engine": {
+        "rust": "sqlx::PgPool::connect_lazy({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:sqlx::PgPool",
+        "raises": "RuntimeError",
+    },
+    "duckdb.connect": {
+        "rust": "duckdb::Connection::open({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:duckdb::Connection",
+        "raises": "RuntimeError",
+    },
+    "sqlite3.connect": {
+        "rust": "rusqlite::Connection::open({0}.as_str()).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))",
+        "returns": "type:rusqlite::Connection",
+        "raises": "RuntimeError",
+    },
 }
 
 
@@ -393,6 +445,20 @@ DEFAULT_TYPE_MAP: dict[str, str] = {
     "pandas.DataFrame": "polars::prelude::DataFrame",
     "pandas.Series": "polars::prelude::Series",
     "numpy.ndarray": "ndarray::Array1<f64>",
+    "duckdb.DuckDBPyConnection": "duckdb::Connection",
+    "DuckDBPyConnection": "duckdb::Connection",
+    "sqlite3.Connection": "rusqlite::Connection",
+    "asyncpg.Connection": "sqlx::PgConnection",
+    "asyncpg.Pool": "sqlx::PgPool",
+    "psycopg.Connection": "postgres::Client",
+    "psycopg.AsyncConnection": "sqlx::PgConnection",
+    "psycopg2.extensions.connection": "postgres::Client",
+    "sqlalchemy.Engine": "sqlx::PgPool",
+    "sqlalchemy.engine.Engine": "sqlx::PgPool",
+    "sqlalchemy.ext.asyncio.AsyncEngine": "sqlx::PgPool",
+    "sqlalchemy.ext.asyncio.AsyncSession": "sqlx::PgPool",
+    "sqlalchemy.orm.Session": "sqlx::PgPool",
+    "sqlmodel.Session": "sqlx::PgPool",
 }
 
 

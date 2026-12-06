@@ -44,7 +44,17 @@ STR, INT, FLOAT, BOOL, UNIT = T("String"), T("i64"), T("f64"), T("bool"), T("()"
 VALUE = T("serde_json::Value")
 BYTES = T("Vec", T("u8"))
 COPY_NAMES = frozenset({"i64", "f64", "bool", "()", "usize", "u8", "char"})
-NOT_CLONED = frozenset({"Iter", "Fn", "?"})  # moved as-is, never cloned
+NOT_CLONED = frozenset(
+    {
+        "Iter",
+        "Fn",
+        "?",
+        "duckdb::Connection",
+        "rusqlite::Connection",
+        "postgres::Client",
+        "sqlx::PgConnection",
+    }
+)  # moved or borrowed as-is, never cloned
 MAP, SET = "IndexMap", "IndexSet"
 
 

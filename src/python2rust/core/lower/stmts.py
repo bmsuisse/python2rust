@@ -296,7 +296,10 @@ class StmtLowerer(ExceptionLowerer):
             and v.func.id == "__py2rs_value__"
         ):
             return self._value_step(ast.literal_eval(v.args[0]))
-        return [ir.ExprS(self.expr(s.value))]
+        res = self.expr(s.value)
+        if isinstance(res, ir.Lit) and res.kind == "unit":
+            return []
+        return [ir.ExprS(res)]
 
     def st_Return(self, s: ast.Return, tail: bool = False) -> list[ir.RStmt]:
         if s.value is None or (
@@ -379,7 +382,8 @@ class StmtLowerer(ExceptionLowerer):
             if ty.name not in ("?", "Fn", "Iter", "Future") and "impl " not in ty.rust()
             else None
         )
-        return [ir.Let(ir.PVar(new.rust, name in self.mutated), note, self.coerce(e, ty))]
+        is_mut = name in self.mutated or ty.name in ("postgres::Client", "sqlx::PgConnection")
+        return [ir.Let(ir.PVar(new.rust, is_mut), note, self.coerce(e, ty))]
 
     def _plain_let(self, name: str, e: ir.RExpr, declared: RType | None) -> list[ir.RStmt] | None:
         """`x = <fresh list/dict/instance>` for a local nobody else can hold: a plain value."""

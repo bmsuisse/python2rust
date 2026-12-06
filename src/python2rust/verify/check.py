@@ -124,7 +124,8 @@ VETTED_CRATES = frozenset(
         "once_cell", "itertools", "smallvec", "rand", "async-trait", "futures", "axum", "hyper",
         "http", "tower", "reqwest", "sqlx", "url", "toml", "serde_yml", "serde_yaml", "csv",
         "tempfile", "flate2", "redis", "jsonwebtoken", "clap", "polars", "ndarray", "rust_decimal",
-        "quick-xml", "rusqlite", "unicode-normalization", "dotenvy", "rig-core", "fast-rich",
+        "quick-xml", "rusqlite", "duckdb", "postgres", "sea-orm", "deadpool-postgres",
+        "unicode-normalization", "dotenvy", "rig-core", "fast-rich",
         "docling", "backon", "moka", "envy", "figment", "python2rust-rt",
     }
 )  # fmt: skip
@@ -680,7 +681,7 @@ DEFAULT_DEPS: dict[str, Any] = {
 # crate enables exactly the ones the translation reports in `required_features`.
 _RT_MANIFEST = """[package]
 name = "python2rust-rt"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 publish = false
 

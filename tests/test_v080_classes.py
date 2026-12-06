@@ -15,7 +15,9 @@ from python2rust.verify import sandbox
 
 
 @pytest.fixture(autouse=True)
-def _reset_cli_sandbox() -> None:
+def _reset_cli_sandbox():
+    sandbox.reset_cli()
+    yield
     sandbox.reset_cli()
 
 
