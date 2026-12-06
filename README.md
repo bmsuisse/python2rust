@@ -50,8 +50,13 @@ uvx python2rust plan --json                  # 3. dependency-ordered units (cycl
 uvx python2rust next --json                  # 4. self-contained unit brief + refreshes PORTING.md
 # port the unit via `go` / `port` / `todos` / `apply` / `verify` / `review`
 uvx python2rust done UNIT --json             # 5. records unit only when required ladder rungs pass
+uvx python2rust done UNIT --run-python --json #    adds equivalence verification (otherwise tier stays compiled/tested)
 uvx python2rust status --json                # any time: phase, blockers, next command, review queue
 ```
+
+Without `--run-python` (after human consent `run_python: yes`), `done` records only the tier that
+actually ran (`compiled` or `tested`, never `verified`). Work flagged `needs_review` stays in the
+review queue until a human confirms with `done UNIT --reviewed`.
 
 ---
 
@@ -297,6 +302,16 @@ Loop
 Run `python2rust schema [NAME]` for the draft 2020-12 JSON Schema of any command (`translate`,
 `todos`, `check`, `verify`, `port`, `go`, `record`, `replay`, `rules`, `obligations`, `review`,
 `explain-lint`, `layers`, `fallbacks`, `scaffold`, `contract`, `coverage`, …).
+
+```jsonc
+// python2rust todos shop.py -o out --json  (abridged hand-off task; IDs are content hashes)
+{"count": 1, "todos": [{
+  "id": "t3f9a1c2e", "code": "PY2RS005", "kind": "function-body", "file": "shop.py", "line": 6,
+  "python_snippet": "def get(o, name: str):\n    return getattr(o, name)",
+  "rust_context": "pub fn get(o: (), name: String) -> () {", "rust_line": 8, "rust_file": "out/shop.rs",
+  "needs_review": false, "review_reason": null,
+  "instruction": "Replace the todo!() for t3f9a1c2e at out/shop.rs:8 with Rust matching shop.py:6."}]}
+```
 
 </details>
 
