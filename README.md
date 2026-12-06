@@ -14,19 +14,8 @@ polish the output into idiomatic Rust.
 [![PyPI](https://img.shields.io/pypi/v/python2rust.svg)](https://pypi.org/project/python2rust/)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-blue.svg)
-![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)
 
 </div>
-
-> **Alpha, live on PyPI (`uvx python2rust`).**
-> Write-from-scratch AI porting agents burn massive token budgets rewriting every model, loop,
-> and route by hand. `python2rust` translates the mechanical 70–85% first (Pydantic models,
-> dataclasses, enums, typed functions, `try`/`except`/`raise`, FastAPI `APIRouter`/`@router.*`
-> → `#[utoipa::path]`, `HTTPException`, `async`/`await`, multi-module projects) into Rust with
-> source maps and [`python2rust-rt`](rt/README.md), then sends an agent **only** the open
-> `todo!()` spans, compact failing parity diffs, or flagged idiom cleanups.
-
----
 
 ## Start here: tell your agent
 
