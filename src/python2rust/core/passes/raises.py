@@ -87,14 +87,27 @@ def handler_kinds(h: ast.ExceptHandler) -> list[str] | None:
 
 
 class _Escapes:
-    def __init__(self, ctx: Ctx, esc: dict[str, set[str]]) -> None:
+    def __init__(
+        self,
+        ctx: Ctx,
+        esc: dict[str, set[str]],
+        current_cls: str | None = None,
+        self_name: str | None = None,
+    ) -> None:
         self.ctx = ctx
         self.table = parents(ctx)
         self.esc = esc
+        self.current_cls = current_cls
+        self.self_name = self_name
 
     def visit(self, node: ast.AST, caught: list[set[str]], handler: set[str] | None) -> set[str]:
         out: set[str] = set()
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            return out
+        if isinstance(node, ast.AnnAssign):
+            out |= self.visit(node.target, caught, handler)
+            if node.value is not None:
+                out |= self.visit(node.value, caught, handler)
             return out
         if isinstance(node, ast.Try | ast.TryStar):
             guarded: set[str] = set()
@@ -121,8 +134,28 @@ class _Escapes:
             name = node.func.id
             if name in self.esc:
                 out |= self._filter(self.esc[name], caught)
+            elif f"{name}.__init__" in self.esc:
+                out |= self._filter(self.esc[f"{name}.__init__"], caught)
             elif name in self.ctx.sigs:  # imported from another module of the project
                 out |= self._filter(set(self.ctx.sigs[name].raises), caught)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            if (
+                self.current_cls
+                and self.self_name
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == self.self_name
+                and f"{self.current_cls}.{attr}" in self.esc
+            ):
+                out |= self._filter(self.esc[f"{self.current_cls}.{attr}"], caught)
+            elif (
+                isinstance(node.func.value, ast.Name) and f"{node.func.value.id}.{attr}" in self.esc
+            ):
+                out |= self._filter(self.esc[f"{node.func.value.id}.{attr}"], caught)
+            else:
+                for key, kinds in self.esc.items():
+                    if "." in key and key.endswith(f".{attr}") and kinds:
+                        out |= self._filter(kinds, caught)
         for child in ast.iter_child_nodes(node):
             out |= self.visit(child, caught, handler)
         return out
@@ -169,6 +202,11 @@ class _Sites:
     def visit(self, node: ast.AST, caught: tuple[frozenset[str], ...]) -> None:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
             return
+        if isinstance(node, ast.AnnAssign):
+            self.visit(node.target, caught)
+            if node.value is not None:
+                self.visit(node.value, caught)
+            return
         if isinstance(node, ast.Try | ast.TryStar):
             guarded: set[str] = set()
             for h in node.handlers:
@@ -201,6 +239,12 @@ class _Sites:
                     self.add((entry["raises"],), caught)
                 if isinstance(f, ast.Name) and (f.id in self.funcs or f.id in self.ctx.sigs):
                     self.calls.append((f.id, caught))
+                elif isinstance(f, ast.Name) and f"{f.id}.__init__" in self.funcs:
+                    self.calls.append((f"{f.id}.__init__", caught))
+                elif isinstance(f, ast.Attribute):
+                    for key in self.funcs:
+                        if "." in key and key.endswith(f".{f.attr}"):
+                            self.calls.append((key, caught))
         for child in ast.iter_child_nodes(node):
             self.visit(child, caught)
 
@@ -225,12 +269,24 @@ def analyze_raises(
     some caller catches them, or because of `seeds` (the classes caught elsewhere in the project),
     or every class under config `builtin_errors = "always"`.
     """
-    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)}
+    funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
+        n.name: n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    method_owner: dict[str, tuple[str, str | None]] = {}
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef) and cls.name in ctx.models:
+            for m in cls.body:
+                if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef):
+                    key = f"{cls.name}.{m.name}"
+                    funcs[key] = m
+                    pos = m.args.posonlyargs + m.args.args
+                    method_owner[key] = (cls.name, pos[0].arg if pos else None)
     esc: dict[str, set[str]] = {name: set() for name in funcs}
-    walker = _Escapes(ctx, esc)
     for _ in range(len(funcs) + 2):
         changed = False
         for name, fn in funcs.items():
+            owner = method_owner.get(name)
+            walker = _Escapes(ctx, esc, owner[0], owner[1]) if owner else _Escapes(ctx, esc)
             found: set[str] = set()
             for st in fn.body:
                 found |= walker.visit(st, [], None)

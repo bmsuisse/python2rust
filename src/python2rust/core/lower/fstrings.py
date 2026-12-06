@@ -32,6 +32,13 @@ def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
         return ir.rt("fmt_float", e, ty=STR)
     if ty == BOOL:
         return ir.rt("fmt_bool", e, ty=STR)
+    model = lw.ctx.model_by_rust(ty.name)
+    if model is not None and "__str__" in model.methods:
+        m = model.methods["__str__"]
+        call = ir.method(e, m.rust, ty=STR, mut_recv=m.mutates_self)
+        if m.sig.fallible and node is not None:
+            return lw.question(call, STR, node)
+        return call
     raise Unsupported("PY2RS022", f"str() of a value of type {ty.rust()}", node)
 
 
@@ -134,6 +141,13 @@ def joined(lw: Lowerer, node: ast.JoinedStr) -> ir.RExpr:
     if not args:
         literal = "".join(str(p.value) for p in node.values if isinstance(p, ast.Constant))
         return ir.lit("str", literal, STR)
+    if (
+        text == ["{}"]
+        and len(args) == 1
+        and peel(args[0].ty) == STR
+        and not isinstance(args[0], ir.Lit)
+    ):
+        return args[0]
     if len(args) > 1 and any(isinstance(n, ir.Ref) and n.mut for n in ir.walk(args)):
         return _sequenced(text, args)
     return ir.Macro(name="format", args=args, template="".join(text), ty=STR)

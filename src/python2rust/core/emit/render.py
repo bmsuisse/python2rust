@@ -429,12 +429,28 @@ def _validator(v: ir.Validator) -> list[str]:
     return [head_line, f"    rt::pydantic::field(d, &[{rules}])", "}"]
 
 
+def _param_text(p: ir.Param) -> str:
+    if p.name == "self" and p.ty.name == "&":
+        return "&self"
+    if p.name == "self" and p.ty.name == "&mut":
+        return "&mut self"
+    return f"{'mut ' if p.mut else ''}{p.name}: {p.ty.rust()}"
+
+
 def _function(f: ir.Function) -> list[str]:
-    params = ", ".join(f"{'mut ' if p.mut else ''}{p.name}: {p.ty.rust()}" for p in f.params)
+    params = ", ".join(_param_text(p) for p in f.params)
     ret = f" -> {f.ret.rust()}" if f.ret.name != "()" else ""
     head_line = f"{f.vis}{'async ' if f.is_async else ''}fn {f.name}({params}){ret} {{"
     attr = [operation_attr(f.operation)] if f.operation is not None else []
     return _docs(f.doc) + _attrs(f.attrs) + attr + [head_line, *_body(f.body, f.name), "}"]
+
+
+def _impl_block(impl: ir.ImplBlock) -> list[str]:
+    body: list[str] = []
+    for fn in impl.methods:
+        body += ([""] if body else []) + _marker(fn, f"{impl.target}::{fn.name}") + _function(fn)
+    head = f"impl {impl.trait} for {impl.target} {{" if impl.trait else f"impl {impl.target} {{"
+    return [head, *indent(body), "}"]
 
 
 def _const(c: ir.Const) -> list[str]:
@@ -492,6 +508,8 @@ def item_lines(item: ir.Item) -> list[str]:
             ]
         case ir.ModItem():
             body = _mod(item)
+        case ir.ImplBlock():
+            body = _impl_block(item)
         case ir.ClassDef():
             body = [f"fn py2rs_todo_class_{item.name}() {{ {_unlowered('PY2RS013', 'class')} }}"]
         case _:

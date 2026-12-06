@@ -171,7 +171,7 @@ def g(o, n: str):
     return o
 
 
-class K:
+class K(ExternalBase):
     def m(self) -> int:
         return 1
 """

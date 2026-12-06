@@ -14,6 +14,7 @@ from ..ir.rtypes import BOOL, FLOAT, INT, STR, T, peel
 from ..ir.types import TypeMapper, dotted
 from ..lower import fastapi as fastapi_lower
 from ..lower.calls import CallLowerer
+from ..lower.classes import DeferredImpl, lower_impl
 from ..lower.context import CONSUMED_MODULES, ConstInfo, Ctx, FuncSig, ModelInfo
 from ..lower.funcs import build_sig, convention, docstring, lower_function, todo_item
 from ..lower.lowerer import Unsupported
@@ -296,20 +297,48 @@ def _mut_passed(ctx: Ctx, node: ast.AST) -> set[str]:
     return out
 
 
-def propagate_mut(ctx: Ctx, deferred: list[Deferred]) -> None:
-    """A value passed on to a `&mut` parameter must itself be mutable (a fixpoint over the call graph)."""
+def _mut_method_receivers(ctx: Ctx, node: ast.AST) -> set[str]:
+    """Names on which a mutating user method (`&mut self`) is called."""
+    mut_names = {
+        m.name for model in ctx.models.values() for m in model.methods.values() if m.mutates_self
+    }
+    if not mut_names:
+        return set()
+    out: set[str] = set()
+    for call in (
+        n for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    ):
+        assert isinstance(call.func, ast.Attribute)
+        if call.func.attr in mut_names:
+            val = call.func.value
+            while isinstance(val, (ast.Subscript, ast.Attribute)):
+                val = val.value
+            if isinstance(val, ast.Name):
+                out.add(val.id)
+    return out
+
+
+def propagate_mut(
+    ctx: Ctx, deferred: list[Deferred], impls: list[DeferredImpl] | None = None
+) -> None:
+    """A value passed on to a `&mut` parameter or mutating method must itself be mutable."""
+    all_targets = [(d.node, d.sig, d.ana) for d in deferred]
+    for impl in impls or []:
+        all_targets.extend((dm.node, dm.sig, dm.ana) for dm in impl.methods)
     changed = True
     while changed:
         changed = False
-        for d in deferred:
-            ana = d.ana
-            new = _mut_passed(ctx, d.node) - ana.method_mut
-            if not new:
+        for node, sig, ana in all_targets:
+            new_param = _mut_passed(ctx, node) - ana.method_mut
+            new_recv = _mut_method_receivers(ctx, node) - ana.attr_mut
+            if not new_param and not new_recv:
                 continue
-            ana.method_mut |= new
-            ana.mutated |= new
-            for p in d.sig.params:
-                if p.name in new and p.kind in ("pos", "kwonly"):
+            ana.method_mut |= new_param
+            ana.attr_mut |= new_recv
+            ana.mutated |= new_param | new_recv
+            touched = new_param | new_recv
+            for p in sig.params:
+                if p.name in touched and p.kind in ("pos", "kwonly"):
                     p.conv = convention(ctx, p.name, p.ty, ana)
                     p.mutable = p.name in ana.mutated and not p.conv
             changed = True
@@ -349,7 +378,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
     for stmt in tree.body:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)
-    slots: list[ir.Item | Deferred] = []
+    slots: list[ir.Item | Deferred | DeferredImpl] = []
     test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
     script = Script(list(body))
     if not test_module:
@@ -393,7 +422,11 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
         slots += _top(ctx, mapper, entry, stats, ctx.col.mark())
         stats["functions_total"] -= 1  # the run function is generated, not translated source
         tree.body.append(entry)
-    propagate_mut(ctx, [s for s in slots if isinstance(s, Deferred)])
+    propagate_mut(
+        ctx,
+        [s for s in slots if isinstance(s, Deferred)],
+        [s for s in slots if isinstance(s, DeferredImpl)],
+    )
     seeds = ctx.project.index.catchable if ctx.project is not None else None
     escapes, propagates = analyze_raises(tree, ctx, seeds)  # which functions return Result
     for slot in slots:
@@ -401,8 +434,23 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
             slot.sig.fallible = bool(escapes.get(slot.node.name))
             slot.sig.raises = frozenset(escapes.get(slot.node.name, ()))
             slot.sig.propagates = frozenset(propagates.get(slot.node.name, ()))
+        elif isinstance(slot, DeferredImpl):
+            for dm in slot.methods:
+                key = f"{dm.cls_name}.{dm.node.name}"
+                dm.sig.fallible = bool(escapes.get(key))
+                dm.sig.raises = frozenset(escapes.get(key, ()))
+                dm.sig.propagates = frozenset(propagates.get(key, ()))
     functions: set[str] = set()
     for slot in slots:
+        if isinstance(slot, DeferredImpl):
+            before = ctx.col.mark()
+            lowered_impl = lower_impl(ctx, mapper, slot)
+            module.items += [*mapper.flush(), *lowered_impl]
+            if not ctx.col.clean_since(before):
+                ctx.status[slot.cls_name] = False
+                if not ctx.col.clean_since(before, modulo_int_range=True):
+                    ctx.status_mod[slot.cls_name] = False
+            continue
         if not isinstance(slot, Deferred):
             module.items.append(slot)
             continue
@@ -799,7 +847,7 @@ def _is_fixture(stmt: ast.stmt) -> bool:
 
 def _top(
     ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: tuple[int, int, int]
-) -> list[ir.Item | Deferred]:
+) -> list[ir.Item | Deferred | DeferredImpl]:
     if isinstance(stmt, (ast.Import, ast.ImportFrom)):
         return [*lower_import(ctx, stmt)]
     if isinstance(stmt, ast.ClassDef):
@@ -809,7 +857,10 @@ def _top(
             stats["models_total"] += 1
             ctx.model_names.add(stmt.name)
         ctx.set_status(stmt.name, start)
-        return [*res.items]
+        out: list[ir.Item | Deferred | DeferredImpl] = [*res.items]
+        if res.deferred is not None:
+            out.append(res.deferred)
+        return out
     if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
         stats["functions_total"] += 1
         try:
@@ -870,7 +921,7 @@ def _assign(
     stmt: ast.stmt,
     stats: Counter[str],
     start: tuple[int, int, int],
-) -> list[ir.Item | Deferred]:
+) -> list[ir.Item | Deferred | DeferredImpl]:
     if name == "__all__":
         return []
     if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] in LOGGER_FACTORIES:
@@ -889,7 +940,7 @@ def _assign(
         return [*newtype]
     if ann is None and looks_like_type(ctx, value):
         return _alias(ctx, mapper, name, value, stmt)
-    items: list[ir.Item | Deferred] = []
+    items: list[ir.Item | Deferred | DeferredImpl] = []
     if name in ctx.volatile:
         message = f"module value {name} is assigned more than once"
         items.append(todo_item(ctx, "PY2RS032", stmt, message, "const"))
@@ -957,10 +1008,10 @@ def lower_cell(
 
 def _alias(
     ctx: Ctx, mapper: TypeMapper, name: str, value: ast.expr, stmt: ast.stmt
-) -> list[ir.Item | Deferred]:
+) -> list[ir.Item | Deferred | DeferredImpl]:
     ty, meta = mapper.map_meta(value, name)
     ctx.aliases[name] = ty
-    items: list[ir.Item | Deferred] = [*mapper.flush()]
+    items: list[ir.Item | Deferred | DeferredImpl] = [*mapper.flush()]
     if meta:
         ctx.alias_meta[name] = meta
         for m in meta:

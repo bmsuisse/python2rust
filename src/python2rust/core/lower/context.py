@@ -87,17 +87,29 @@ class FieldInfo:
 
 
 @dataclass
+class MethodInfo:
+    name: str
+    rust: str
+    sig: FuncSig
+    mutates_self: bool = False
+    is_static: bool = False
+    is_property: bool = False
+
+
+@dataclass
 class ModelInfo:
     rust: str
     fields: dict[str, FieldInfo] = field(default_factory=dict)
     ir_fields: list = field(default_factory=list)  # ir.FieldDef copies, for subclasses
     newtype: RType | None = None
-    source: str = "model"  # model | dataclass | typeddict | namedtuple
+    source: str = "model"  # model | dataclass | typeddict | namedtuple | class
     unchecked: bool = False  # something Pydantic does is not translated (validators, options)
     validated: bool = False  # constraints/transforms: a struct literal would skip them
     config: object = None  # validation.ModelFlags, inherited by subclasses
     frozen: bool = False  # attribute assignment raises in Python (frozen model/dataclass)
     dirty: bool = False  # not clean: a TODO or unenforced behaviour (subclasses inherit it)
+    methods: dict[str, MethodInfo] = field(default_factory=dict)
+    init_sig: FuncSig | None = None
     inexact: bool = False  # parsing differs from Pydantic for some inputs (drift on a field)
     aliased: bool = False  # some field's wire name differs from its Python name
     binary: bool = False  # has bytes fields
