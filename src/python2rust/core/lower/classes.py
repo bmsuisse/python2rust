@@ -17,9 +17,9 @@ import copy
 import re
 from dataclasses import dataclass, field
 
-from ..frontend.names import camel, fn_name, snake
+from ..frontend.names import camel, const_name, fn_name, snake
 from ..ir import nodes as ir
-from ..ir.rtypes import INT, STR, UNIT, RType, T, peel
+from ..ir.rtypes import BOOL, FLOAT, INT, STR, UNIT, RType, T, peel
 from ..ir.types import TypeMapper, dotted
 from ..passes import ownership
 from ..passes.analysis import Analysis, analyze
@@ -40,7 +40,7 @@ from .funcs import (
 from .lowerer import NotFresh, Unsupported, Var, local_name
 from .stmts import StmtLowerer
 
-ALLOWED_METHOD_DECORATORS = frozenset({"staticmethod", "property"})
+ALLOWED_METHOD_DECORATORS = frozenset({"staticmethod", "property", "classmethod"})
 SUPPORTED_DUNDERS = frozenset({"__init__", "__len__", "__str__", "__repr__"})
 VALIDATOR_DECORATORS = frozenset(
     {"field_validator", "model_validator", "validator", "root_validator", "computed_field"}
@@ -66,6 +66,7 @@ class DeferredImpl:
     cls_name: str
     info: ModelInfo
     methods: list[DeferredMethod] = field(default_factory=list)
+    consts: list[ir.Const] = field(default_factory=list)
     class_node: ast.ClassDef | None = None
     has_struct_todos: bool = False
 
@@ -92,18 +93,24 @@ def _find_init(node: ast.ClassDef) -> ast.FunctionDef | None:
     return None
 
 
-def can_register_plain(node: ast.ClassDef) -> bool:
+def can_register_plain(ctx: Ctx, node: ast.ClassDef) -> bool:
     """Fast syntactic check during pre-pass: could this plain class become a Rust struct?"""
     if node.keywords or _is_generic(node):
         return False
     bases = _bases(node)
-    if bases and bases != ["object"]:
+    if any(
+        b != "object"
+        and b not in ctx.traits
+        and not (b in ctx.models and ctx.models[b].source == "class")
+        for b in bases
+    ):
         return False
     has_ann = any(
         isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name) for s in node.body
     )
     has_methods = any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in node.body)
-    if not has_ann and not has_methods:
+    has_parent = any(b != "object" for b in bases)
+    if not has_ann and not has_methods and not has_parent:
         return False
     if any(isinstance(s, ast.AsyncFunctionDef) and s.name == "__init__" for s in node.body):
         return False
@@ -123,7 +130,7 @@ def can_register_plain(node: ast.ClassDef) -> bool:
 
 
 def register_plain(ctx: Ctx, node: ast.ClassDef) -> bool:
-    if not can_register_plain(node):
+    if not can_register_plain(ctx, node):
         return False
     ctx.models[node.name] = ModelInfo(camel(node.name), source="class")
     return True
@@ -212,6 +219,134 @@ def _build_method_sig(
     )
 
 
+def _expand_tuple_self_assigns(stmts: list[ast.stmt], self_name: str) -> list[ast.stmt]:
+    """Desugar `self.a, self.b = x, y` into separate `self.a = x; self.b = y` assignments."""
+    out: list[ast.stmt] = []
+    for s in stmts:
+        if (
+            isinstance(s, ast.Assign)
+            and len(s.targets) == 1
+            and isinstance(s.targets[0], ast.Tuple)
+            and isinstance(s.value, ast.Tuple)
+            and len(s.targets[0].elts) == len(s.value.elts)
+            and all(
+                isinstance(t, ast.Attribute)
+                and isinstance(t.value, ast.Name)
+                and t.value.id == self_name
+                for t in s.targets[0].elts
+            )
+        ):
+            for t, v in zip(s.targets[0].elts, s.value.elts, strict=True):
+                a = ast.Assign(targets=[t], value=v)
+                ast.copy_location(a, s)
+                out.append(a)
+        else:
+            out.append(s)
+    return out
+
+
+class _SubstNames(ast.NodeTransformer):
+    def __init__(self, mapping: dict[str, ast.expr]) -> None:
+        self.mapping = mapping
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if isinstance(node.ctx, ast.Load) and node.id in self.mapping:
+            return copy.deepcopy(self.mapping[node.id])
+        return node
+
+
+def _expand_super_init(
+    stmts: list[ast.stmt],
+    self_name: str,
+    parent_init: ast.FunctionDef | None,
+) -> list[ast.stmt]:
+    """Inline `super().__init__(args...)` using the parent class/ABC `__init__` body."""
+    if parent_init is None:
+        return stmts
+    out: list[ast.stmt] = []
+    p_pos = parent_init.args.posonlyargs + parent_init.args.args
+    p_self = p_pos[0].arg if p_pos else "self"
+    p_params = [a.arg for a in p_pos[1:]]
+    p_defaults = list(parent_init.args.defaults)
+    default_map = dict(zip(reversed(p_params), reversed(p_defaults), strict=False))
+    _, p_body = docstring(parent_init.body)
+    for s in stmts:
+        if (
+            isinstance(s, ast.Expr)
+            and isinstance(s.value, ast.Call)
+            and isinstance(s.value.func, ast.Attribute)
+            and s.value.func.attr == "__init__"
+            and isinstance(s.value.func.value, ast.Call)
+            and isinstance(s.value.func.value.func, ast.Name)
+            and s.value.func.value.func.id == "super"
+        ):
+            call = s.value
+            mapping: dict[str, ast.expr] = {p_self: ast.Name(id=self_name, ctx=ast.Load())}
+            for pname, arg_expr in zip(p_params, call.args, strict=False):
+                mapping[pname] = arg_expr
+            for kw in call.keywords:
+                if kw.arg:
+                    mapping[kw.arg] = kw.value
+            for pname, dval in default_map.items():
+                mapping.setdefault(pname, dval)
+            for ps in p_body:
+                sub = _SubstNames(mapping).visit(copy.deepcopy(ps))
+                assert isinstance(sub, ast.stmt)
+                ast.fix_missing_locations(sub)
+                out.append(sub)
+        else:
+            out.append(s)
+    return out
+
+
+def _class_const(ctx: Ctx, stmt: ast.Assign) -> tuple[str, str, RType, ir.Const] | None:
+    """Turn a literal class attribute `PI = 3.14` into `pub const PI: f64 = 3.14;`."""
+    if len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name):
+        return None
+    py = stmt.targets[0].id
+    val = stmt.value
+    neg = False
+    if isinstance(val, ast.UnaryOp) and isinstance(val.op, ast.USub):
+        neg = True
+        val = val.operand
+    if not isinstance(val, ast.Constant):
+        return None
+    v = val.value
+    rname = const_name(py)
+    span = ir.span_of(stmt, ctx.col.file)
+    if isinstance(v, bool) and not neg:
+        return (
+            py,
+            rname,
+            BOOL,
+            ir.Const(rname, BOOL, ir.lit("bool", v, BOOL), "const", "pub ", span=span),
+        )
+    if isinstance(v, int) and not isinstance(v, bool):
+        n = -v if neg else v
+        return (
+            py,
+            rname,
+            INT,
+            ir.Const(rname, INT, ir.lit("int", n, INT), "const", "pub ", span=span),
+        )
+    if isinstance(v, float):
+        x = -v if neg else v
+        return (
+            py,
+            rname,
+            FLOAT,
+            ir.Const(rname, FLOAT, ir.lit("float", x, FLOAT), "const", "pub ", span=span),
+        )
+    if isinstance(v, str) and not neg:
+        return (
+            py,
+            rname,
+            STR,
+            ir.Const(rname, T("&", T("str")), ir.lit("str", v, STR), "const", "pub ", span=span),
+        )
+    return None
+
+
 def _walk_self_attrs(
     stmts: list[ast.stmt], self_name: str
 ) -> list[tuple[str, ast.expr | None, ast.expr | None, ast.stmt]]:
@@ -247,11 +382,20 @@ def _walk_self_attrs(
     return found
 
 
+def _parent_init_node(ctx: Ctx, bases: list[str]) -> ast.FunctionDef | None:
+    for b in bases:
+        if b in ctx.models and ctx.models[b].init_node is not None:
+            return ctx.models[b].init_node
+        if b in ctx.traits and ctx.traits[b].init_node is not None:
+            return ctx.traits[b].init_node
+    return None
+
+
 def lower_plain_class(
     ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef
 ) -> tuple[list[ir.Item], DeferredImpl | None]:
     """Lower a plain class into a Rust struct + DeferredImpl, or fall back to PY2RS013."""
-    if not can_register_plain(node):
+    if not can_register_plain(ctx, node):
         ctx.models.pop(node.name, None)
         return [todo_item(ctx, "PY2RS013", node, f"class {node.name}", "class")], None
 
@@ -263,12 +407,40 @@ def lower_plain_class(
     info.fields.clear()
     info.ir_fields.clear()
     info.methods.clear()
+    info.consts.clear()
+    info.traits.clear()
     info.init_sig = None
+    info.init_node = None
+    info.method_nodes.clear()
 
     fields: list[ir.FieldDef] = []
     extra: list[ir.Item] = []
+    consts: list[ir.Const] = []
 
-    # 1. Class-body annotated attributes (`x: int` or `x: int = 0`).
+    bases = _bases(node)
+    parent_models = [
+        ctx.models[b] for b in bases if b in ctx.models and ctx.models[b].source == "class"
+    ]
+    parent_traits = [b for b in bases if b in ctx.traits]
+    info.traits = list(parent_traits)
+
+    # 0. Inherit fields from parent plain classes and stateful ABCs.
+    for pm in parent_models:
+        for py, fi in pm.fields.items():
+            if py not in info.fields:
+                info.fields[py] = fi
+                fields.append(ir.FieldDef(fi.rust, fi.ty, [], []))
+        info.consts.update(pm.consts)
+        for pt in pm.traits:
+            if pt not in info.traits:
+                info.traits.append(pt)
+    for pt in parent_traits:
+        for py, fi in ctx.traits[pt].init_fields.items():
+            if py not in info.fields:
+                info.fields[py] = fi
+                fields.append(ir.FieldDef(fi.rust, fi.ty, [], []))
+
+    # 1. Class-body annotated attributes (`x: int` or `x: int = 0`) and literal constants (`PI = 3.14`).
     for stmt in node.body:
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             head = dotted(
@@ -295,26 +467,43 @@ def lower_plain_class(
                     ctx.models.pop(node.name, None)
                     return [todo_item(ctx, "PY2RS013", node, f"class {node.name}", "class")], None
             info.fields[py] = FieldInfo(py, rust, ty, default_expr)
+            fields = [f for f in fields if f.name != rust]
             fields.append(ir.FieldDef(rust, ty, [], [], span=ir.span_of(stmt, ctx.col.file)))
         elif isinstance(stmt, ast.ClassDef):
             extra.append(
                 todo_item(ctx, "PY2RS018", stmt, f"nested class {node.name}.{stmt.name}", "class")
             )
         elif isinstance(stmt, ast.Assign):
-            extra.append(
-                todo_item(ctx, "PY2RS013", stmt, f"class attribute in {node.name}", "class")
-            )
+            cinfo = _class_const(ctx, stmt)
+            if cinfo is not None:
+                py_c, rust_c, ty_c, ir_c = cinfo
+                info.consts[py_c] = (rust_c, ty_c)
+                consts.append(ir_c)
+            else:
+                extra.append(
+                    todo_item(ctx, "PY2RS013", stmt, f"class attribute in {node.name}", "class")
+                )
 
-    # 2. Fields discovered from `__init__` (`self.x = ...` / `self.x: T = ...`).
+    # 2. Fields discovered from `__init__` (`self.x = ...` / `self.x: T = ...` / `super().__init__`).
     init = _find_init(node)
+    if init is None and parent_models:
+        init = parent_models[0].init_node
     if init is not None:
+        p_init = _parent_init_node(ctx, bases)
+        raw_self = (init.args.posonlyargs + init.args.args)[0].arg
+        expanded_body = _expand_tuple_self_assigns(
+            _expand_super_init(init.body, raw_self, p_init), raw_self
+        )
+        init_expanded = copy.copy(init)
+        init_expanded.body = expanded_body
+        info.init_node = init_expanded
         param_names = {a.arg for a in init.args.posonlyargs + init.args.args + init.args.kwonlyargs}
-        ana = analyze(init, param_names)
+        ana = analyze(init_expanded, param_names)
         try:
             init_sig, self_name = _build_method_sig(
                 ctx,
                 mapper,
-                init,
+                init_expanded,
                 ana,
                 strip_self=True,
                 rust_override="new",
@@ -330,7 +519,7 @@ def lower_plain_class(
         for p in init_sig.params:
             lw.frames[0][p.name] = Var(p.rust, T("&mut", p.ty) if p.conv == "&mut" else p.ty)
         # Also infer local variable types assigned in __init__ (e.g. `n = len(xs); self.n = n`).
-        for st in init.body:
+        for st in expanded_body:
             if isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
                 lty = mapper.map(st.annotation, f"{node.name}_{st.target.id}")
                 if lty.known:
@@ -396,7 +585,7 @@ def lower_plain_class(
                             ir.FieldDef(rust, fty, [], [], span=ir.span_of(st, ctx.col.file))
                         )
         # Check any self.<attr> assigned inside nested branches of __init__.
-        for attr, ann, val_node, st in _walk_self_attrs(init.body, self_name):
+        for attr, ann, val_node, st in _walk_self_attrs(expanded_body, self_name):
             if attr in info.fields:
                 continue
             fty: RType | None = None
@@ -434,7 +623,12 @@ def lower_plain_class(
 
     info.ir_fields = list(fields)
     info.binary = any("Vec<u8>" in f.ty.rust() for f in fields)
-    derives = ctx.derives("Debug", "Clone", "PartialEq", "Serialize", "Deserialize")
+    has_dyn = any("dyn " in f.ty.rust() for f in fields)
+    derives = (
+        ["Clone"]
+        if has_dyn
+        else ctx.derives("Debug", "Clone", "PartialEq", "Serialize", "Deserialize")
+    )
     if any(re.search(rf"\b{info.rust}\b", f.ty.rust()) for f in fields):
         extra.append(
             todo_item(ctx, "PY2RS048", node, f"recursive or generic model {node.name}", "class")
@@ -449,7 +643,9 @@ def lower_plain_class(
         span=ir.span_of(node, ctx.col.file),
     )
 
-    deferred, method_todos = prepare_methods(ctx, mapper, node, info)
+    deferred, method_todos = prepare_methods(
+        ctx, mapper, node, info, parent_models=parent_models, consts=consts
+    )
     has_todos = bool(extra or method_todos)
     if deferred is not None:
         deferred.has_struct_todos = has_todos
@@ -457,11 +653,28 @@ def lower_plain_class(
 
 
 def prepare_methods(
-    ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef, info: ModelInfo
+    ctx: Ctx,
+    mapper: TypeMapper,
+    node: ast.ClassDef,
+    info: ModelInfo,
+    *,
+    parent_models: list[ModelInfo] | None = None,
+    consts: list[ir.Const] | None = None,
 ) -> tuple[DeferredImpl | None, list[ir.Item]]:
     """Register method signatures on `info` and return a `DeferredImpl` + any per-method TODOs."""
-    methods = [s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    if not methods:
+    own_methods = [s for s in node.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    own_names = {m.name for m in own_methods}
+    inherited_methods: list[Func] = []
+    for pm in parent_models or []:
+        if "__init__" not in own_names and pm.init_node is not None:
+            inherited_methods.append(pm.init_node)
+            own_names.add("__init__")
+        for mname, mnode in pm.method_nodes.items():
+            if mname not in own_names:
+                inherited_methods.append(mnode)
+                own_names.add(mname)
+    methods = [*own_methods, *inherited_methods]
+    if not methods and not consts and not info.traits:
         return None, []
 
     deferred_list: list[DeferredMethod] = []
@@ -476,8 +689,9 @@ def prepare_methods(
             todos.append(todo_item(ctx, "PY2RS013", m, f"method {node.name}.{m.name}", "method"))
             continue
         is_static = "staticmethod" in dec_names
+        is_cls = "classmethod" in dec_names
         is_prop = "property" in dec_names
-        if is_static and is_prop:
+        if sum((is_static, is_cls, is_prop)) > 1:
             todos.append(todo_item(ctx, "PY2RS013", m, f"method {node.name}.{m.name}", "method"))
             continue
         if m.name.startswith("__") and m.name.endswith("__") and m.name not in SUPPORTED_DUNDERS:
@@ -487,6 +701,7 @@ def prepare_methods(
             if (
                 info.source != "class"
                 or is_static
+                or is_cls
                 or is_prop
                 or isinstance(m, ast.AsyncFunctionDef)
             ):
@@ -494,14 +709,20 @@ def prepare_methods(
                     todo_item(ctx, "PY2RS013", m, f"method {node.name}.{m.name}", "method")
                 )
                 continue
+            init_node = info.init_node or m
             start = ctx.col.mark()
-            pnames = {a.arg for a in m.args.posonlyargs + m.args.args + m.args.kwonlyargs}
-            ana = analyze(m, pnames)
+            pnames = {
+                a.arg
+                for a in init_node.args.posonlyargs
+                + init_node.args.args
+                + init_node.args.kwonlyargs
+            }
+            ana = analyze(init_node, pnames)
             try:
                 sig, self_name = _build_method_sig(
                     ctx,
                     mapper,
-                    m,
+                    init_node,
                     ana,
                     strip_self=True,
                     rust_override="new",
@@ -513,7 +734,7 @@ def prepare_methods(
             info.init_sig = sig
             deferred_list.append(
                 DeferredMethod(
-                    m,
+                    init_node,
                     node.name,
                     info,
                     "init",
@@ -535,6 +756,18 @@ def prepare_methods(
             if is_static:
                 sig = build_sig(ctx, mapper, m, ana)
                 self_name = None
+                kind = "static"
+            elif is_cls:
+                sig, cls_arg = _build_method_sig(ctx, mapper, m, ana, strip_self=True)
+                # Rewrite `cls(...)` calls inside `@classmethod` to `ClassName(...)`; reject dynamic `cls`.
+                assert cls_arg is not None
+                m_copy = copy.deepcopy(m)
+                for n in ast.walk(m_copy):
+                    if isinstance(n, ast.Name) and n.id == cls_arg:
+                        n.id = node.name
+                m = m_copy
+                self_name = None
+                is_static = True
                 kind = "static"
             else:
                 rust_ov = DUNDER_RUST_NAMES.get(m.name)
@@ -592,6 +825,7 @@ def prepare_methods(
             is_property=is_prop,
         )
         info.methods[m.name] = minfo
+        info.method_nodes[m.name] = m
         deferred_list.append(
             DeferredMethod(
                 m,
@@ -626,9 +860,9 @@ def prepare_methods(
                         changed = True
                         break
 
-    if not deferred_list:
+    if not deferred_list and not consts and not info.traits:
         return None, todos
-    return DeferredImpl(node.name, info, deferred_list, node), todos
+    return DeferredImpl(node.name, info, deferred_list, list(consts or []), node), todos
 
 
 # -- method body lowering -----------------------------------------------------------------
@@ -1020,13 +1254,16 @@ def lower_impl(ctx: Ctx, mapper: TypeMapper, deferred: DeferredImpl) -> list[ir.
                     vis="pub ",
                 )
             )
-    items: list[ir.Item] = [
-        ir.ImplBlock(
-            target=deferred.info.rust,
-            methods=fns,
-            span=ir.span_of(deferred.class_node, ctx.col.file),
+    items: list[ir.Item] = []
+    if fns or deferred.consts:
+        items.append(
+            ir.ImplBlock(
+                target=deferred.info.rust,
+                methods=fns,
+                consts=deferred.consts,
+                span=ir.span_of(deferred.class_node, ctx.col.file),
+            )
         )
-    ]
     if zero_arg_new:
         default_fn = ir.Function(
             "default",
@@ -1036,4 +1273,8 @@ def lower_impl(ctx: Ctx, mapper: TypeMapper, deferred: DeferredImpl) -> list[ir.
             vis="",
         )
         items.append(ir.ImplBlock(target=deferred.info.rust, methods=[default_fn], trait="Default"))
+    if deferred.info.traits:
+        from .traits import build_trait_impls
+
+        items.extend(build_trait_impls(ctx, deferred.cls_name, deferred.info, deferred.class_node))
     return items

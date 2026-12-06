@@ -37,7 +37,7 @@ NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (r"\bpostgres::", "postgres", "0.19", ()),
 )
-RT_VERSION = "0.9"
+RT_VERSION = "0.10"
 
 
 def required_crates(text: str, features: set[str]) -> dict[str, CrateSpec]:

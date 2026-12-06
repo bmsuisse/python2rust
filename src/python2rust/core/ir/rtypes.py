@@ -65,6 +65,18 @@ def option(inner: RType) -> RType:
 SHARED = "rt::Shared"  # a user class called Shared must not collide: the name carries the path
 
 
+def trait_name_of(ty: RType) -> str | None:
+    """If `ty` is `Rc<dyn Trait>` / `Arc<dyn Trait>` / `Box<dyn Trait>`, return `Trait`."""
+    t = peel(ty)
+    if (
+        t.name in ("std::rc::Rc", "std::sync::Arc", "Box")
+        and len(t.args) == 1
+        and t.args[0].name.startswith("dyn ")
+    ):
+        return t.args[0].name[4:]
+    return None
+
+
 def peel(ty: RType) -> RType:
     """The value type: references and Shared handles are looked through."""
     while ty.name in ("&", "&mut", SHARED):

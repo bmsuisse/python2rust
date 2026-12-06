@@ -17,6 +17,7 @@ from ..ir.types import ENUM_DERIVES, TypeMapper, dotted
 from ..passes import ownership
 from ..passes.raises import BUILTIN_PARENTS, kind_ref
 from . import classes as class_lower
+from . import traits as trait_lower
 from .calls import CallLowerer
 from .context import Ctx, EnumInfo, FieldInfo, ModelInfo
 from .funcs import docstring, todo_item
@@ -24,6 +25,7 @@ from .lowerer import Unsupported
 from .validation import FieldPlan, ModelFlags, plan_field, read_config
 
 ENUM_BASES = {"Enum", "StrEnum", "IntEnum", "IntFlag", "Flag", "ReprEnum"}
+TRAIT_BASES = {"ABC", "Protocol"}
 ORM_BASES = {"DeclarativeBase", "SQLModel"}
 SQLX_SCALARS = frozenset(
     {
@@ -65,7 +67,7 @@ class ClassResult:
     items: list[ir.Item] = field(default_factory=list)
     is_model: bool = False
     methods: int = 0
-    deferred: class_lower.DeferredImpl | None = None
+    deferred: class_lower.DeferredImpl | trait_lower.DeferredTrait | None = None
 
 
 def _tail(node: ast.expr) -> str:
@@ -117,6 +119,10 @@ def classify(ctx: Ctx, node: ast.ClassDef) -> str:
         return "typeddict"
     if "NamedTuple" in bases:
         return "namedtuple"
+    if TRAIT_BASES & set(bases) or any(
+        k.arg == "metaclass" and _tail(k.value) == "ABCMeta" for k in node.keywords
+    ):
+        return "trait"
     if "DeclarativeBase" in bases and _only_docstring(node):
         return "orm_base"
     if (
@@ -139,6 +145,8 @@ def register_class(ctx: Ctx, node: ast.ClassDef) -> None:
     kind = classify(ctx, node)
     if kind == "enum":
         ctx.enums[node.name] = EnumInfo(camel(node.name))
+    elif kind == "trait":
+        trait_lower.register_trait(ctx, node)
     elif kind == "orm_base":
         ctx.orm_bases.add(node.name)
     elif kind == "exception":
@@ -169,6 +177,12 @@ def lower_class(ctx: Ctx, mapper: TypeMapper, node: ast.ClassDef) -> ClassResult
         return out
     if kind == "exception":
         out.items.append(todo_item(ctx, "PY2RS013", node, f"class {node.name}", "class"))
+        return out
+    if kind == "trait":
+        trait_items, deferred_t = trait_lower.lower_trait_class(ctx, mapper, node)
+        out.items += trait_items
+        out.deferred = deferred_t
+        out.is_model = True
         return out
     if kind == "plain":
         plain_items, deferred = class_lower.lower_plain_class(ctx, mapper, node)

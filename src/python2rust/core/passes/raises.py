@@ -274,7 +274,7 @@ def analyze_raises(
     }
     method_owner: dict[str, tuple[str, str | None]] = {}
     for cls in tree.body:
-        if isinstance(cls, ast.ClassDef) and cls.name in ctx.models:
+        if isinstance(cls, ast.ClassDef) and (cls.name in ctx.models or cls.name in ctx.traits):
             for m in cls.body:
                 if isinstance(m, ast.FunctionDef | ast.AsyncFunctionDef):
                     key = f"{cls.name}.{m.name}"

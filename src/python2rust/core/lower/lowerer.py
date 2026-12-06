@@ -29,6 +29,7 @@ from ..ir.rtypes import (
     T,
     arg,
     peel,
+    trait_name_of,
 )  # fmt: skip
 from ..ir.types import TypeMapper
 from ..passes.raises import is_a, parents
@@ -243,6 +244,22 @@ class Lowerer:
                 span=e.span,
             )
         ty = peel(e.ty)
+        if (target_trait := trait_name_of(target)) is not None:
+            if trait_name_of(ty) == target_trait:
+                return e
+            src_model = self.ctx.model_by_rust(ty.name)
+            if src_model is not None and any(
+                t in self.ctx.traits and self.ctx.traits[t].rust == target_trait
+                for t in src_model.traits
+            ):
+                owned = ir.CloneX(operand=e, ty=ty, span=e.span) if isinstance(e, ir.Borrow) else e
+                wrapped = ir.Call(
+                    func=ir.Path(path=f"{target.name}::new"),
+                    args=[owned],
+                    ty=target,
+                    span=e.span,
+                )
+                return ir.Cast(operand=wrapped, ty=target, span=e.span)
         if target.name == "Vec" and isinstance(e, ir.Macro) and e.name == "vec" and e.args:
             return ir.Macro(
                 name="vec",

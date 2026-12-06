@@ -440,6 +440,9 @@ def _param_text(p: ir.Param) -> str:
 def _function(f: ir.Function) -> list[str]:
     params = ", ".join(_param_text(p) for p in f.params)
     ret = f" -> {f.ret.rust()}" if f.ret.name != "()" else ""
+    if f.abstract:
+        head_line = f"{f.vis}{'async ' if f.is_async else ''}fn {f.name}({params}){ret};"
+        return _docs(f.doc) + _attrs(f.attrs) + [head_line]
     head_line = f"{f.vis}{'async ' if f.is_async else ''}fn {f.name}({params}){ret} {{"
     attr = [operation_attr(f.operation)] if f.operation is not None else []
     return _docs(f.doc) + _attrs(f.attrs) + attr + [head_line, *_body(f.body, f.name), "}"]
@@ -447,10 +450,23 @@ def _function(f: ir.Function) -> list[str]:
 
 def _impl_block(impl: ir.ImplBlock) -> list[str]:
     body: list[str] = []
+    for c in impl.consts:
+        body += ([""] if body else []) + _const(c)
     for fn in impl.methods:
-        body += ([""] if body else []) + _marker(fn, f"{impl.target}::{fn.name}") + _function(fn)
+        rendered = replace(fn, vis="") if impl.trait else fn
+        body += (
+            ([""] if body else []) + _marker(fn, f"{impl.target}::{fn.name}") + _function(rendered)
+        )
     head = f"impl {impl.trait} for {impl.target} {{" if impl.trait else f"impl {impl.target} {{"
     return [head, *indent(body), "}"]
+
+
+def _trait_def(t: ir.TraitDef) -> list[str]:
+    body: list[str] = []
+    for fn in t.methods:
+        rendered = replace(fn, vis="")
+        body += ([""] if body else []) + _marker(fn, f"{t.name}::{fn.name}") + _function(rendered)
+    return [*_docs(t.doc), f"{t.vis}trait {t.name} {{", *indent(body), "}"]
 
 
 def _const(c: ir.Const) -> list[str]:
@@ -510,6 +526,8 @@ def item_lines(item: ir.Item) -> list[str]:
             body = _mod(item)
         case ir.ImplBlock():
             body = _impl_block(item)
+        case ir.TraitDef():
+            body = _trait_def(item)
         case ir.ClassDef():
             body = [f"fn py2rs_todo_class_{item.name}() {{ {_unlowered('PY2RS013', 'class')} }}"]
         case _:

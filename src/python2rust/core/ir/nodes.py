@@ -452,6 +452,7 @@ class Function(Node):
     operation: Operation | None = None
     decorators: list[Decorator] = field(default_factory=list)
     attrs: list[Attribute] = field(default_factory=list)  # e.g. `#[test]`
+    abstract: bool = False  # trait method declaration ending in `;` with no body
 
 
 @dataclass
@@ -532,11 +533,22 @@ class Decorator:
 
 @dataclass
 class ImplBlock(Node):
-    """`impl Target { ... }` or `impl Trait for Target { ... }` containing constructors and methods."""
+    """`impl Target { ... }` or `impl Trait for Target { ... }` containing constants and methods."""
 
     target: str
     methods: list[Function] = field(default_factory=list)
     trait: str | None = None
+    consts: list[Const] = field(default_factory=list)
+
+
+@dataclass
+class TraitDef(Node):
+    """`pub trait Name { ... }` lowered from Python `Protocol` or `ABC`."""
+
+    name: str
+    methods: list[Function] = field(default_factory=list)
+    doc: list[str] = field(default_factory=list)
+    vis: str = "pub "
 
 
 @dataclass
@@ -601,6 +613,7 @@ Item = (
     | CommentItem
     | ClassDef
     | ImplBlock
+    | TraitDef
     | ModItem
     | Validator
     | WireImpl

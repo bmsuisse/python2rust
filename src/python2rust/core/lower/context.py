@@ -110,9 +110,23 @@ class ModelInfo:
     dirty: bool = False  # not clean: a TODO or unenforced behaviour (subclasses inherit it)
     methods: dict[str, MethodInfo] = field(default_factory=dict)
     init_sig: FuncSig | None = None
+    consts: dict[str, tuple[str, RType]] = field(default_factory=dict)  # py_name -> (RUST_NAME, ty)
+    traits: list[str] = field(default_factory=list)  # Python names of traits implemented
+    init_node: ast.FunctionDef | None = None  # kept for subclass super().__init__(...) expansion
+    method_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = field(default_factory=dict)
     inexact: bool = False  # parsing differs from Pydantic for some inputs (drift on a field)
     aliased: bool = False  # some field's wire name differs from its Python name
     binary: bool = False  # has bytes fields
+
+
+@dataclass
+class TraitInfo:
+    rust: str
+    methods: dict[str, MethodInfo] = field(default_factory=dict)
+    abstract_methods: set[str] = field(default_factory=set)
+    init_fields: dict[str, FieldInfo] = field(default_factory=dict)
+    init_node: ast.FunctionDef | None = None
+    method_nodes: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = field(default_factory=dict)
 
 
 @dataclass
@@ -135,6 +149,7 @@ class Ctx:
     col: Collector
     sigs: dict[str, FuncSig] = field(default_factory=dict)
     models: dict[str, ModelInfo] = field(default_factory=dict)
+    traits: dict[str, TraitInfo] = field(default_factory=dict)
     enums: dict[str, EnumInfo] = field(default_factory=dict)
     lit_enums: dict[str, dict[object, str]] = field(
         default_factory=dict
@@ -204,6 +219,17 @@ class Ctx:
 
     def model_by_rust(self, rust: str) -> ModelInfo | None:
         return next((m for m in self.models.values() if m.rust == rust), None)
+
+    def trait_by_rust(self, rust: str) -> TraitInfo | None:
+        return next((t for t in self.traits.values() if t.rust == rust), None)
+
+    def trait_obj_ty(self, rust: str) -> RType:
+        """Dynamic trait object handle type (`Rc<dyn T>` / `Arc<dyn T>` / `Box<dyn T>`)."""
+        if self.cfg.shared == "arc":
+            return T("std::sync::Arc", T(f"dyn {rust}"))
+        if self.cfg.shared == "off":
+            return T("Box", T(f"dyn {rust}"))
+        return T("std::rc::Rc", T(f"dyn {rust}"))
 
     def project_member(self, dotted_name: str) -> tuple[Symbol, str] | None:
         """`m.func` / `a.b.c.func` through an imported project module: (symbol, Rust path prefix)."""

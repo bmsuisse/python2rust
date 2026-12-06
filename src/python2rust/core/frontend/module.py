@@ -20,6 +20,7 @@ from ..lower.funcs import build_sig, convention, docstring, lower_function, todo
 from ..lower.lowerer import Unsupported
 from ..lower.models import lower_class, lower_newtype, register_class
 from ..lower.testing import is_fixture, is_test_class, is_test_function, is_test_module, lower_tests
+from ..lower.traits import DeferredTrait, lower_trait_def
 from ..lower.validation import enforceable_meta, read_config
 from ..passes import ownership
 from ..passes.analysis import Analysis, analyze
@@ -61,6 +62,7 @@ def looks_like_type(ctx: Ctx, node: ast.expr) -> bool:
         return (
             node.id in SIMPLE_TYPES
             or node.id in ctx.models
+            or node.id in ctx.traits
             or node.id in ctx.enums
             or node.id in ctx.aliases
         )
@@ -386,7 +388,7 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
     for stmt in tree.body:
         if isinstance(stmt, ast.ClassDef):
             register_class(ctx, stmt)
-    slots: list[ir.Item | Deferred | DeferredImpl] = []
+    slots: list[ir.Item | Deferred | DeferredImpl | DeferredTrait] = []
     test_module = ctx.cfg.tests and is_test_module(tree, ctx.col.file)
     script = Script(list(body))
     if not test_module:
@@ -448,8 +450,23 @@ def build_module(tree: ast.Module, ctx: Ctx, mapper: TypeMapper) -> Build:
                 dm.sig.fallible = bool(escapes.get(key))
                 dm.sig.raises = frozenset(escapes.get(key, ()))
                 dm.sig.propagates = frozenset(propagates.get(key, ()))
+        elif isinstance(slot, DeferredTrait):
+            for dt in slot.methods:
+                key = f"{dt.cls_name}.{dt.node.name}"
+                dt.sig.fallible = bool(escapes.get(key))
+                dt.sig.raises = frozenset(escapes.get(key, ()))
+                dt.sig.propagates = frozenset(propagates.get(key, ()))
     functions: set[str] = set()
     for slot in slots:
+        if isinstance(slot, DeferredTrait):
+            before = ctx.col.mark()
+            lowered_trait = lower_trait_def(ctx, mapper, slot)
+            module.items += [*mapper.flush(), *lowered_trait]
+            if not ctx.col.clean_since(before):
+                ctx.status[slot.cls_name] = False
+                if not ctx.col.clean_since(before, modulo_int_range=True):
+                    ctx.status_mod[slot.cls_name] = False
+            continue
         if isinstance(slot, DeferredImpl):
             before = ctx.col.mark()
             lowered_impl = lower_impl(ctx, mapper, slot)
@@ -522,6 +539,8 @@ def _rust_name(ctx: Ctx, name: str) -> str:
         return ctx.sigs[name].rust
     if name in ctx.models:
         return ctx.models[name].rust
+    if name in ctx.traits:
+        return ctx.traits[name].rust
     return const_name(name) if name.isupper() else camel(name)
 
 
@@ -855,7 +874,7 @@ def _is_fixture(stmt: ast.stmt) -> bool:
 
 def _top(
     ctx: Ctx, mapper: TypeMapper, stmt: ast.stmt, stats: Counter[str], start: tuple[int, int, int]
-) -> list[ir.Item | Deferred | DeferredImpl]:
+) -> list[ir.Item | Deferred | DeferredImpl | DeferredTrait]:
     if isinstance(stmt, (ast.Import, ast.ImportFrom)):
         return [*lower_import(ctx, stmt)]
     if isinstance(stmt, ast.ClassDef):
@@ -865,7 +884,7 @@ def _top(
             stats["models_total"] += 1
             ctx.model_names.add(stmt.name)
         ctx.set_status(stmt.name, start)
-        out: list[ir.Item | Deferred | DeferredImpl] = [*res.items]
+        out: list[ir.Item | Deferred | DeferredImpl | DeferredTrait] = [*res.items]
         if res.deferred is not None:
             out.append(res.deferred)
         return out
@@ -929,7 +948,7 @@ def _assign(
     stmt: ast.stmt,
     stats: Counter[str],
     start: tuple[int, int, int],
-) -> list[ir.Item | Deferred | DeferredImpl]:
+) -> list[ir.Item | Deferred | DeferredImpl | DeferredTrait]:
     if name == "__all__":
         return []
     if isinstance(value, ast.Call) and dotted(value.func).split(".")[-1] in LOGGER_FACTORIES:
@@ -948,7 +967,7 @@ def _assign(
         return [*newtype]
     if ann is None and looks_like_type(ctx, value):
         return _alias(ctx, mapper, name, value, stmt)
-    items: list[ir.Item | Deferred | DeferredImpl] = []
+    items: list[ir.Item | Deferred | DeferredImpl | DeferredTrait] = []
     if name in ctx.volatile:
         message = f"module value {name} is assigned more than once"
         items.append(todo_item(ctx, "PY2RS032", stmt, message, "const"))
@@ -1016,10 +1035,10 @@ def lower_cell(
 
 def _alias(
     ctx: Ctx, mapper: TypeMapper, name: str, value: ast.expr, stmt: ast.stmt
-) -> list[ir.Item | Deferred | DeferredImpl]:
+) -> list[ir.Item | Deferred | DeferredImpl | DeferredTrait]:
     ty, meta = mapper.map_meta(value, name)
     ctx.aliases[name] = ty
-    items: list[ir.Item | Deferred | DeferredImpl] = [*mapper.flush()]
+    items: list[ir.Item | Deferred | DeferredImpl | DeferredTrait] = [*mapper.flush()]
     if meta:
         ctx.alias_meta[name] = meta
         for m in meta:
