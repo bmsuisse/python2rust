@@ -29,6 +29,7 @@ def scaffold_fastapi(
     name: str,
     *,
     lint_profile: str = "application",
+    front_door: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     """Write a layered Axum + Utoipa workspace skeleton into `out_dir`."""
@@ -45,24 +46,26 @@ def scaffold_fastapi(
     mod_core = pkg_core.replace("-", "_")
 
     files: dict[str, str] = {
-        "Cargo.toml": _workspace_cargo_toml(pkg_core, lint_profile),
+        "Cargo.toml": _workspace_cargo_toml(pkg_core, lint_profile, front_door=front_door),
         "clippy.toml": render_clippy_toml(lint_profile),
         ".cargo/config.toml": '[env]\nREPO_ROOT = { value = ".", relative = true }\n',
         "layers-ratchet.json": json.dumps({"r1": {}, "r2": {}, "r4": {}}, indent=2) + "\n",
         f"crates/{pkg_core}/Cargo.toml": _core_cargo_toml(pkg_core),
         f"crates/{pkg_core}/src/lib.rs": "pub mod api_error;\npub mod settings;\n",
         f"crates/{pkg_core}/src/api_error.rs": _api_error_rs(),
-        f"crates/{pkg_core}/src/settings.rs": _settings_rs(),
-        f"crates/{pkg_api}/Cargo.toml": _api_cargo_toml(pkg_api, pkg_core),
-        f"crates/{pkg_api}/src/main.rs": _main_rs(mod_core),
-        f"crates/{pkg_api}/src/state.rs": _state_rs(mod_core),
-        f"crates/{pkg_api}/src/app.rs": _app_rs(),
+        f"crates/{pkg_core}/src/settings.rs": _settings_rs(front_door=front_door),
+        f"crates/{pkg_api}/Cargo.toml": _api_cargo_toml(pkg_api, pkg_core, front_door=front_door),
+        f"crates/{pkg_api}/src/main.rs": _main_rs(mod_core, front_door=front_door),
+        f"crates/{pkg_api}/src/state.rs": _state_rs(mod_core, front_door=front_door),
+        f"crates/{pkg_api}/src/app.rs": _app_rs(front_door=front_door),
         f"crates/{pkg_api}/src/api_docs.rs": _api_docs_rs(name),
         f"crates/{pkg_api}/src/routes/mod.rs": _routes_mod_rs(),
         f"crates/{pkg_api}/src/handlers/mod.rs": _handlers_mod_rs(mod_core),
         f"crates/{pkg_api}/src/services/mod.rs": "// Non-HTTP domain service orchestration lives here.\n",
         f"crates/{pkg_api}/src/models/mod.rs": _models_mod_rs(),
     }
+    if front_door:
+        files[f"crates/{pkg_api}/src/front_door.rs"] = _front_door_rs(mod_core)
 
     written: list[str] = []
     for rel, content in files.items():
@@ -76,12 +79,23 @@ def scaffold_fastapi(
         "out_dir": str(out_dir),
         "name": name,
         "lint_profile": lint_profile,
+        "front_door": front_door,
         "files": sorted(written),
     }
 
 
-def _workspace_cargo_toml(pkg_core: str, lint_profile: str) -> str:
+def _workspace_cargo_toml(pkg_core: str, lint_profile: str, *, front_door: bool = False) -> str:
     lints = render_cargo_lints(lint_profile, workspace=True)
+    extra_deps = (
+        'reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }\n'
+        if front_door
+        else ""
+    )
+    tokio_features = (
+        '["fs", "io-util", "macros", "net", "rt-multi-thread", "signal"]'
+        if front_door
+        else '["macros", "net", "rt-multi-thread", "signal"]'
+    )
     return f"""[workspace]
 resolver = "3"
 members = ["crates/*"]
@@ -93,10 +107,10 @@ rust-version = "1.85"
 [workspace.dependencies]
 axum = "0.8"
 {pkg_core} = {{ path = "crates/{pkg_core}" }}
-serde = {{ version = "1", features = ["derive"] }}
+{extra_deps}serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 thiserror = "2"
-tokio = {{ version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }}
+tokio = {{ version = "1", features = {tokio_features} }}
 tower-http = {{ version = "0.6", features = ["catch-panic", "trace"] }}
 tracing = "0.1"
 tracing-subscriber = {{ version = "0.3", features = ["env-filter", "fmt"] }}
@@ -125,7 +139,8 @@ tracing.workspace = true
 """
 
 
-def _api_cargo_toml(pkg_api: str, pkg_core: str) -> str:
+def _api_cargo_toml(pkg_api: str, pkg_core: str, *, front_door: bool = False) -> str:
+    extra = "reqwest.workspace = true\n" if front_door else ""
     return f"""[package]
 name = "{pkg_api}"
 version = "0.1.0"
@@ -138,7 +153,7 @@ workspace = true
 [dependencies]
 axum.workspace = true
 {pkg_core}.workspace = true
-serde.workspace = true
+{extra}serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
@@ -292,74 +307,98 @@ impl IntoResponse for ApiError {
 """
 
 
-def _settings_rs() -> str:
-    return """//! Typed application settings parsed once at startup via `from_lookup` (no env mutation in tests).
+def _settings_rs(*, front_door: bool = False) -> str:
+    fd_fields = (
+        "\n    pub upstream_python_url: Option<String>,\n    pub fallback_log_path: Option<String>,"
+        if front_door
+        else ""
+    )
+    fd_parse = (
+        '\n        let upstream_python_url = lookup("UPSTREAM_PYTHON_URL").filter(|v| !v.trim().is_empty());'
+        '\n        let fallback_log_path = lookup("PYTHON_FALLBACK_LOG").filter(|v| !v.trim().is_empty());'
+        if front_door
+        else ""
+    )
+    fd_init = ", upstream_python_url, fallback_log_path" if front_door else ""
+    fd_default = (
+        "\n            upstream_python_url: None,\n            fallback_log_path: None,"
+        if front_door
+        else ""
+    )
+    fd_debug = (
+        '\n            .field("upstream_python_url", &self.upstream_python_url)'
+        '\n            .field("fallback_log_path", &self.fallback_log_path)'
+        if front_door
+        else ""
+    )
+    return f"""//! Typed application settings parsed once at startup via `from_lookup` (no env mutation in tests).
 
 use std::fmt;
 
 #[derive(Clone)]
-pub struct Settings {
+pub struct Settings {{
     pub port: u16,
-    pub environment: String,
-}
+    pub environment: String,{fd_fields}
+}}
 
-impl Settings {
-    pub fn from_env() -> Result<Self, String> {
+impl Settings {{
+    pub fn from_env() -> Result<Self, String> {{
         Self::from_lookup(|key| std::env::var(key).ok())
-    }
+    }}
 
     pub fn from_lookup<F>(lookup: F) -> Result<Self, String>
     where
         F: Fn(&str) -> Option<String>,
-    {
-        let port = match lookup("PORT") {
+    {{
+        let port = match lookup("PORT") {{
             Some(raw) => raw
                 .parse::<u16>()
-                .map_err(|err| format!("invalid PORT {raw:?}: {err}"))?,
+                .map_err(|err| format!("invalid PORT {{raw:?}}: {{err}}"))?,
             None => 8000,
-        };
-        let environment = lookup("ENVIRONMENT").unwrap_or_else(|| "local".to_owned());
-        Ok(Self { port, environment })
-    }
-}
+        }};
+        let environment = lookup("ENVIRONMENT").unwrap_or_else(|| "local".to_owned());{fd_parse}
+        Ok(Self {{ port, environment{fd_init} }})
+    }}
+}}
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
+impl Default for Settings {{
+    fn default() -> Self {{
+        Self {{
             port: 8000,
-            environment: "local".to_owned(),
-        }
-    }
-}
+            environment: "local".to_owned(),{fd_default}
+        }}
+    }}
+}}
 
 /// Redact any future secret fields here so debug logs can never leak credentials.
-impl fmt::Debug for Settings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl fmt::Debug for Settings {{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{
         f.debug_struct("Settings")
             .field("port", &self.port)
-            .field("environment", &self.environment)
+            .field("environment", &self.environment){fd_debug}
             .finish()
-    }
-}
+    }}
+}}
 
 #[cfg(test)]
-mod tests {
+mod tests {{
     use super::*;
 
     #[test]
-    fn from_lookup_uses_defaults_without_touching_process_env() {
+    fn from_lookup_uses_defaults_without_touching_process_env() {{
         let s = Settings::from_lookup(|_| None).unwrap();
         assert_eq!(s.port, 8000);
         assert_eq!(s.environment, "local");
-    }
-}
+    }}
+}}
 """
 
 
-def _main_rs(mod_core: str) -> str:
+def _main_rs(mod_core: str, *, front_door: bool = False) -> str:
+    fd_mod = "mod front_door;\n" if front_door else ""
     return f"""mod api_docs;
 mod app;
-mod handlers;
+{fd_mod}mod handlers;
 mod models;
 mod routes;
 mod services;
@@ -395,7 +434,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {{
 """
 
 
-def _state_rs(mod_core: str) -> str:
+def _state_rs(mod_core: str, *, front_door: bool = False) -> str:
+    client_field = "\n    pub http: reqwest::Client," if front_door else ""
+    client_new = "\n            http: reqwest::Client::new()," if front_door else ""
+    client_from_ref = (
+        """
+impl FromRef<ApiState> for reqwest::Client {
+    fn from_ref(state: &ApiState) -> Self {
+        state.http.clone()
+    }
+}
+"""
+        if front_door
+        else ""
+    )
     return f"""//! Shared application state with `FromRef` domain sub-states so handlers take only what they need.
 
 use std::sync::Arc;
@@ -405,13 +457,13 @@ use {mod_core}::settings::Settings;
 
 #[derive(Clone, Default)]
 pub struct ApiState {{
-    pub settings: Arc<Settings>,
+    pub settings: Arc<Settings>,{client_field}
 }}
 
 impl ApiState {{
     pub fn new(settings: Settings) -> Self {{
         Self {{
-            settings: Arc::new(settings),
+            settings: Arc::new(settings),{client_new}
         }}
     }}
 }}
@@ -421,27 +473,151 @@ impl FromRef<ApiState> for Arc<Settings> {{
         Arc::clone(&state.settings)
     }}
 }}
-"""
+{client_from_ref}"""
 
 
-def _app_rs() -> str:
-    return """use axum::Router;
-use tower_http::{catch_panic::CatchPanicLayer, trace::TraceLayer};
+def _app_rs(*, front_door: bool = False) -> str:
+    fd_import = ", front_door" if front_door else ""
+    fd_fallback = "\n        .fallback(front_door::proxy_fallback)" if front_door else ""
+    return f"""use axum::Router;
+use tower_http::{{catch_panic::CatchPanicLayer, trace::TraceLayer}};
 use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 
-use crate::{api_docs::ApiDoc, routes, state::ApiState};
+use crate::{{api_docs::ApiDoc{fd_import}, routes, state::ApiState}};
 
-pub fn build_router(state: ApiState) -> (Router, utoipa::openapi::OpenApi) {
+pub fn build_router(state: ApiState) -> (Router, utoipa::openapi::OpenApi) {{
     let (router, openapi) = OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(routes::health_routes())
         .split_for_parts();
-    let app = router
+    let app = router{fd_fallback}
         .layer(TraceLayer::new_for_http())
         .layer(CatchPanicLayer::new())
         .with_state(state);
     (app, openapi)
-}
+}}
+"""
+
+
+def _front_door_rs(mod_core: str) -> str:
+    return f"""//! Strangler-fig HTTP front-door: proxies unported routes to the upstream Python server,
+//! records every fallback to `PYTHON_FALLBACK_LOG` (JSONL), and supports per-route env toggles
+//! (`ROUTE_<METHOD>_<PATH>=python|rust`). Remove this module at cutover (`python2rust fallbacks --max 0`).
+
+use std::sync::Arc;
+
+use axum::{{
+    body::{{Body, to_bytes}},
+    extract::{{Request, State}},
+    http::StatusCode,
+    response::{{IntoResponse, Response}},
+}};
+use {mod_core}::{{api_error::ApiError, settings::Settings}};
+use serde_json::json;
+use tokio::io::AsyncWriteExt;
+
+const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Compute the env-var toggle name for a route, e.g. `GET /api/items` -> `ROUTE_GET_API_ITEMS`.
+pub fn route_toggle_key(method: &str, path: &str) -> String {{
+    let norm: String = path
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() {{ ch.to_ascii_uppercase() }} else {{ '_' }})
+        .collect();
+    let trimmed = norm.trim_matches('_');
+    format!("ROUTE_{{method_up}}_{{trimmed}}", method_up = method.to_ascii_uppercase())
+}}
+
+/// Returns true when a route is explicitly forced back to Python via its env toggle.
+pub fn should_fallback_route<F>(method: &str, path: &str, lookup: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{{
+    let key = route_toggle_key(method, path);
+    matches!(lookup(&key).as_deref(), Some("python" | "original" | "1"))
+}}
+
+async fn append_fallback_log(path: &str, method: &str, uri_path: &str, reason: &str) {{
+    let line = format!(
+        "{{}}\\n",
+        json!({{ "method": method, "path": uri_path, "reason": reason }})
+    );
+    if let Ok(mut file) = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await
+    {{
+        let _ = file.write_all(line.as_bytes()).await;
+    }}
+}}
+
+/// Fallback handler forwarding any unported route to `UPSTREAM_PYTHON_URL`.
+pub async fn proxy_fallback(
+    State(settings): State<Arc<Settings>>,
+    State(http): State<reqwest::Client>,
+    req: Request,
+) -> Result<Response, ApiError> {{
+    let Some(base) = settings.upstream_python_url.as_deref() else {{
+        return Err(ApiError::not_found("route not found"));
+    }};
+    let method = req.method().clone();
+    let uri_path = req.uri().path().to_owned();
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map_or_else(|| "/".to_owned(), |pq| pq.as_str().to_owned());
+
+    if let Some(log_path) = settings.fallback_log_path.as_deref() {{
+        append_fallback_log(log_path, method.as_str(), &uri_path, "unported").await;
+    }}
+
+    let target = format!("{{}}{{path_and_query}}", base.trim_end_matches('/'));
+    let headers = req.headers().clone();
+    let body = to_bytes(req.into_body(), MAX_PROXY_BODY_BYTES)
+        .await
+        .map_err(|err| ApiError::bad_request(format!("failed reading request body: {{err}}")))?;
+
+    let mut outbound = http.request(method, target).body(body);
+    for (name, value) in &headers {{
+        if name != axum::http::header::HOST {{
+            outbound = outbound.header(name, value);
+        }}
+    }}
+
+    let upstream = outbound
+        .send()
+        .await
+        .map_err(|err| ApiError::internal_logged("front_door_proxy", err))?;
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let resp_headers = upstream.headers().clone();
+    let resp_bytes = upstream
+        .bytes()
+        .await
+        .map_err(|err| ApiError::internal_logged("front_door_proxy_body", err))?;
+
+    let mut response = (status, Body::from(resp_bytes)).into_response();
+    for (name, value) in &resp_headers {{
+        if name != axum::http::header::TRANSFER_ENCODING {{
+            response.headers_mut().append(name, value.clone());
+        }}
+    }}
+    Ok(response)
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn route_toggle_normalizes_method_and_path() {{
+        assert_eq!(route_toggle_key("get", "/api/items"), "ROUTE_GET_API_ITEMS");
+        assert!(should_fallback_route("get", "/api/items", |k| {{
+            (k == "ROUTE_GET_API_ITEMS").then(|| "python".to_owned())
+        }}));
+        assert!(!should_fallback_route("get", "/api/items", |_| None));
+    }}
+}}
 """
 
 

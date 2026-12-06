@@ -188,6 +188,12 @@ def _equiv_opts(p: argparse.ArgumentParser, *, for_apply: bool = False) -> None:
         "rules, then the optional judge; canonical: functional without the judge",
     )
     g.add_argument(
+        "--parity",
+        choices=("bytewise", "technical"),
+        default=None,
+        help="real-world parity shorthand: bytewise (sets --compare strict) or technical (sets --compare functional)",
+    )
+    g.add_argument(
         "--python-path", action="append", default=[], metavar="DIR",
         help="extra sys.path entry for the Python runner (repeatable)",
     )  # fmt: skip
@@ -246,7 +252,12 @@ def _equiv_options(args: argparse.Namespace) -> Any:
     from python2rust.verify.equiv import EquivOptions
     from python2rust.verify.equiv.compare import load_profile
 
-    judge_off = args.no_judge or args.compare in ("strict", "canonical")
+    effective_compare = (
+        ("strict" if args.parity == "bytewise" else "functional")
+        if getattr(args, "parity", None)
+        else args.compare
+    )
+    judge_off = args.no_judge or effective_compare in ("strict", "canonical")
     backend = None if judge_off else agents.make_backend(
         args.agent, command=args.agent_cmd, model=args.model, base_url=args.base_url,
         openai_api=args.openai_api, timeout=120, verbose=args.verbose,
@@ -260,7 +271,7 @@ def _equiv_options(args: argparse.Namespace) -> Any:
         )
     return EquivOptions(
         call_timeout=args.equiv_timeout, memory_mb=args.equiv_memory, inputs=args.equiv_inputs,
-        compare="strict" if args.compare == "strict" else "functional", seed=args.equiv_seed,
+        compare="strict" if effective_compare == "strict" else "functional", seed=args.equiv_seed,
         profile=load_profile(args.config), backend=backend, judge_budget=args.judge_budget,
         spot_check=args.spot_check, accept_judged=args.accept_judged,
         judge_cache=Path(args.project) / ".python2rust" / "cache" / "judge",
@@ -642,7 +653,288 @@ def build_parser() -> argparse.ArgumentParser:
         default="application",
         help="BeautifulRust lint profile (default: application)",
     )
+    p.add_argument(
+        "--front-door",
+        action="store_true",
+        help="add a strangler-fig HTTP front-door proxy forwarding unported routes to UPSTREAM_PYTHON_URL",
+    )
     p.add_argument("--force", action="store_true", help="overwrite a non-empty directory")
+
+    p = add(
+        "rules",
+        cmd_rules,
+        "manage persistent project porting rules injected into every agent prompt and unit brief",
+    )
+    p.add_argument("action", choices=("add", "list", "rm"), help="add, list, or rm a rule")
+    p.add_argument("value", nargs="?", help="rule text (for add) or rule ID like R001 (for rm)")
+    p.add_argument(
+        "--scope",
+        default="global",
+        help="rule scope for add: global (default), file:<path>, fn:<name>, or route:<path>",
+    )
+    p.add_argument(
+        "--project", default=".", metavar="DIR", help="project root holding .python2rust/"
+    )
+    p.add_argument("--config", metavar="TOML", help="optional config TOML to include [rules] from")
+
+    p = add(
+        "record",
+        cmd_record,
+        "record black-box HTTP or CLI ground-truth cases (2x run auto-nondeterminism detection)",
+    )
+    p.add_argument(
+        "--kind", choices=("http", "cli"), default="http", help="target kind (default: http)"
+    )
+    p.add_argument(
+        "--url", metavar="URL", help="base URL of reference Python HTTP server (for --kind http)"
+    )
+    p.add_argument("--cmd", metavar="CMD", help="reference Python CLI command (for --kind cli)")
+    p.add_argument("--inputs", metavar="FILE", help="cases file (.jsonl or .json)")
+    p.add_argument(
+        "--openapi",
+        metavar="SPEC",
+        help="OpenAPI JSON spec to auto-seed baseline + auth-trap HTTP cases",
+    )
+    p.add_argument(
+        "-o",
+        "--out",
+        required=True,
+        metavar="DIR",
+        help="output directory for cases.jsonl and manifest.json",
+    )
+    p.add_argument(
+        "--runs",
+        type=int,
+        default=2,
+        metavar="N",
+        help="reference runs per case (default: 2 for nondeterminism detection)",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="per-case timeout (default: 10)",
+    )
+    p.add_argument(
+        "--side-effect-cmd",
+        metavar="CMD",
+        help="optional shell command capturing DB/webhook side effects after each case",
+    )
+
+    p = add(
+        "replay",
+        cmd_replay,
+        "replay recorded HTTP or CLI cases against Rust with bytewise or technical parity",
+    )
+    p.add_argument("cases_dir", metavar="DIR", help="directory produced by `python2rust record`")
+    p.add_argument("--url", metavar="URL", help="base URL of Rust HTTP server")
+    p.add_argument("--cmd", metavar="CMD", help="Rust CLI command to execute")
+    p.add_argument(
+        "--parity",
+        choices=("bytewise", "technical"),
+        default="technical",
+        help="parity mode (default: technical)",
+    )
+    p.add_argument(
+        "--case",
+        dest="case_name",
+        metavar="NAME",
+        help="replay a single case for fast inner-loop fixing",
+    )
+    p.add_argument(
+        "--normalize",
+        action="append",
+        default=[],
+        metavar="SPEC",
+        help="normalizer: timestamps, uuids, whitespace, key-order, or name=regex",
+    )
+    p.add_argument(
+        "--float-tolerance",
+        type=float,
+        default=None,
+        metavar="EPS",
+        help="numeric tolerance in technical mode",
+    )
+    p.add_argument(
+        "--pin-header",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="HTTP response header to require matching in technical mode",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="per-case timeout (default: 10)",
+    )
+    p.add_argument(
+        "--side-effect-cmd",
+        metavar="CMD",
+        help="optional shell command capturing side effects after each case",
+    )
+    p.add_argument(
+        "--report-out", metavar="FILE", help="write deterministic replay-report.md to this path"
+    )
+    p.add_argument(
+        "--page",
+        type=int,
+        default=1,
+        metavar="N",
+        help="result page (1-based, failing cases first)",
+    )
+    p.add_argument(
+        "--page-size", type=int, default=20, metavar="N", help="cases per page (default: 20)"
+    )
+
+    p = add(
+        "go",
+        cmd_go,
+        "token-efficient 4-stage hybrid loop: raw transpile -> autofix -> compile/parity repair -> parity-gated AI cleanup",
+    )
+    p.add_argument("paths", nargs="*", metavar="PATH", help="python files or directories")
+    _unit_opt(p)
+    p.add_argument(
+        "-o", "--out", required=True, metavar="CRATE", help="target Rust crate directory"
+    )
+    p.add_argument(
+        "--parity",
+        choices=("bytewise", "technical"),
+        default="technical",
+        help="parity bar (default: technical)",
+    )
+    p.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="run parity-gated BeautifulRust/Axum AI cleanup on flagged functions only",
+    )
+    p.add_argument(
+        "--review-profile",
+        choices=("application", "library", "none"),
+        default="application",
+        help="static review profile for --cleanup",
+    )
+    p.add_argument(
+        "--run-python",
+        action="store_true",
+        help="enable unit-level equivalence checking and parity repair",
+    )
+    p.add_argument(
+        "--replay-dir",
+        metavar="DIR",
+        help="recorded cases directory for whole-app parity checking/repair",
+    )
+    p.add_argument("--replay-url", metavar="URL", help="Rust HTTP server URL for --replay-dir")
+    p.add_argument("--replay-cmd", metavar="CMD", help="Rust CLI command for --replay-dir")
+    p.add_argument(
+        "--normalize",
+        action="append",
+        default=[],
+        metavar="SPEC",
+        help="normalizer passed to replay",
+    )
+    p.add_argument(
+        "--float-tolerance",
+        type=float,
+        default=None,
+        metavar="EPS",
+        help="float tolerance for technical parity",
+    )
+    p.add_argument("--side-effect-cmd", metavar="CMD", help="side-effect command passed to replay")
+    p.add_argument(
+        "--agent",
+        choices=BACKENDS,
+        default="none",
+        help="model backend; none (default) is a dry run",
+    )
+    p.add_argument("--agent-cmd", metavar="CMD", help='command for --agent cmd (e.g. "claude -p")')
+    p.add_argument(
+        "--strong-agent-cmd", metavar="CMD", help="stronger command after --escalate-after"
+    )
+    p.add_argument("--model", metavar="NAME", help="model for anthropic/openai/azure")
+    p.add_argument("--strong-model", metavar="NAME", help="stronger model after --escalate-after")
+    p.add_argument("--base-url", metavar="URL", help="endpoint override")
+    p.add_argument(
+        "--openai-api",
+        choices=("chat", "responses"),
+        default="chat",
+        help="OpenAI-compatible API flavour",
+    )
+    p.add_argument(
+        "--budget-iters",
+        type=int,
+        default=8,
+        metavar="N",
+        help="max compile-repair rounds (default 8)",
+    )
+    p.add_argument(
+        "--budget-tokens",
+        type=int,
+        default=None,
+        metavar="N",
+        help="stop after about N tokens across all stages",
+    )
+    p.add_argument(
+        "--budget-seconds", type=float, default=None, metavar="N", help="stop after N seconds"
+    )
+    p.add_argument(
+        "--escalate-after",
+        type=int,
+        default=2,
+        metavar="K",
+        help="failed rounds per function before escalation",
+    )
+    p.add_argument(
+        "--patience", type=int, default=2, metavar="N", help="stop after N stalled rounds"
+    )
+    p.add_argument("--workers", type=int, default=4, metavar="N", help="parallel fixers per round")
+    p.add_argument(
+        "--verbose", action="store_true", help="print prompts sent to the agent on stderr"
+    )
+    p.add_argument("--no-fmt", action="store_true", help="skip rustfmt")
+    p.add_argument("--vendor-runtime", action="store_true", help="vendor python2rust-rt helpers")
+    p.add_argument("--config", metavar="TOML", help="config file")
+    p.add_argument(
+        "--project", default=".", metavar="DIR", help="project root holding .python2rust/"
+    )
+    _cargo_opts(p)
+
+    p = add(
+        "obligations",
+        cmd_obligations,
+        "unified cutover gate (OpenAPI routes, replay evidence, layers, fallbacks, review) with human-only waive/attest",
+    )
+    p.add_argument(
+        "action", choices=("check", "list", "waive", "attest"), help="check, list, waive, or attest"
+    )
+    p.add_argument(
+        "obligation_id", nargs="?", help="obligation ID for waive/attest (e.g. route:GET /health)"
+    )
+    p.add_argument(
+        "--project", default=".", metavar="DIR", help="project root holding .python2rust/"
+    )
+    p.add_argument("--openapi", metavar="SPEC", help="OpenAPI JSON spec defining route obligations")
+    p.add_argument(
+        "--replay-dir",
+        metavar="DIR",
+        help="recorded replay directory with last-replay.json evidence",
+    )
+    p.add_argument(
+        "--rust-dir",
+        metavar="DIR",
+        help="Rust source root checked by layers, fallbacks, and review",
+    )
+    p.add_argument(
+        "--review-profile",
+        choices=("application", "library", "none"),
+        default="application",
+        help="review profile for gate:review",
+    )
+    p.add_argument("--reason", metavar="TEXT", help="reason (required for waive)")
+    p.add_argument("--evidence", metavar="TEXT", help="evidence description (required for attest)")
+    p.add_argument("--by", metavar="NAME", help="human name/handle (required for waive/attest)")
 
     p = add("coverage", cmd_coverage, "corpus metrics: functions check-clean, TODOs by construct")
     _translate_opts(p)
@@ -1224,11 +1516,232 @@ def cmd_scaffold(args: argparse.Namespace) -> Outcome:
     from python2rust.workflow import scaffold
 
     res = scaffold.scaffold_fastapi(
-        Path(args.out), args.name, lint_profile=args.lint_profile, force=args.force
+        Path(args.out),
+        args.name,
+        lint_profile=args.lint_profile,
+        front_door=args.front_door,
+        force=args.force,
     )
     doc = ops.envelope("scaffold", template=args.template, **res)
-    text = f"scaffolded {args.template} workspace `{args.name}` in {res['out_dir']} ({len(res['files'])} files)\n"
+    extra = " (+ front-door proxy)" if args.front_door else ""
+    text = f"scaffolded {args.template} workspace `{args.name}`{extra} in {res['out_dir']} ({len(res['files'])} files)\n"
     return Outcome(doc, EXIT_OK, text)
+
+
+def cmd_rules(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
+    from python2rust.workflow import rules
+
+    changed = None
+    if args.action == "add":
+        if not args.value:
+            raise UsageError("`rules add` requires rule text")
+        changed = rules.add_rule(args.project, args.value, scope=args.scope)
+    elif args.action == "rm":
+        if not args.value:
+            raise UsageError("`rules rm` requires a rule ID (e.g. R001)")
+        changed = rules.remove_rule(args.project, args.value)
+    all_rules = rules.load_rules(args.project, config_path=args.config)
+    payload = rules.rules_doc(args.action, all_rules, project=args.project, changed=changed)
+    doc = ops.envelope("rules", ok=True, **payload)
+    lines = [f"{r.id} [{r.scope}] ({r.source}): {r.text}" for r in all_rules] or ["(no rules)"]
+    return Outcome(doc, EXIT_OK, "\n".join(lines) + "\n")
+
+
+def cmd_record(args: argparse.Namespace) -> Outcome:
+    import shlex
+
+    from python2rust.cli import ops
+    from python2rust.verify import replay
+
+    cases: list[dict[str, Any]] = []
+    if args.openapi:
+        spec_path = Path(args.openapi)
+        if not spec_path.is_file():
+            raise UsageError(f"OpenAPI file not found: {spec_path}")
+        cases.extend(
+            replay.seed_http_cases_from_openapi(json.loads(spec_path.read_text(encoding="utf-8")))
+        )
+    if args.inputs:
+        cases.extend(replay.load_input_cases(Path(args.inputs)))
+    cmd_argv = shlex.split(args.cmd) if args.cmd else None
+    res = replay.record_cases(
+        Path(args.out),
+        kind=args.kind,
+        cases=cases,
+        url=args.url,
+        cmd=cmd_argv,
+        runs=args.runs,
+        timeout=args.timeout,
+        side_effect_cmd=args.side_effect_cmd,
+    )
+    doc = ops.envelope("record", ok=True, **res)
+    text = (
+        f"recorded {res['cases_recorded']} {res['kind']} case(s) into {res['out_dir']} "
+        f"({res['volatile_cases']} with 2x-run nondeterminism)\n"
+    )
+    return Outcome(doc, EXIT_OK, text)
+
+
+def cmd_replay(args: argparse.Namespace) -> Outcome:
+    import shlex
+
+    from python2rust.cli import ops
+    from python2rust.verify import replay
+
+    cmd_argv = shlex.split(args.cmd) if args.cmd else None
+    res = replay.replay_cases(
+        Path(args.cases_dir),
+        url=args.url,
+        cmd=cmd_argv,
+        parity=args.parity,
+        normalizers=args.normalize,
+        float_tolerance=args.float_tolerance,
+        pinned_headers=args.pin_header,
+        case_name=args.case_name,
+        timeout=args.timeout,
+        side_effect_cmd=args.side_effect_cmd,
+        report_out=Path(args.report_out) if args.report_out else None,
+        page=args.page,
+        page_size=args.page_size,
+    )
+    doc = ops.envelope("replay", **res)
+    t = res["totals"]
+    note = (
+        f"replay ({args.parity}): {t['passed']}/{t['total']} passed ({t['pass_pct']}%), "
+        f"{t['failed']} failed"
+    )
+    return Outcome(doc, EXIT_OK if res["ok"] else EXIT_FINDINGS, res["markdown"], note)
+
+
+def cmd_go(args: argparse.Namespace) -> Outcome:
+    import shlex
+
+    from python2rust.agent import agents, hybrid, loop
+    from python2rust.cli import inputs
+
+    if args.unit and args.paths:
+        raise UsageError("--unit takes no PATH arguments")
+    if not args.unit and not args.paths:
+        raise UsageError("pass at least one PATH or --unit UNIT")
+    if args.run_python:
+        print(RUN_PYTHON_WARNING, file=sys.stderr)
+
+    backend = agents.make_backend(
+        args.agent,
+        command=args.agent_cmd,
+        model=args.model,
+        base_url=args.base_url,
+        openai_api=args.openai_api,
+        verbose=args.verbose,
+    )
+    strong = (
+        agents.make_backend(
+            args.agent,
+            command=args.strong_agent_cmd or args.agent_cmd,
+            model=args.strong_model or args.model,
+            base_url=args.base_url,
+            openai_api=args.openai_api,
+            verbose=args.verbose,
+        )
+        if (args.strong_model or args.strong_agent_cmd) and args.agent != "none"
+        else None
+    )
+    opts = hybrid.HybridOptions(
+        parity=args.parity,
+        cleanup=args.cleanup,
+        review_profile=args.review_profile,
+        run_python=args.run_python,
+        replay_dir=Path(args.replay_dir) if args.replay_dir else None,
+        replay_url=args.replay_url,
+        replay_cmd=shlex.split(args.replay_cmd) if args.replay_cmd else None,
+        replay_normalizers=tuple(args.normalize),
+        float_tolerance=args.float_tolerance,
+        side_effect_cmd=args.side_effect_cmd,
+        budget=loop.Budget(
+            iterations=args.budget_iters, tokens=args.budget_tokens, seconds=args.budget_seconds
+        ),
+        escalate_after=args.escalate_after,
+        patience=args.patience,
+        workers=args.workers,
+        offline=args.offline,
+        timeout=args.timeout,
+        target_dir=args.target_dir,
+        fmt=not args.no_fmt,
+        vendor_runtime=args.vendor_runtime,
+    )
+    if args.unit:
+        from python2rust.workflow import project, state
+
+        root, plan, unit = state.unit_scope_args(args.project, args.unit)
+        with project.open_unit(root, plan, unit) as scope:
+            doc, code = hybrid.run_hybrid_loop(
+                args.paths,
+                args.out,
+                config_path=args.config,
+                project=args.project,
+                backend=backend,
+                strong_backend=strong,
+                options=opts,
+                sources=scope.sources,
+                only=scope.own,
+            )
+    else:
+        doc, code = hybrid.run_hybrid_loop(
+            args.paths,
+            args.out,
+            config_path=args.config,
+            project=args.project,
+            backend=backend,
+            strong_backend=strong,
+            options=opts,
+            sources=inputs.collect(args.paths),
+            only=None,
+        )
+    lev = doc["leverage"]
+    text = (
+        f"go ({doc['status']}, parity={doc['parity']}): "
+        f"{lev['mechanical_lines']} mechanical lines ({lev['mechanical_pct']}% zero-token), "
+        f"{lev['ai_touched_functions']} AI-touched fn(s) ({lev['ai_touched_lines']} lines), "
+        f"{lev['total_tokens']} token(s)\n"
+    )
+    return Outcome(doc, code, text)
+
+
+def cmd_obligations(args: argparse.Namespace) -> Outcome:
+    from python2rust.cli import ops
+    from python2rust.verify import obligations
+
+    if args.action == "waive":
+        if not args.obligation_id:
+            raise UsageError("`obligations waive` requires an obligation ID")
+        entry = obligations.waive_obligation(
+            args.project, args.obligation_id, reason=args.reason or "", by=args.by or ""
+        )
+        doc = ops.envelope("obligations", ok=True, action="waive", entry=entry)
+        return Outcome(doc, EXIT_OK, f"waived {entry['id']} (by {entry['by']})\n")
+    if args.action == "attest":
+        if not args.obligation_id:
+            raise UsageError("`obligations attest` requires an obligation ID")
+        entry = obligations.attest_obligation(
+            args.project, args.obligation_id, evidence=args.evidence or "", by=args.by or ""
+        )
+        doc = ops.envelope("obligations", ok=True, action="attest", entry=entry)
+        return Outcome(doc, EXIT_OK, f"attested {entry['id']} (by {entry['by']})\n")
+    res = obligations.check_obligations(
+        args.project,
+        openapi=Path(args.openapi) if args.openapi else None,
+        replay_dir=Path(args.replay_dir) if args.replay_dir else None,
+        rust_dir=Path(args.rust_dir) if args.rust_dir else None,
+        review_profile=args.review_profile,
+    )
+    doc = ops.envelope("obligations", action=args.action, **res)
+    lines = [
+        f"[{item['status'].upper()}] {item['id']} — {item['description']} ({item['detail']})"
+        for item in res["obligations"]
+    ] or ["(no obligations configured; pass --openapi, --replay-dir, or --rust-dir)"]
+    code = EXIT_OK if (args.action == "list" or res["ok"]) else EXIT_FINDINGS
+    return Outcome(doc, code, "\n".join(lines) + "\n")
 
 
 def cmd_coverage(args: argparse.Namespace) -> Outcome:

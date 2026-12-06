@@ -986,7 +986,95 @@ SCHEMAS.update(
                 "out_dir": {"type": "string"},
                 "name": {"type": "string"},
                 "lint_profile": {"enum": ["application", "library", "none"]},
+                "front_door": {"type": "boolean"},
                 "files": {"type": "array", "items": {"type": "string"}},
+            },
+        ),
+        "rules": _head(
+            "rules",
+            {
+                "ok": {"type": "boolean"},
+                "action": {"enum": ["add", "list", "rm"]},
+                "project": {"type": "string"},
+                "count": _INT,
+                "rules": {
+                    "type": "array",
+                    "items": _obj(
+                        {
+                            "id": {"type": "string"},
+                            "text": {"type": "string"},
+                            "scope": {"type": "string"},
+                            "source": {"enum": ["human", "config"]},
+                        }
+                    ),
+                },
+            },
+        ),
+        "record": _head(
+            "record",
+            {
+                "ok": {"type": "boolean"},
+                "out_dir": {"type": "string"},
+                "cases_file": {"type": "string"},
+                "kind": {"enum": ["http", "cli"]},
+                "runs": _INT,
+                "cases_recorded": _INT,
+                "volatile_cases": _INT,
+                "case_names": {"type": "array", "items": {"type": "string"}},
+            },
+        ),
+        "replay": _head(
+            "replay",
+            {
+                "ok": {"type": "boolean"},
+                "parity": {"enum": ["bytewise", "technical"]},
+                "cases_dir": {"type": "string"},
+                "totals": _obj(
+                    {
+                        "total": _INT,
+                        "passed": _INT,
+                        "failed": _INT,
+                        "pass_pct": {"type": "number"},
+                    }
+                ),
+                "routes_passed": {"type": "array", "items": {"type": "string"}},
+                "routes_failed": {"type": "array", "items": {"type": "string"}},
+                "page": _INT,
+                "page_size": _INT,
+                "total_pages": _INT,
+                "results": {"type": "array", "items": {"type": "object"}},
+                "report_path": _STR_OR_NULL,
+            },
+        ),
+        "go": _head(
+            "go",
+            {
+                "ok": {"type": "boolean"},
+                "status": {"type": "string"},
+                "crate": {"type": "string"},
+                "parity": {"enum": ["bytewise", "technical"]},
+                "dry_run": {"type": "boolean"},
+                "sends_data": {"type": "boolean"},
+                "stages": {"type": "object"},
+                "leverage": _obj(
+                    {
+                        "mechanical_lines": _INT,
+                        "ai_touched_functions": _INT,
+                        "ai_touched_lines": _INT,
+                        "mechanical_pct": {"type": "number"},
+                        "tokens_by_stage": {"type": "object", "additionalProperties": _INT},
+                        "total_tokens": _INT,
+                        "seconds": {"type": "number"},
+                    }
+                ),
+                "notes": {"type": "array", "items": {"type": "string"}},
+            },
+        ),
+        "obligations": _head(
+            "obligations",
+            {
+                "ok": {"type": "boolean"},
+                "action": {"enum": ["check", "list", "waive", "attest"]},
             },
         ),
     }

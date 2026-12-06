@@ -39,6 +39,7 @@ from python2rust.cli import inputs, ops
 from python2rust.errors import EXIT_COMPILE, EXIT_FINDINGS, EXIT_OK, UsageError
 from python2rust.verify import check, ladder
 from python2rust.workflow import project as scoping
+from python2rust.workflow import rules as project_rules
 
 MARKER = check.TREE_MARKER
 
@@ -473,15 +474,34 @@ def port_project(
         Path(crate), good, store, offline=offline, timeout=timeout, target_dir=target_dir, only=only
     )
     notes = [*relaxed, *ws.scaffold()]
+
+    def _rules_for(failure: loop.Failure) -> list[str]:
+        loaded = project_rules.load_rules(
+            project, config_path=config_path, file=failure.file, function=failure.function
+        )
+        return project_rules.format_rules_for_prompt(loaded)
+
     fixers: list[loop.Fixer] = [AutofixFixer(), *extra_fixers]
     dry_run = backend is None and strong_backend is None and not extra_fixers
     if dry_run:  # no backend: the agent tier exists only to describe the tasks it would send
         fixers.append(
-            AgentFixer(_NoBackend(), "agent", max_attempts=escalate_after, signatures=ws.signatures)
+            AgentFixer(
+                _NoBackend(),
+                "agent",
+                max_attempts=escalate_after,
+                signatures=ws.signatures,
+                rules=_rules_for,
+            )
         )
     if backend is not None:
         fixers.append(
-            AgentFixer(backend, "agent", max_attempts=escalate_after, signatures=ws.signatures)
+            AgentFixer(
+                backend,
+                "agent",
+                max_attempts=escalate_after,
+                signatures=ws.signatures,
+                rules=_rules_for,
+            )
         )
     if strong_backend is not None:
         fixers.append(
@@ -490,6 +510,7 @@ def port_project(
                 "agent-strong",
                 max_attempts=escalate_after,
                 signatures=ws.signatures,
+                rules=_rules_for,
             )
         )
     result = loop.run(

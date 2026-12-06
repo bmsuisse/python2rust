@@ -339,6 +339,89 @@ def build_server(
 
         return await run(work)
 
+    @server.tool()
+    async def list_rules(
+        config_path: str | None = None,
+        file: str | None = None,
+        function: str | None = None,
+    ) -> dict[str, Any]:
+        """List persisted human porting rules from `.python2rust/rules.json` (and optional config TOML).
+
+        Read-only. Call before repairing or refactoring a function so you honour every human
+        convention recorded for this project. Only humans add or remove rules via the CLI.
+        """
+        from python2rust.workflow import rules
+
+        def work() -> dict[str, Any]:
+            cfg = _guard(base, config_path) if config_path else None
+            loaded = rules.load_rules(base, config_path=cfg, file=file, function=function)
+            return ops.envelope("rules", ok=True, **rules.rules_doc("list", loaded, project=base))
+
+        return await run(work)
+
+    @server.tool()
+    async def replay_cases(
+        cases_dir: str,
+        url: str | None = None,
+        parity: str = "technical",
+        case_name: str | None = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> dict[str, Any]:
+        """Replay recorded black-box HTTP cases against a running Rust server and return a compact diff summary.
+
+        Returns failing cases first with at most 5 concise path-level diffs per case (paged so
+        large suites stay token-efficient). Pass `case_name` to re-check one failing case fast.
+        `parity` is `technical` (default: canonical JSON, 2x auto-wildcards, 422 shape parity) or
+        `bytewise` (exact status, headers, and bytes).
+        """
+        from python2rust.verify import replay
+
+        def work() -> dict[str, Any]:
+            target = Path(_guard(base, cases_dir))
+            if not url:
+                raise UsageError(
+                    "replay_cases over MCP supports HTTP replay only and requires `url`"
+                )
+            res = replay.replay_cases(
+                target,
+                url=url,
+                parity=parity,
+                case_name=case_name,
+                page=page,
+                page_size=page_size,
+            )
+            # Keep MCP payloads compact: drop full markdown table when structured results are returned.
+            compact = {k: v for k, v in res.items() if k != "markdown"}
+            return ops.envelope("replay", **compact)
+
+        return await run(work)
+
+    @server.tool()
+    async def check_obligations(
+        openapi: str | None = None,
+        replay_dir: str | None = None,
+        rust_dir: str | None = None,
+        review_profile: str = "application",
+    ) -> dict[str, Any]:
+        """Check unified cutover obligations (OpenAPI route replay coverage, layers, fallbacks, review).
+
+        Read-only. Returns satisfied, waived, attested, and open obligations. Agents cannot waive
+        or attest obligations — only a human can run `python2rust obligations waive|attest`.
+        """
+        from python2rust.verify import obligations
+
+        def work() -> dict[str, Any]:
+            oa = Path(_guard(base, openapi)) if openapi else None
+            rd = Path(_guard(base, replay_dir)) if replay_dir else None
+            rs = Path(_guard(base, rust_dir)) if rust_dir else None
+            res = obligations.check_obligations(
+                base, openapi=oa, replay_dir=rd, rust_dir=rs, review_profile=review_profile
+            )
+            return ops.envelope("obligations", action="check", **res)
+
+        return await run(work)
+
     from python2rust.server import mcp_workflow
 
     mcp_workflow.register(
