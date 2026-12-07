@@ -94,7 +94,7 @@ def test_fstrings_value_option_containers_repr_and_g_spec() -> None:
             ratio: float,
             prefix: LiteralString,
         ) -> str:
-            return f"{prefix}:{val}|{opt_name}|{opt_val}|{opt_num}|{tags}|{val!r}|{ratio:.3g}"
+            return f"{prefix}:{val}|{opt_name}|{opt_val}|{opt_num}|{tags!r}|{val!r}|{ratio:.3g}"
         """
     ).lstrip()
     r = translate_source(code, "fmt.py")

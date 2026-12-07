@@ -21,7 +21,7 @@ indexmap = {{ version = "2", features = ["serde"] }}
 utoipa = {{ version = "5", features = ["uuid", "chrono", "indexmap"] }}
 chrono = {{ version = "0.4", features = ["serde"] }}
 uuid = {{ version = "1", features = ["serde", "v4"] }}
-tokio = {{ version = "1", features = ["rt", "time"] }}
+tokio = {{ version = "1", features = ["rt", "time", "sync", "macros"] }}
 {rt_dep}"""
 
 

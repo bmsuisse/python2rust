@@ -103,8 +103,6 @@ def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
         opt = _option_display(lw, e, node)
         if opt is not None:
             return opt
-        if peel(ty.args[0]).known:
-            return _debug_display(lw, e, node, "str(Option)")
     model = lw.ctx.model_by_rust(ty.name)
     if model is not None and "__str__" in model.methods:
         m = model.methods["__str__"]
@@ -112,12 +110,6 @@ def display(lw: Lowerer, e: ir.RExpr, node: ast.AST | None) -> ir.RExpr:
         if m.sig.fallible and node is not None:
             return lw.question(call, STR, node)
         return call
-    if (
-        ty.name in ("Vec", MAP, SET, "tuple")
-        or model is not None
-        or any(en.rust == ty.name for en in lw.ctx.enums.values())
-    ) and ty.known:
-        return _debug_display(lw, e, node, f"str({ty.name})")
     raise Unsupported("PY2RS022", f"str() of a value of type {ty.rust()}", node)
 
 
