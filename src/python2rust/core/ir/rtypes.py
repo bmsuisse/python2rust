@@ -55,6 +55,7 @@ NOT_CLONED = frozenset(
         "sqlx::PgConnection",
         "sqlx::pool::PoolConnection<sqlx::Postgres>",
         "sqlx::Transaction<'_, sqlx::Postgres>",
+        "tokio::task::JoinHandle",
     }
 )  # moved or borrowed as-is, never cloned
 MAP, SET = "IndexMap", "IndexSet"

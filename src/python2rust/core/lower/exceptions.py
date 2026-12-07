@@ -426,7 +426,45 @@ class ExceptionLowerer(ModelCalls):
             entered = self.expr(ctx_expr)
         except Unsupported as exc:
             raise Unsupported("PY2RS025", exc.construct, s) from exc
-        if is_async and peel(entered.ty).name == "Future":
+        entered_base = peel(entered.ty)
+        if is_async and entered_base.name == "std::sync::Arc<tokio::sync::Mutex<()>>":
+            self.ctx.templates += 1
+            guard_e = ir.Template(template="{0}.lock_owned().await", args=[entered], ty=UNIT)
+            guard_name = local_name(var_name) if var_name else "_guard"
+            self.push()
+            try:
+                stmts: list[ir.RStmt] = [ir.Let(ir.PVar(guard_name), None, guard_e)]
+                stmts.extend(
+                    self._lower_with(s, rest_items, body, is_async=True)
+                    if rest_items
+                    else self.block(body, after=s.lineno)
+                )
+            finally:
+                self.pop()
+            return [ir.ExprS(ir.BlockX(stmts=stmts))]
+        if is_async and entered_base.name == "std::sync::Arc<tokio::sync::Semaphore>":
+            self.ctx.templates += 1
+            tpl = "{0}.acquire_owned().await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+            if self.catches("RuntimeError"):
+                permit_e: ir.RExpr = self.question(
+                    ir.Template(template=tpl, args=[entered], ty=UNIT), UNIT, s
+                )
+            else:
+                self.drift("PY2RS045", s, "Semaphore.acquire() panics on error outside a try")
+                permit_e = ir.Template(template=f"rt::or_panic({tpl})", args=[entered], ty=UNIT)
+            permit_name = local_name(var_name) if var_name else "_permit"
+            self.push()
+            try:
+                stmts = [ir.Let(ir.PVar(permit_name), None, permit_e)]
+                stmts.extend(
+                    self._lower_with(s, rest_items, body, is_async=True)
+                    if rest_items
+                    else self.block(body, after=s.lineno)
+                )
+            finally:
+                self.pop()
+            return [ir.ExprS(ir.BlockX(stmts=stmts))]
+        if is_async and entered_base.name == "Future":
             inner_ty = entered.ty.args[0] if entered.ty.args else UNIT
             fallible = len(entered.ty.args) > 1
             awaited: ir.RExpr = ir.AwaitX(operand=entered, ty=inner_ty)

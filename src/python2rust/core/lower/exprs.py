@@ -1314,6 +1314,22 @@ class ExprLowerer(Lowerer):
         """`await f(x)` -> `f(x).await`; a fallible async function adds the `?` after it."""
         operand = self.expr(node.value)
         fut = peel(operand.ty)
+        if fut.name == "tokio::task::JoinHandle":
+            inner = arg(fut) if fut.args else UNIT
+            self.ctx.templates += 1
+            if inner.name == "Result" and len(inner.args) == 2:
+                val_ty = inner.args[0]
+                tpl = "{0}.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())).and_then(|r| r)"
+                res = ir.Template(template=tpl, args=[operand], ty=val_ty)
+                return self.question(res, val_ty, node)
+            tpl = (
+                "{0}.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+            )
+            res = ir.Template(template=tpl, args=[operand], ty=inner)
+            if self.catches("RuntimeError"):
+                return self.question(res, inner, node)
+            self.drift("PY2RS045", node, "awaiting a task panics on JoinError outside a try")
+            return ir.rt("or_panic", res, ty=inner)
         if fut.name != "Future":
             raise Unsupported("PY2RS011", "await of a value that is not a known coroutine", node)
         awaited = ir.AwaitX(operand=operand, ty=arg(fut), span=operand.span)

@@ -581,7 +581,10 @@ def _field(
     rust = snake(py)
     if kind == "model":
         has_default = default is not None or factory is not None or optional_by_absence
-        plan = plan_field(ty, stmt.annotation, kw, unknown, flags, has_default, ctx.cfg.i64_models)
+        consts = {k: c.literal for k, c in ctx.consts.items() if c.literal is not None}
+        plan = plan_field(
+            ty, stmt.annotation, kw, unknown, flags, has_default, ctx.cfg.i64_models, consts
+        )
         extra += _enforce(ctx, info, struct, py, rust, ty, stmt, plan, attrs)
     elif unknown or any(k in kw for k in NOT_ENFORCED_OUTSIDE_PYDANTIC):
         ctx.col.diag(

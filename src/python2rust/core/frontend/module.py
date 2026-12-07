@@ -175,6 +175,9 @@ def lower_import(ctx: Ctx, node: ast.Import | ast.ImportFrom) -> list[ir.Item]:
         if module == "psycopg.errors" and name:
             ctx.exceptions[local] = "RuntimeError"
             continue
+        if module == "asyncio" and name in ("CancelledError", "TimeoutError"):
+            ctx.exceptions[local] = "RuntimeError"
+            continue
         if fastapi_lower.is_fastapi_import(module, name):
             continue
         if (
@@ -266,10 +269,21 @@ def lower_const(
             return [ir.Const(rust, ty, ownership.expr(e, True), "static", "pub ", span=span)]
         if _const_evaluable(e) and ty in (INT, FLOAT, BOOL, STR):
             ty = declared or ty
+            lit_val: int | float | str | bool | None = None
+            if isinstance(e, ir.Lit) and isinstance(e.value, (int, float, str, bool)):
+                lit_val = e.value
+            elif (
+                isinstance(e, ir.Un)
+                and e.op == "-"
+                and isinstance(e.operand, ir.Lit)
+                and isinstance(e.operand.value, (int, float))
+                and not isinstance(e.operand.value, bool)
+            ):
+                lit_val = -e.operand.value
             if ty == STR:
-                ctx.consts[name] = ConstInfo(rust, STR, True)
+                ctx.consts[name] = ConstInfo(rust, STR, True, literal=lit_val)
                 return [ir.Const(rust, T("&", T("str")), e, "const", "pub ", span=span)]
-            ctx.consts[name] = ConstInfo(rust, ty)
+            ctx.consts[name] = ConstInfo(rust, ty, literal=lit_val)
             return [ir.Const(rust, ty, lw.coerce(e, ty), "const", "pub ", span=span)]
         raise Unsupported("PY2RS032", f"module value {name} is not a literal", stmt)
     except Unsupported as exc:

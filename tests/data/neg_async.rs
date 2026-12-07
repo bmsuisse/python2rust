@@ -4,7 +4,7 @@
 use python2rust_rt as rt;
 
 pub async fn fetch(n: i64) -> i64 {
-    tokio::time::sleep(std::time::Duration::from_secs_f64(0 as f64)).await;
+    tokio::time::sleep(std::time::Duration::from_secs_f64(0.0)).await;
     n
 }
 
