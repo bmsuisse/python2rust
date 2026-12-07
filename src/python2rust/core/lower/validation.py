@@ -33,6 +33,7 @@ KNOWN_KWARGS = frozenset(NUMERIC_RULES) | frozenset(LENGTH_RULES) | frozenset(TR
     "default", "default_factory", "alias", "validation_alias", "serialization_alias", "description",
     "title", "examples", "example", "deprecated", "json_schema_extra", "pattern", "strict", "exclude",
     "frozen", "repr", "init", "kw_only", "compare", "hash", "metadata", "validate_default",
+    "allow_inf_nan",
 }  # fmt: skip
 SCALARS = ("i64", "f64", "bool", "String")
 BENIGN_CONFIG = frozenset(
@@ -79,11 +80,17 @@ class ModelFlags:
     problems: list[str] = field(default_factory=list)  # model_config options not translated
 
 
-def _literal(node: ast.expr | None) -> object:
+def _literal(
+    node: ast.expr | None, consts: dict[str, int | float | str | bool] | None = None
+) -> object:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        inner = _literal(node.operand)
-        return -inner if isinstance(inner, int | float) else None
-    return node.value if isinstance(node, ast.Constant) else None
+        inner = _literal(node.operand, consts)
+        return -inner if isinstance(inner, int | float) and not isinstance(inner, bool) else None
+    if isinstance(node, ast.Constant):
+        return node.value
+    if consts and isinstance(node, ast.Name) and node.id in consts:
+        return consts[node.id]
+    return None
 
 
 def _config_items(value: ast.expr) -> list[tuple[str, ast.expr]] | None:
@@ -167,13 +174,22 @@ def _mentions(ty: RType, names: tuple[str, ...]) -> bool:
     return ty.name in names or any(_mentions(a, names) for a in ty.args)
 
 
-def _bounds(plan: FieldPlan, ty: RType, kw: dict[str, ast.expr]) -> None:
+def _bounds(
+    plan: FieldPlan,
+    ty: RType,
+    kw: dict[str, ast.expr],
+    consts: dict[str, int | float | str | bool] | None = None,
+) -> None:
     inner = ty.args[0] if ty.name == "Option" else ty
     for key, value in kw.items():
         if key not in KNOWN_KWARGS:
             plan.problems.append(f"Field option {key}")
             continue
-        literal = _literal(value)
+        literal = _literal(value, consts)
+        if key == "allow_inf_nan":
+            if literal is True:
+                plan.problems.append("Field option allow_inf_nan=True (JSON forbids NaN/Inf)")
+            continue
         if key in TRANSFORMS:
             if literal and inner.name == "String":
                 plan.rules.append((TRANSFORMS[key], None))
@@ -212,6 +228,7 @@ def plan_field(
     flags: ModelFlags,
     has_default: bool,
     bigint_ok: bool,
+    consts: dict[str, int | float | str | bool] | None = None,
 ) -> FieldPlan:
     """What Pydantic does for one field of a BaseModel, and how much of it Rust will do."""
     ty = _deshare(ty)
@@ -220,9 +237,9 @@ def plan_field(
     inner = ty.args[0] if ty.name == "Option" else ty
     if inner.name == "String":
         kw = {**flags.str_rules, **kw}
-    _bounds(plan, ty, kw)
+    _bounds(plan, ty, kw, consts)
     plan.constrained = bool(plan.rules)
-    strict = flags.strict or _literal(kw.get("strict")) is True
+    strict = flags.strict or _literal(kw.get("strict"), consts) is True
     names = {
         dotted(n).split(".")[-1]
         for n in ast.walk(annotation)
@@ -231,7 +248,7 @@ def plan_field(
     if "Literal" in names and not _mentions(ty, ("String",)) and _mentions(ty, ("i64", "bool")):
         plan.problems.append("a Literal of ints/bools (values are not restricted)")
     coercible = _mentions(ty, ("i64", "f64", "bool"))
-    if strict and plan.rules:
+    if strict and plan.rules and coercible:
         plan.problems.append("constraints on a strict field")
     elif coercible and not strict and _supported(ty) and "Literal" not in names:
         plan.validator = True

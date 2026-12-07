@@ -4,7 +4,7 @@
 use python2rust_rt as rt;
 
 pub async fn double(x: i64) -> i64 {
-    tokio::time::sleep(std::time::Duration::from_secs_f64(0 as f64)).await;
+    tokio::time::sleep(std::time::Duration::from_secs_f64(0.0)).await;
     rt::mul(x, 2)
 }
 
@@ -26,7 +26,7 @@ pub async fn checked(x: i64) -> Result<i64, rt::PyError> {
             "negative".to_string(),
         ));
     }
-    tokio::time::sleep(std::time::Duration::from_secs_f64(0.001 as f64)).await;
+    tokio::time::sleep(std::time::Duration::from_secs_f64(0.001)).await;
     Ok(x)
 }
 

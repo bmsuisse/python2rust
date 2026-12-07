@@ -142,6 +142,7 @@ class ConstInfo:
     ty: RType
     borrowed: bool = False  # const/static item: already `&T`, converted when moved
     accessor: str | None = None  # a module value read through `accessor()` (import that name)
+    literal: int | float | str | bool | None = None  # literal value when known (for Field bounds)
 
 
 @dataclass

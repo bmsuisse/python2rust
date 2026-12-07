@@ -51,6 +51,10 @@ KIND = {
     "sqlx::pool::PoolConnection<sqlx::Postgres>": "pgconn",
     "sqlx::Transaction<'_, sqlx::Postgres>": "pgconn",
     "postgres::Client": "pgsync",
+    "tokio::task::JoinHandle": "task",
+    "std::sync::Arc<tokio::sync::Mutex<()>>": "asynclock",
+    "std::sync::Arc<tokio::sync::Semaphore>": "asyncsem",
+    "std::sync::Arc<tokio::sync::Notify>": "asyncevent",
 }  # fmt: skip
 LOG_LEVELS = {
     "debug": "debug", "info": "info", "warning": "warn", "warn": "warn",
@@ -114,6 +118,14 @@ class KwBag:
 
 class CallLowerer(ExprLowerer):
     def expr_Call(self, node: ast.Call) -> ir.RExpr:
+        if any(isinstance(a, ast.Starred) for a in node.args) and not any(
+            k.arg is None for k in node.keywords
+        ):
+            callee_dotted = dotted(node.func)
+            if callee_dotted and self.ctx.resolve(callee_dotted) == "asyncio.gather":
+                gathered = self._lower_asyncio_gather_starred(node)
+                if gathered is not None:
+                    return gathered
         if any(isinstance(a, ast.Starred) for a in node.args) or any(
             k.arg is None for k in node.keywords
         ):
@@ -606,6 +618,35 @@ class CallLowerer(ExprLowerer):
             return expect(
                 ir.method(it, "reduce", fn_expr, ty=T("Option", ety)), "empty sequence", ety
             )
+        if resolved == "asyncio.sleep" and len(node.args) == 1 and not node.keywords:
+            secs = self.coerce(self.expr(node.args[0]), FLOAT, promote=True)
+            self.ctx.templates += 1
+            return ir.Template(
+                template="tokio::time::sleep(std::time::Duration::from_secs_f64({0}))",
+                args=[secs],
+                ty=T("Future", UNIT),
+            )
+        if resolved == "asyncio.Semaphore" and len(node.args) <= 1 and not node.keywords:
+            n_e = self.expr(node.args[0]) if node.args else ir.lit("int", 1, T("usize"), None)
+            lit_n = ir.lit_int(n_e)
+            if lit_n is not None and lit_n >= 0:
+                permits = ir.lit("int", lit_n, T("usize"), None)
+                tpl = "std::sync::Arc::new(tokio::sync::Semaphore::new({0}))"
+            else:
+                permits = n_e
+                tpl = "std::sync::Arc::new(tokio::sync::Semaphore::new({0} as usize))"
+            self.ctx.templates += 1
+            return ir.Template(
+                template=tpl, args=[permits], ty=T("std::sync::Arc<tokio::sync::Semaphore>")
+            )
+        if resolved == "asyncio.gather":
+            return self._lower_asyncio_gather(node)
+        if resolved == "asyncio.wait_for":
+            return self._lower_asyncio_wait_for(node)
+        if resolved == "asyncio.create_task":
+            return self._lower_asyncio_create_task(node)
+        if resolved == "asyncio.to_thread":
+            return self._lower_asyncio_to_thread(node)
         if resolved in (
             "psycopg.connect",
             "psycopg2.connect",
@@ -2127,7 +2168,7 @@ class CallLowerer(ExprLowerer):
         if method == "fetchmany" and rows_var is not None:
             self.ctx.templates += 1
             n_e = self.expr(node.args[0]) if node.args else int_lit(1)
-            body_tpl = f"{{{{ let n = ({{0}} as usize).min({rows_var}.len()); {rows_var}.drain(..n).collect::<Vec<_>>() }}}}"
+            body_tpl = f"{{ let n = ({{0}} as usize).min({rows_var}.len()); {rows_var}.drain(..n).collect::<Vec<_>>() }}"
             if is_async:
                 return ir.Template(
                     template=f"async {body_tpl}",
@@ -2317,6 +2358,288 @@ class CallLowerer(ExprLowerer):
 
     def m_pgsync_close(
         self, node: ast.Call, client: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Lit(kind="unit")
+
+    # -- asyncio concurrency primitives (tokio) -------------------------------------------
+    def _lower_asyncio_gather_starred(self, node: ast.Call) -> ir.RExpr | None:
+        if len(node.args) != 1 or not isinstance(node.args[0], ast.Starred):
+            return None
+        for k in node.keywords:
+            if k.arg != "return_exceptions" or not (
+                isinstance(k.value, ast.Constant) and k.value.value is False
+            ):
+                return None
+        seq = self.expr(node.args[0].value)
+        sty = peel(seq.ty)
+        if sty.name != "Vec" or not sty.args:
+            return None
+        elem = peel(sty.args[0])
+        self.ctx.templates += 1
+        if elem.name == "Future":
+            val_ty = arg(elem)
+            if len(elem.args) > 1:
+                tpl = "async { let mut out = Vec::new(); for fut in {0} { out.push(fut.await?); } Ok::<_, rt::PyError>(out) }"
+                return ir.Template(
+                    template=tpl, args=[seq], ty=T("Future", T("Vec", val_ty), T("rt::PyError"))
+                )
+            tpl = "async { let mut out = Vec::new(); for fut in {0} { out.push(fut.await); } out }"
+            return ir.Template(template=tpl, args=[seq], ty=T("Future", T("Vec", val_ty)))
+        if elem.name == "tokio::task::JoinHandle":
+            inner = arg(elem) if elem.args else UNIT
+            if inner.name == "Result" and len(inner.args) == 2:
+                val_ty = inner.args[0]
+                tpl = "async { let mut out = Vec::new(); for h in {0} { let r = h.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())).and_then(|v| v)?; out.push(r); } Ok::<_, rt::PyError>(out) }"
+                return ir.Template(
+                    template=tpl, args=[seq], ty=T("Future", T("Vec", val_ty), T("rt::PyError"))
+                )
+            tpl = "{ let mut out = Vec::new(); for h in {0} { out.push(h.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))?); } Ok::<_, rt::PyError>(out) }"
+            if self.catches("RuntimeError"):
+                return ir.Template(
+                    template=f"async {tpl}",
+                    args=[seq],
+                    ty=T("Future", T("Vec", inner), T("rt::PyError")),
+                )
+            self.drift("PY2RS045", node, "asyncio.gather(*tasks) panics on JoinError outside a try")
+            tpl_panic = "async { let mut out = Vec::new(); for h in {0} { out.push(rt::or_panic(h.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())))); } out }"
+            return ir.Template(template=tpl_panic, args=[seq], ty=T("Future", T("Vec", inner)))
+        return None
+
+    def _lower_asyncio_gather(self, node: ast.Call) -> ir.RExpr | None:
+        if not node.args:
+            return None
+        for k in node.keywords:
+            if k.arg != "return_exceptions" or not (
+                isinstance(k.value, ast.Constant) and k.value.value is False
+            ):
+                return None
+        items = [self.expr(a) for a in node.args]
+        val_types: list[RType] = []
+        any_fallible = False
+        kinds: list[str] = []
+        for it in items:
+            fty = peel(it.ty)
+            if fty.name == "Future":
+                val_types.append(arg(fty))
+                fallible = len(fty.args) > 1
+                any_fallible = any_fallible or fallible
+                kinds.append("fut_err" if fallible else "fut_ok")
+            elif fty.name == "tokio::task::JoinHandle":
+                inner = arg(fty) if fty.args else UNIT
+                if inner.name == "Result" and len(inner.args) == 2:
+                    val_types.append(inner.args[0])
+                    any_fallible = True
+                    kinds.append("task_err")
+                else:
+                    val_types.append(inner)
+                    kinds.append("task_ok")
+            else:
+                return None
+        self.ctx.templates += 1
+        out_ty = T("tuple", *val_types)
+        if len(items) == 1:
+            if kinds[0] == "fut_err":
+                return ir.Template(
+                    template="async { Ok::<_, rt::PyError>(({0}.await?,)) }",
+                    args=items,
+                    ty=T("Future", out_ty, T("rt::PyError")),
+                )
+            if kinds[0] == "fut_ok":
+                return ir.Template(
+                    template="async { ({0}.await,) }", args=items, ty=T("Future", out_ty)
+                )
+            return None
+        parts: list[str] = []
+        for i, k in enumerate(kinds):
+            if any_fallible:
+                if k == "fut_err":
+                    parts.append(f"{{{i}}}")
+                elif k == "fut_ok":
+                    parts.append(f"async {{ Ok::<_, rt::PyError>({{{i}}}.await) }}")
+                elif k == "task_err":
+                    parts.append(
+                        f"async {{ {{{i}}}.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())).and_then(|r| r) }}"
+                    )
+                else:
+                    parts.append(
+                        f"async {{ {{{i}}}.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())) }}"
+                    )
+            elif k == "fut_ok":
+                parts.append(f"{{{i}}}")
+            else:
+                parts.append(
+                    f"async {{ rt::or_panic({{{i}}}.await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))) }}"
+                )
+        joined = ", ".join(parts)
+        if any_fallible:
+            return ir.Template(
+                template=f"async {{ tokio::try_join!({joined}) }}",
+                args=items,
+                ty=T("Future", out_ty, T("rt::PyError")),
+            )
+        return ir.Template(
+            template=f"async {{ tokio::join!({joined}) }}",
+            args=items,
+            ty=T("Future", out_ty),
+        )
+
+    def _lower_asyncio_wait_for(self, node: ast.Call) -> ir.RExpr | None:
+        if not node.args or len(node.args) > 2:
+            return None
+        timeout_node: ast.expr | None = node.args[1] if len(node.args) == 2 else None
+        for k in node.keywords:
+            if k.arg == "timeout" and timeout_node is None:
+                timeout_node = k.value
+            else:
+                return None
+        if timeout_node is None:
+            return None
+        coro = self.expr(node.args[0])
+        fty = peel(coro.ty)
+        if fty.name != "Future":
+            return None
+        if isinstance(timeout_node, ast.Constant) and timeout_node.value is None:
+            return coro
+        timeout_e = self.expr(timeout_node)
+        if peel(timeout_e.ty) not in (INT, FLOAT):
+            return None
+        timeout_e = self.coerce(timeout_e, FLOAT, promote=True)
+        val_ty = arg(fty)
+        fallible = len(fty.args) > 1
+        self.ctx.templates += 1
+        base = 'tokio::time::timeout(std::time::Duration::from_secs_f64({1}), {0}).await.map_err(|_| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, "TimeoutError"))'
+        if fallible:
+            tpl = f"{base}.and_then(|r| r)"
+            return ir.Template(
+                template=f"async {{ {tpl} }}",
+                args=[coro, timeout_e],
+                ty=T("Future", val_ty, T("rt::PyError")),
+            )
+        return self._async_db_result(node, base, [coro, timeout_e], val_ty, "asyncio.wait_for()")
+
+    def _lower_asyncio_create_task(self, node: ast.Call) -> ir.RExpr | None:
+        if len(node.args) != 1:
+            return None
+        for k in node.keywords:
+            if k.arg not in ("name", "context"):
+                return None
+        coro = self.expr(node.args[0])
+        fty = peel(coro.ty)
+        if fty.name != "Future":
+            return None
+        val_ty = arg(fty)
+        inner = T("Result", val_ty, T("rt::PyError")) if len(fty.args) > 1 else val_ty
+        self.ctx.templates += 1
+        return ir.Template(
+            template="tokio::spawn({0})",
+            args=[coro],
+            ty=T("tokio::task::JoinHandle", inner),
+        )
+
+    def _lower_asyncio_to_thread(self, node: ast.Call) -> ir.RExpr | None:
+        if not node.args or not isinstance(node.args[0], ast.Name):
+            return None
+        sig = self.ctx.sigs.get(node.args[0].id)
+        if sig is None or sig.is_async:
+            return None
+        synth = ast.Call(func=node.args[0], args=list(node.args[1:]), keywords=list(node.keywords))
+        ast.copy_location(synth, node)
+        bound = self._bind(synth, sig)
+        call = ir.Call(
+            func=ir.Path(path=sig.rust),
+            args=[self._pass(p, bound[p.name]) for p in sig.params],
+            ty=sig.ret,
+        )
+        self.ctx.templates += 1
+        if sig.fallible:
+            tpl = "tokio::task::spawn_blocking(move || {0}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string())).and_then(|r| r)"
+            return ir.Template(
+                template=f"async {{ {tpl} }}",
+                args=[call],
+                ty=T("Future", sig.ret, T("rt::PyError")),
+            )
+        tpl = "tokio::task::spawn_blocking(move || {0}).await.map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, [call], sig.ret, "asyncio.to_thread()")
+
+    def m_task_cancel(
+        self, node: ast.Call, task: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0, 1)
+        self.ctx.templates += 1
+        return ir.Template(template="{ {0}.abort(); true }", args=[task], ty=BOOL)
+
+    def m_task_done(
+        self, node: ast.Call, task: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(task, "is_finished", ty=BOOL)
+
+    def m_task_cancelled(
+        self, node: ast.Call, task: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(task, "is_finished", ty=BOOL)
+
+    def m_asynclock_acquire(
+        self, node: ast.Call, lock: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(
+            template="async { let _ = {0}.lock().await; true }", args=[lock], ty=T("Future", BOOL)
+        )
+
+    def m_asynclock_release(
+        self, node: ast.Call, lock: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.Lit(kind="unit")
+
+    def m_asynclock_locked(
+        self, node: ast.Call, lock: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(template="{0}.try_lock().is_err()", args=[lock], ty=BOOL)
+
+    def m_asyncsem_acquire(
+        self, node: ast.Call, sem: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        tpl = "{0}.acquire().await.map(|_| true).map_err(|e| rt::PyError::new(&rt::kinds::RUNTIME_ERROR, e.to_string()))"
+        return self._async_db_result(node, tpl, [sem], BOOL, "Semaphore.acquire()")
+
+    def m_asyncsem_release(
+        self, node: ast.Call, sem: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(sem, "add_permits", ir.lit("int", 1, T("usize"), None), ty=UNIT)
+
+    def m_asyncsem_locked(
+        self, node: ast.Call, sem: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(template="{0}.available_permits() == 0", args=[sem], ty=BOOL)
+
+    def m_asyncevent_set(
+        self, node: ast.Call, ev: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        return ir.method(ev, "notify_waiters", ty=UNIT)
+
+    def m_asyncevent_wait(
+        self, node: ast.Call, ev: ir.RExpr, args: list[ir.RExpr], kw: KwBag
+    ) -> ir.RExpr:
+        self._argc(node, args, 0)
+        self.ctx.templates += 1
+        return ir.Template(
+            template="async { {0}.notified().await; true }", args=[ev], ty=T("Future", BOOL)
+        )
+
+    def m_asyncevent_clear(
+        self, node: ast.Call, ev: ir.RExpr, args: list[ir.RExpr], kw: KwBag
     ) -> ir.RExpr:
         self._argc(node, args, 0)
         return ir.Lit(kind="unit")

@@ -20,6 +20,8 @@ NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (r"\bchrono::", "chrono", "0.4", ("serde",)),
     (r"\buuid::", "uuid", "1", ("serde", "v4")),
     (r"\btokio::", "tokio", "1", ("rt", "time")),
+    (r"\btokio::sync::", "tokio", "1", ("sync",)),
+    (r"\btokio::(?:try_)?join!", "tokio", "1", ("macros",)),
     (r"\btracing::", "tracing", "0.1", ()),
     (r"\breqwest::blocking::", "reqwest", "0.12", ("blocking", "json", "rustls-tls")),
     (r"\breqwest::", "reqwest", "0.12", ("json", "rustls-tls")),
@@ -37,7 +39,7 @@ NEEDLES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (r"\bpostgres::", "postgres", "0.19", ()),
 )
-RT_VERSION = "0.11"
+RT_VERSION = "0.12"
 
 
 def required_crates(text: str, features: set[str]) -> dict[str, CrateSpec]:

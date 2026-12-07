@@ -26,7 +26,15 @@ from .rtypes import (
     option,
 )
 
-SIMPLE = {"str": STR, "int": INT, "float": FLOAT, "bool": BOOL, "bytes": BYTES, "None": UNIT}
+SIMPLE = {
+    "str": STR,
+    "LiteralString": STR,
+    "int": INT,
+    "float": FLOAT,
+    "bool": BOOL,
+    "bytes": BYTES,
+    "None": UNIT,
+}
 LISTS = {
     "list",
     "List",
@@ -180,6 +188,8 @@ class TypeMapper:
             return self._union(args, node, hint)
         if head == "Literal":
             return self._literal(args, node, hint)
+        if head in ("Task", "Future") and args:
+            return T("tokio::task::JoinHandle", sub(args[0]))
         if head in WRAPPERS and args:
             return sub(args[0])
         if head in LISTS:
